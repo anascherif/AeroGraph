@@ -101,7 +101,8 @@ def ask(
             temperature=temperature,
         )
     except Exception as exc:
-        logger.warning("LLM request failed: %s", redact_secrets(str(exc)))
+        # The query engine reports the fallback (rate-limited), so keep this quiet.
+        logger.debug("LLM request failed: %s", redact_secrets(str(exc)))
         raise RuntimeError("The language model did not answer. Please try again.") from exc
 
     if not resp.choices:

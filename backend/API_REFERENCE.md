@@ -77,7 +77,7 @@ Service health check. Returns the status of each pipeline component. Open withou
 | `clip_loaded` | bool | CLIP + ChromaDB finished loading. They load on a background thread at startup, so the API is usable before this flips to `true` |
 | `visual_search_status` | string | `"ready"`, or why visual search is unavailable: `disabled by AEROGRAPH_VISUAL_SEARCH=0`, `missing packages: torch, open_clip`, `still loading, try again in a minute`, `failed to load, see the server log` |
 | `spatial_graph_ready` | bool | SpatialGraph initialised (session manifests on disk) |
-| `camera_streaming` | bool | Frames are arriving from the camera right now. `false` while no session records and nobody watches, and also while the loop waits for a camera that is not reachable |
+| `camera_streaming` | bool | Frames are arriving from the camera right now. `false` while no session records, and also while the loop waits for a camera that is not reachable |
 | `safety_monitor_ready` | bool | SafetyMonitor initialised |
 | `safety_server_speech` | bool | The backend's speaker says the safety prompts (`AEROGRAPH_SAFETY_SERVER_SPEECH`, default on). The dashboard says them itself when this is false or it runs on another machine |
 | `notifier_bus_ready` | bool | NotifierBus (Telegram + WhatsApp + Twilio) constructed on startup |
@@ -691,7 +691,7 @@ One-shot snapshot of the latest frame + detections.
 | `chroma_ready` | ChromaDB opened by the visual search loader | Still loading, disabled, or missing packages |
 | `clip_loaded` | CLIP + ChromaDB finished loading in the background | Still loading, disabled, or missing packages (see `visual_search_status`) |
 | `spatial_graph_ready` | SpatialGraph initialised | Initialisation failed |
-| `camera_streaming` | Frames arriving from the camera | No session recording and nobody watching, or the camera is not reachable |
+| `camera_streaming` | Frames arriving from the camera | No session recording, or the camera is not reachable |
 | `auth_enabled` | `AEROGRAPH_AUTH_TOKEN` set | Open API (local only) |
 
 ---
@@ -853,7 +853,7 @@ The full table of tested phrases is in `backend/test_safety_phrase_table.py`. An
 
 **Speech.** Everything the monitor says is published as a `speech` event. The backend says it on its own speaker unless `AEROGRAPH_SAFETY_SERVER_SPEECH=0`; the dashboard says it with the browser's voice when the backend's speaker is off or the dashboard is not on the same machine as the backend (both addresses loopback), so one machine never hears it twice.
 
-**The monitor sees frames whenever the camera loop runs**: while a session is recording (with or without a dashboard open) or while a client watches the stream. With no session recording and nobody watching, it is idle.
+**The monitor sees frames whenever the camera loop runs**: while a session is recording, with or without a dashboard open. With no session recording, it is idle.
 
 **Auth.** When `AEROGRAPH_AUTH_TOKEN` is set every endpoint below requires `Authorization: Bearer <token>`. Browsers cannot set headers on a WebSocket, so `WS /v1/safety/events` takes the token as a subprotocol: `new WebSocket(url, ["aerograph", "auth." + token])` (the server answers with `aerograph`). A missing or wrong token is accepted and closed with 4401; a `?token=` query parameter is not accepted. If the monitor failed to start, the socket is accepted and closed with 4005 (a final code: do not retry). Writes and the WebSocket are refused from web pages on other origins (see [Cross-origin protection](#cross-origin-protection)). Mutating endpoints allow 20 requests per minute per client, except `/cancel`, which is never rate limited.
 

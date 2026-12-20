@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test lib/aerograph/speech-queue.test.mts"
   },
   "dependencies": {
     "@base-ui/react": "^1.5.0",

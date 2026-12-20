@@ -39,9 +39,9 @@ const LiveFrameContext = createContext<LiveFrame | null>(null)
 
 /**
  * Owns the camera stream subscription for the active session. It lives
- * above the tabs so that switching tabs does not close the socket (the
- * backend stops the camera when its last subscriber leaves), and so
- * obstacle alerts are spoken whichever tab is open.
+ * above the tabs so that switching tabs does not close the socket, and so
+ * obstacle alerts keep arriving whichever tab is open. The camera itself
+ * runs while the session records, with or without this subscription.
  */
 export function LiveStreamProvider({ children }: { children: React.ReactNode }) {
   const { active } = useSession()

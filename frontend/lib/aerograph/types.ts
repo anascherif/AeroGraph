@@ -19,6 +19,7 @@ export interface Health {
   twilio_enabled: boolean
   /** The server requires an access token. */
   auth_enabled?: boolean
+  safety_server_speech?: boolean
 }
 
 export interface SessionStart {
@@ -254,7 +255,7 @@ export interface StreamCameraMessage {
 /** Last message before the server closes the stream with 1011. */
 export interface StreamErrorMessage {
   type: "error"
-  code: "camera_unavailable" | "pipeline_error" | string
+  code: "camera_unavailable" | "pipeline_error" | "session_stopped" | string
   detail: string
 }
 

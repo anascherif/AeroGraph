@@ -127,7 +127,7 @@ def test_llm_failure_log_is_redacted(monkeypatch, caplog) -> None:
 
     fake = types.SimpleNamespace(chat=types.SimpleNamespace(completions=_Completions()))
     monkeypatch.setattr(llm_client, "_get_client", lambda: fake)
-    with caplog.at_level(logging.INFO), pytest.raises(RuntimeError):
+    with caplog.at_level(logging.DEBUG), pytest.raises(RuntimeError):
         llm_client.ask("hi")
     assert "nvapi-very-secret-123" not in caplog.text
     assert "[redacted]" in caplog.text
