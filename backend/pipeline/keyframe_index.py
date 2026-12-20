@@ -1,75 +1,108 @@
-"""Keyframe index for AeroGraph — CLIP embeddings stored in ChromaDB.
+"""Keyframe index for AeroGraph: CLIP embeddings stored in ChromaDB.
 
 Captures visual snapshots ("keyframes"), encodes them with CLIP, and stores
 them in a vector database so the query layer can retrieve visually similar
 past scenes.
+
+The heavy dependencies (torch, open_clip, chromadb, Pillow) are imported in
+the constructor so the rest of the backend can import this module, and
+report *why* visual search is unavailable, on machines without them.
+
+CLIP encoding costs 100-300 ms per frame on a laptop CPU, which is longer
+than a whole detection-loop iteration. :meth:`KeyframeIndex.submit_keyframe`
+therefore hands frames to a single background worker; the camera thread
+never waits on CLIP.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import logging
+import queue
+import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any
 
-import chromadb
 import numpy as np
-import open_clip
-import torch
-from PIL import Image
 
-from backend.config import CHROMA_PATH, KEYFRAME_INTERVAL_S
+from backend.config import CHROMA_PATH
 
 logger = logging.getLogger("aerograph.keyframe_index")
 
 COLLECTION_NAME = "keyframes"
+CLIP_MODEL_NAME = "RN50"
+
+_REQUIRED_MODULES = ("torch", "open_clip", "chromadb", "PIL")
+
+
+def missing_dependencies() -> list[str]:
+    """Return the import names of the visual-search deps that are not installed."""
+    return [m for m in _REQUIRED_MODULES if importlib.util.find_spec(m) is None]
 
 
 class KeyframeIndex:
     """Thin wrapper around CLIP + ChromaDB for visual memory retrieval."""
 
     def __init__(self, chroma_path: Path = CHROMA_PATH) -> None:
-        self._chroma_path = chroma_path
+        import chromadb
+        import open_clip
+        import torch
+
+        self._torch = torch
+        self._chroma_path = Path(chroma_path)
         self._chroma_path.mkdir(parents=True, exist_ok=True)
 
-        # ChromaDB — persistent, local
-        self._client = chromadb.PersistentClient(path=str(chroma_path))
+        self._client = chromadb.PersistentClient(path=str(self._chroma_path))
         self._collection = self._client.get_or_create_collection(
             name=COLLECTION_NAME,
             metadata={"hnsw:space": "cosine"},
         )
 
-        # CLIP model (CPU only)
-        logger.info("Loading CLIP model (RN50)...")
+        logger.info("Loading CLIP model (%s)...", CLIP_MODEL_NAME)
         t0 = time.perf_counter()
         self._device = "cpu"
         self._model, _, self._preprocess = open_clip.create_model_and_transforms(
-            "RN50", pretrained="openai", device=self._device
+            CLIP_MODEL_NAME, pretrained="openai", device=self._device
         )
-        self._tokenizer = open_clip.get_tokenizer("RN50")
+        self._tokenizer = open_clip.get_tokenizer(CLIP_MODEL_NAME)
         self._model.eval()
         logger.info("CLIP model loaded in %.2fs", time.perf_counter() - t0)
 
-        # Throttle keyframe capture — don't re-encode every frame
-        self._last_capture_ts: dict[str, float] = {}
+        # One model shared by the keyframe worker and request threads.
+        # Serialising calls keeps CPU usage predictable on a laptop.
+        self._model_lock = threading.Lock()
 
+        # Latest-wins hand-off from the camera thread to the CLIP worker.
+        self._pending: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1)
+        self._worker: threading.Thread | None = None
+        self._worker_lock = threading.Lock()
+
+    # ------------------------------------------------------------------
+    # Encoding
+    # ------------------------------------------------------------------
     def encode_image(self, frame_rgb: np.ndarray) -> np.ndarray:
         """Encode a single RGB frame (H, W, 3 uint8) into a CLIP embedding."""
+        from PIL import Image
+
         img = Image.fromarray(frame_rgb)
-        tensor = self._preprocess(img).unsqueeze(0).to(self._device)
-        with torch.no_grad():
+        with self._model_lock, self._torch.no_grad():
+            tensor = self._preprocess(img).unsqueeze(0).to(self._device)
             emb = self._model.encode_image(tensor)
             emb = emb / emb.norm(dim=-1, keepdim=True)
         return emb.cpu().numpy().flatten()
 
     def encode_text(self, text: str) -> np.ndarray:
         """Encode a text query into the CLIP embedding space."""
-        tokens = self._tokenizer([text]).to(self._device)
-        with torch.no_grad():
+        with self._model_lock, self._torch.no_grad():
+            tokens = self._tokenizer([text]).to(self._device)
             emb = self._model.encode_text(tokens)
             emb = emb / emb.norm(dim=-1, keepdim=True)
         return emb.cpu().numpy().flatten()
 
+    # ------------------------------------------------------------------
+    # Ingestion
+    # ------------------------------------------------------------------
     def add_keyframe(
         self,
         frame_rgb: np.ndarray,
@@ -79,17 +112,12 @@ class KeyframeIndex:
         objects: list[str] | None = None,
         timestamp: float | None = None,
     ) -> str:
-        """Encode and store a keyframe.  Returns the keyframe ID.
+        """Encode and store a keyframe synchronously. Returns the keyframe ID.
 
-        Throttles to at most one keyframe per session per
-        ``KEYFRAME_INTERVAL_S`` to avoid flooding the database.
+        Callers decide how often to capture; the camera stream throttles to
+        one keyframe per ``KEYFRAME_INTERVAL_S``.
         """
-        ts = timestamp or time.time()
-        last = self._last_capture_ts.get(session_id, 0.0)
-        if ts - last < KEYFRAME_INTERVAL_S:
-            return ""  # too soon
-
-        self._last_capture_ts[session_id] = ts
+        ts = timestamp if timestamp is not None else time.time()
         emb = self.encode_image(frame_rgb)
 
         kf_id = f"kf_{session_id}_{int(ts * 1000)}"
@@ -99,7 +127,6 @@ class KeyframeIndex:
             "timestamp": ts,
             "objects": ",".join(objects or []),
         }
-
         self._collection.add(
             ids=[kf_id],
             embeddings=[emb.tolist()],
@@ -108,26 +135,73 @@ class KeyframeIndex:
         logger.debug("Keyframe stored: %s (objects=%s)", kf_id, objects)
         return kf_id
 
+    def submit_keyframe(
+        self,
+        frame_rgb: np.ndarray,
+        *,
+        session_id: str,
+        location_name: str = "",
+        objects: list[str] | None = None,
+        timestamp: float | None = None,
+    ) -> None:
+        """Queue a keyframe for background encoding and return immediately.
+
+        If the worker is still busy with an earlier frame, that pending
+        frame is replaced: only the newest view of the scene is worth the
+        CPU time.
+        """
+        job = {
+            "frame_rgb": frame_rgb,
+            "session_id": session_id,
+            "location_name": location_name,
+            "objects": list(objects or []),
+            "timestamp": timestamp,
+        }
+        self._ensure_worker()
+        while True:
+            try:
+                self._pending.put_nowait(job)
+                return
+            except queue.Full:
+                try:
+                    self._pending.get_nowait()
+                except queue.Empty:
+                    pass
+
+    def _ensure_worker(self) -> None:
+        with self._worker_lock:
+            if self._worker is None or not self._worker.is_alive():
+                self._worker = threading.Thread(
+                    target=self._worker_loop, name="keyframe-encoder", daemon=True
+                )
+                self._worker.start()
+
+    def _worker_loop(self) -> None:
+        while True:
+            job = self._pending.get()
+            try:
+                self.add_keyframe(
+                    job.pop("frame_rgb"),
+                    session_id=job["session_id"],
+                    location_name=job["location_name"],
+                    objects=job["objects"],
+                    timestamp=job["timestamp"],
+                )
+            except Exception:
+                logger.warning("Keyframe encoding failed", exc_info=True)
+
+    # ------------------------------------------------------------------
+    # Retrieval
+    # ------------------------------------------------------------------
     def search_by_image(
         self,
         frame_rgb: np.ndarray,
         *,
         n_results: int = 5,
-        location_filter: str = "",
+        location_name: str = "",
     ) -> list[dict]:
         """Find visually similar past keyframes."""
-        emb = self.encode_image(frame_rgb)
-        where = (
-            {"location_name": location_filter}
-            if location_filter
-            else None
-        )
-        results = self._collection.query(
-            query_embeddings=[emb.tolist()],
-            n_results=n_results,
-            where=where,
-        )
-        return self._format_results(results)
+        return self._query(self.encode_image(frame_rgb), n_results, location_name)
 
     def search_by_text(
         self,
@@ -137,57 +211,43 @@ class KeyframeIndex:
         location_name: str = "",
     ) -> list[dict]:
         """Find keyframes matching a text description."""
-        emb = self.encode_text(text)
-        where = (
-            {"location_name": location_name}
-            if location_name
-            else None
-        )
-        results = self._collection.query(
-            query_embeddings=[emb.tolist()],
-            n_results=n_results,
-            where=where,
-        )
-        return self._format_results(results)
+        return self._query(self.encode_text(text), n_results, location_name)
 
-    def get_recent_keyframes(
-        self,
-        session_id: str,
-        n: int = 5,
-    ) -> list[dict]:
-        """Return the most recent keyframes for a session."""
+    def get_recent_keyframes(self, session_id: str, n: int = 5) -> list[dict]:
+        """Return metadata for the most recent keyframes of a session."""
         results = self._collection.get(
             where={"session_id": session_id},
-            include=["metadatas"],  # don't fetch embeddings
+            include=["metadatas"],
         )
-        items = []
-        for i, kf_id in enumerate(results["ids"]):
-            items.append(
-                {
-                    "id": kf_id,
-                    "metadata": results["metadatas"][i],
-                }
-            )
-        # Sort by timestamp descending
+        items = [
+            {"id": kf_id, "metadata": results["metadatas"][i]}
+            for i, kf_id in enumerate(results["ids"])
+        ]
         items.sort(key=lambda x: x["metadata"].get("timestamp", 0), reverse=True)
         return items[:n]
 
     def count(self) -> int:
         return self._collection.count()
 
+    def _query(self, emb: np.ndarray, n_results: int, location_name: str) -> list[dict]:
+        # Chroma raises if n_results exceeds the collection size.
+        total = self._collection.count()
+        if total == 0:
+            return []
+        results = self._collection.query(
+            query_embeddings=[emb.tolist()],
+            n_results=min(n_results, total),
+            where={"location_name": location_name} if location_name else None,
+        )
+        return self._format_results(results)
+
     @staticmethod
     def _format_results(results: dict) -> list[dict]:
-        formatted = []
         if not results["ids"] or not results["ids"][0]:
-            return formatted
+            return []
+        formatted = []
         for i, kf_id in enumerate(results["ids"][0]):
             meta = results["metadatas"][0][i] if results["metadatas"] else {}
             dist = results["distances"][0][i] if results.get("distances") else None
-            formatted.append(
-                {
-                    "id": kf_id,
-                    "metadata": meta,
-                    "distance": dist,
-                }
-            )
+            formatted.append({"id": kf_id, "metadata": meta, "distance": dist})
         return formatted

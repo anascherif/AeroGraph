@@ -11,13 +11,14 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from ultralytics import YOLO
-
 from backend.config import YOLO_IMGSZ
+
+if TYPE_CHECKING:
+    from ultralytics import YOLO
 
 logger = logging.getLogger("aerograph.detector")
 
@@ -41,14 +42,17 @@ class Detector:
         allowed_classes: list[str],
         confidence: float = 0.35,
     ) -> None:
+        # Imported here so modules that only reference Detector (registry,
+        # API routers, tests) do not need ultralytics installed.
+        from ultralytics import YOLO
+
         self.model_path = model_path
         self.confidence = confidence
-        # Set of allowed class indices for fast lookup
         self._allowed_names = set(allowed_classes)
 
         t0 = time.perf_counter()
         logger.info("Loading YOLO model from %s ...", model_path)
-        self.model: YOLO = YOLO(model_path)
+        self.model: "YOLO" = YOLO(model_path)
         # Build the class index -> name map from the loaded model
         self._names: dict[int, str] = dict(self.model.names)  # type: ignore[arg-type]
         # Precompute the set of allowed class indices for speed

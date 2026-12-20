@@ -26,6 +26,11 @@ NVIDIA_BASE_URL: str = os.getenv(
     "NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"
 )
 NVIDIA_MODEL: str = os.getenv("NVIDIA_MODEL", "glm-5.1")
+# A voice user waits in silence while the LLM answers, so fail fast and let
+# the client say "try again" instead of hanging on the SDK's 10-minute
+# default timeout with two silent retries.
+LLM_TIMEOUT_S: float = float(os.getenv("AEROGRAPH_LLM_TIMEOUT_S", "10"))
+LLM_MAX_RETRIES: int = int(os.getenv("AEROGRAPH_LLM_MAX_RETRIES", "1"))
 
 # --- Groq (Speech-to-Text) ---
 GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
@@ -44,6 +49,13 @@ def _resolve_camera_source(source: str) -> int | str:
 
 
 CAMERA_SOURCE_PARSED: int | str = _resolve_camera_source(CAMERA_SOURCE)
+
+# Consecutive failed reads before the capture is closed and reopened. Phone
+# IP-camera apps drop the connection when the screen locks or Wi-Fi blips.
+CAMERA_MAX_READ_FAILURES: int = int(os.getenv("AEROGRAPH_CAMERA_MAX_READ_FAILURES", "20"))
+# Reopen backoff: starts at the minimum and doubles up to the maximum.
+CAMERA_REOPEN_BACKOFF_MIN_S: float = 0.5
+CAMERA_REOPEN_BACKOFF_MAX_S: float = 8.0
 
 
 # --- Paths ---
@@ -145,6 +157,13 @@ DETECTION_SMOOTHER_COOLDOWN_S: float = 1.5  # hold for 1.5s after last sighting
 # Seconds between keyframe captures for the CLIP index
 KEYFRAME_INTERVAL_S: float = 3.0
 
+# CLIP visual search loads in the background at startup when torch,
+# open_clip and chromadb are installed. Set to 0 to skip it and save ~300 MB
+# of RAM on small laptops.
+VISUAL_SEARCH_ENABLED: bool = os.getenv("AEROGRAPH_VISUAL_SEARCH", "1").strip().lower() not in (
+    "0", "false", "no", "off",
+)
+
 # Pixels per meter approximation for displacement estimation.
 # Tunable — assumes a roughly 640px-wide frame from a phone camera a few meters
 # away. Adjust during demo calibration.
@@ -218,9 +237,10 @@ SESSIONS_DIR: Path = DATA_DIR / "sessions"
 # roughly the same camera viewpoint.
 SCENE_WINDOW_S: float = 3.0
 
-# Maximum gap (seconds) between two detections of the same class before we
-# consider them separate sightings (object left the scene and came back).
-SIGHTING_GAP_S: float = 6.0
+# Upper bound on a single scene's length. Without it a scene grows for as
+# long as detections keep arriving, so a walk through the whole flat ends up
+# as one scene and every object "co-occurs" with every other one.
+SCENE_MAX_DURATION_S: float = float(os.getenv("AEROGRAPH_SCENE_MAX_DURATION_S", "5"))
 
 # Minimum number of frames an object must appear in to be considered a
 # "stable" entry in the scene (filters out flickering / single-frame noise).

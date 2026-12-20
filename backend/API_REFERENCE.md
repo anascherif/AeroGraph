@@ -112,7 +112,7 @@ List deduplicated objects for a session (one entry per physical object, with co-
       "frame_w": 640,
       "frame_h": 480,
       "avg_confidence": 0.92,
-      "co_occurred_with": ["obj_3", "obj_7"]
+      "co_occurred_with": ["bottle", "dining table"]
     }
   ]
 }
@@ -124,7 +124,7 @@ List deduplicated objects for a session (one entry per physical object, with co-
 
 ### `GET /v1/session/{session_id}/scenes`
 
-List raw scenes (3-second windows) with frame-level detections.
+List raw scenes with per-class sightings. A scene closes after 3 s without detections or once it is 5 s long (`AEROGRAPH_SCENE_MAX_DURATION_S`), so `co_occurred_with` only links objects seen within a few seconds of each other.
 
 **Response 200:**
 ```json
@@ -134,34 +134,31 @@ List raw scenes (3-second windows) with frame-level detections.
     {
       "index": 0,
       "start": 1721308800.123,
-      "end": 1721308845.789,
+      "end": 1721308804.9,
       "sightings": {
         "cup": {
-          "first_seen": 1721308800.123,
-          "last_seen": 1721308845.789,
+          "class": "cup",
           "frame_count": 15,
-          "first_bbox": [300, 220, 340, 260],
+          "first_seen": 1721308800.123,
+          "last_seen": 1721308804.9,
           "last_bbox": [305, 225, 345, 265],
-          "first_centroid": [320, 240],
           "last_centroid": [325, 245],
           "avg_confidence": 0.92,
           "frame_w": 640,
           "frame_h": 480
         },
         "bottle": {
-          "first_seen": 1721308810.0,
-          "last_seen": 1721308840.0,
+          "class": "bottle",
           "frame_count": 8,
-          "first_bbox": [400, 180, 450, 250],
+          "first_seen": 1721308801.0,
+          "last_seen": 1721308804.0,
           "last_bbox": [405, 185, 455, 255],
-          "first_centroid": [425, 215],
           "last_centroid": [430, 220],
           "avg_confidence": 0.87,
           "frame_w": 640,
           "frame_h": 480
         }
-      },
-      "persist_counter": 3
+      }
     }
   ]
 }
@@ -173,7 +170,7 @@ List raw scenes (3-second windows) with frame-level detections.
 
 ### `GET /v1/sessions`
 
-List every known session across all locations.
+List every known session across all locations, newest `started_at` first.
 
 **Response 200:**
 ```json
@@ -297,7 +294,7 @@ Answer a text question. Uses spatial graph + LLM (glm-5.1 via NVIDIA NIM).
 | Field | Required | Default | Notes |
 |-------|----------|---------|-------|
 | `question` | yes | — | 1–500 chars |
-| `session_id` | no | latest session | If empty, uses most recent session |
+| `session_id` | no | recording session | If empty, uses the session that is recording now, else the most recently started one |
 | `location_name` | no | "" | Optional filter for visual search |
 
 **Response 200:**
@@ -310,19 +307,19 @@ Answer a text question. Uses spatial graph + LLM (glm-5.1 via NVIDIA NIM).
 ```
 
 **Notes:**
-- Returns 503 if LLM unavailable (NVIDIA_API_KEY not set or NIM down).
+- Returns 503 with `{"detail": "..."}` if the LLM is unavailable (NVIDIA_API_KEY not set, NIM down, or no answer within `AEROGRAPH_LLM_TIMEOUT_S`, default 10 s).
 - Returns 400 if no sessions exist.
 
 ---
 
 ### `POST /v1/query/voice`
 
-Upload audio → transcribe (Groq Whisper → local faster-whisper fallback) → answer.
+Upload audio → transcribe (Groq Whisper → local faster-whisper fallback) → answer. Transcription and the LLM call run in a worker thread, so live streams keep flowing while a question is answered.
 
 **Request:** `multipart/form-data`
 | Field | Type | Required |
 |-------|------|----------|
-| `audio` | file | yes |
+| `audio` | file (max 10 MB; webm, ogg, mp4/m4a, mp3, wav, flac) | yes |
 | `session_id` | string | no |
 | `location_name` | string | no |
 
@@ -335,13 +332,19 @@ Upload audio → transcribe (Groq Whisper → local faster-whisper fallback) →
 }
 ```
 
-**Errors:** 400 empty audio, 422 transcription failed, 503 LLM/STT unavailable.
+**Errors** (all `{"detail": "..."}`):
+| Status | When |
+|--------|------|
+| 400 | Empty audio, or no session exists |
+| 413 | Audio larger than 10 MB |
+| 422 | No speech recognised |
+| 503 | Speech-to-text unavailable (no Groq key and no local model) or LLM unavailable |
 
 ---
 
 ### `POST /v1/query/speak`
 
-Upload audio → transcribe → answer → speak aloud (pyttsx3, non-blocking).
+Upload audio → transcribe → answer → speak aloud on the server (non-blocking). The answer interrupts anything the server is still saying.
 
 **Request:** Same as `/voice` (`multipart/form-data`).
 
@@ -355,7 +358,9 @@ Upload audio → transcribe → answer → speak aloud (pyttsx3, non-blocking).
 }
 ```
 
-**Notes:** Audio plays on server machine (not streamed back). Returns immediately after queuing speech.
+**Errors:** same as `/voice`.
+
+**Notes:** Audio plays on the server machine (not streamed back). Returns immediately after queuing speech. Uses SAPI5 on Windows, pyttsx3 elsewhere; with no engine installed the text is only logged and `spoken` is still `true`.
 
 ---
 
@@ -393,7 +398,8 @@ Search CLIP keyframe index by text description (e.g., "red mug on table").
 ```
 
 **Notes:**
-- Returns empty results + error message if CLIP not loaded yet (first query triggers ~2 min download).
+- CLIP + ChromaDB load in the background at server start when `torch`, `open_clip` and `chromadb` are installed (disable with `AEROGRAPH_VISUAL_SEARCH=0`). Until then the response is `{"results": [], "total": 0, "error": "Visual search is not available: <reason>."}`, where the reason is e.g. `missing packages: torch, open_clip`, `still loading, try again in a minute` or `failed to load (...)`. The same reason is in `/health` as `visual_search_status`.
+- Returns 503 if the search itself fails.
 - Does not require `session_id`; searches across all locations or filtered by `location_name`.
 
 ---
@@ -404,21 +410,22 @@ Endpoints under `/v1/session/{session_id}/`.
 
 ### `WS /v1/session/{session_id}/stream`
 
-WebSocket. Subscribes to live camera + detection loop for a session.
+WebSocket. Subscribes to the live camera + detection loop and records detections into the session.
 
 **Query params:**
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `include_frame` | boolean | `false` | If true, includes base64 JPEG (`frame_b64`) in each frame message |
+| `include_frame` | boolean | `false` | If true, each frame message includes a base64 JPEG (`frame_b64`) of that exact frame with boxes drawn |
 
 **Connection:**
-- Validates session exists (closes with code 4004 if not).
-- Gets/creates shared `CameraStream` singleton, binds it to the session.
-- Sends initial status ack, then one message per detection pass (~5 FPS).
+- The server accepts, then closes with **4004** if the session does not exist or **4009** if it exists but is no longer recording. Only a recording session can take over the camera, so an old dashboard tab cannot redirect detections into a stopped session.
+- The shared camera is bound to the session; if several recording sessions are streamed, the most recent connection wins.
+- Sends a status ack, then one message per processed frame (up to `AEROGRAPH_STREAM_FPS`, default 8).
+- A slow client skips frames rather than falling behind: it always receives the newest ones.
 
 **Messages (server → client):**
 
-**Status ack (first message after accept):**
+Status ack (first message):
 ```json
 {
   "type": "status",
@@ -428,37 +435,79 @@ WebSocket. Subscribes to live camera + detection loop for a session.
 }
 ```
 
-**Frame message (repeated):**
+Frame (repeated):
 ```json
 {
   "type": "frame",
   "timestamp": 1721308850.123,
   "frame_shape": [480, 640],
   "detections": [
-    { "class": "cup", "bbox": [300,220,340,260], "confidence": 0.91 },
-    { "class": "bottle", "bbox": [400,180,450,250], "confidence": 0.85 }
+    { "class": "cup", "bbox": [300,220,340,260], "centroid": [320,240], "confidence": 0.91 }
   ],
-  "roll": 0,
-  "frame_b64": "/9j/4AAQSkZJRgABAQ..."  // only if include_frame=true
+  "roll": 1532,
+  "events": [ { "type": "hazard", "...": "..." } ],
+  "frame_b64": "/9j/4AAQSkZJRgABAQ..."
 }
 ```
+- `roll`: frame counter since the server started (increases by one per processed frame).
+- `events`: present only when a frame observer produced events for this frame (see below).
+- `frame_b64`: only with `include_frame=true`.
+
+Camera state (sent when an IP camera drops and comes back):
+```json
+{ "type": "camera", "state": "reconnecting" }
+{ "type": "camera", "state": "connected" }
+```
+After `CAMERA_MAX_READ_FAILURES` empty reads (default 20) the capture is reopened with backoff from 0.5 s up to 8 s.
+
+Error (last message before the server closes with 1011):
+```json
+{
+  "type": "error",
+  "code": "camera_unavailable",
+  "detail": "Could not open camera source 'http://192.168.1.20:8080/video'. Check CAMERA_SOURCE and that the phone camera app is running on the same network."
+}
+```
+`code` is `camera_unavailable` or `pipeline_error`.
 
 **Close codes:**
 | Code | Reason |
 |------|--------|
-| 4004 | Session not found |
 | 1000 | Normal closure (client disconnected) |
+| 1011 | Camera could not be opened, or the pipeline failed (an `error` message precedes it) |
+| 4004 | Session not found |
+| 4009 | Session is not recording (stopped, or the server restarted since it started) |
 
 **Notes:**
-- Single `CameraStream` instance shared across all WS connections (subscriber model).
-- Camera auto-starts on first subscriber, auto-stops when last unsubscribes.
-- `roll` field reserved for future IMU integration (currently 0.0).
+- One `CameraStream` is shared by all connections. The camera starts with the first subscriber and stops when the last one leaves.
+
+#### Frame observers (server-side hook)
+
+Other backend components can attach per-frame events to the stream without touching the WebSocket code:
+
+```python
+from backend.pipeline import registry
+
+def hazard_observer(detections, frame_shape, ts):
+    # detections: smoothed detections of this frame (same shape as above)
+    # frame_shape: (height, width); ts: frame timestamp (epoch seconds)
+    if any(d["class"] == "knife" for d in detections):
+        return [{"type": "hazard", "class": "knife", "message": "Knife ahead"}]
+    return None
+
+unregister = registry.get_camera_stream().register_observer(hazard_observer)
+```
+
+- Observers run on the detection thread for every processed frame, in registration order. Keep them fast (well under 10 ms) and non-blocking; hand slow work (speech, network) to another thread.
+- Return a list of JSON-serialisable dicts, or `None`. All observers' events for a frame are concatenated into that frame's `events` field.
+- Exceptions are logged and ignored; they never stop the stream.
+- Observers run whether or not anyone is connected, as long as the camera loop is running.
 
 ---
 
 ### `GET /v1/session/{session_id}/snapshot`
 
-One-shot REST snapshot of latest frame + detections.
+One-shot snapshot of the latest frame + detections.
 
 **Query params:**
 | Param | Type | Default |
@@ -469,23 +518,22 @@ One-shot REST snapshot of latest frame + detections.
 ```json
 {
   "available": true,
-  "timestamp": 1721308850.123,
   "frame_shape": [480, 640],
   "detections": [
-    { "class": "cup", "bbox": [300,220,340,260], "confidence": 0.91 }
+    { "class": "cup", "bbox": [300,220,340,260], "centroid": [320,240], "confidence": 0.91 }
   ],
-  "roll": 0,
   "frame_b64": "/9j/4AAQSkZJRgABAQ..."
 }
 ```
 
-**Response if camera not running:**
+**Response if the camera is not running:**
 ```json
 {
   "available": false,
   "detail": "Detection loop not running."
 }
 ```
+`detail` carries the camera error instead when the camera could not be opened.
 
 ---
 

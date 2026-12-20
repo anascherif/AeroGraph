@@ -1,7 +1,7 @@
 """LLM client for AeroGraph.
 
-Wraps the OpenAI-compatible NVIDIA NIM API.  Provides a thin helper that
-injects a spatial-memory system prompt and streams / returns responses.
+Wraps the OpenAI-compatible NVIDIA NIM API with a spatial-memory system
+prompt. Calls are blocking; API handlers run them in the threadpool.
 """
 
 from __future__ import annotations
@@ -11,7 +11,13 @@ from typing import Optional
 
 from openai import OpenAI
 
-from backend.config import NVIDIA_API_KEY, NVIDIA_BASE_URL, NVIDIA_MODEL
+from backend.config import (
+    LLM_MAX_RETRIES,
+    LLM_TIMEOUT_S,
+    NVIDIA_API_KEY,
+    NVIDIA_BASE_URL,
+    NVIDIA_MODEL,
+)
 
 logger = logging.getLogger("aerograph.llm")
 
@@ -40,8 +46,24 @@ def _get_client() -> OpenAI:
     if _client is None:
         if not NVIDIA_API_KEY:
             raise RuntimeError("NVIDIA_API_KEY is not set — LLM queries will not work.")
-        _client = OpenAI(api_key=NVIDIA_API_KEY, base_url=NVIDIA_BASE_URL)
+        _client = OpenAI(
+            api_key=NVIDIA_API_KEY,
+            base_url=NVIDIA_BASE_URL,
+            timeout=LLM_TIMEOUT_S,
+            max_retries=LLM_MAX_RETRIES,
+        )
     return _client
+
+
+def _messages(user_message: str, context: str) -> list[dict[str, str]]:
+    parts: list[str] = []
+    if context:
+        parts.append(f"--- Spatial Memory Context ---\n{context}")
+    parts.append(f"--- User Question ---\n{user_message}")
+    return [
+        {"role": "system", "content": _SYSTEM_PROMPT},
+        {"role": "user", "content": "\n\n".join(parts)},
+    ]
 
 
 def ask(
@@ -62,32 +84,35 @@ def ask(
         Optional spatial-memory context block prepended to the user message.
     model:
         Override the default model from config.
+
+    Raises
+    ------
+    RuntimeError
+        If the key is missing or the request fails or times out, so the API
+        layer can turn it into a 503.
     """
     client = _get_client()
-    model = model or NVIDIA_MODEL
-
-    content_parts: list[str] = []
-    if context:
-        content_parts.append(f"--- Spatial Memory Context ---\n{context}")
-    content_parts.append(f"--- User Question ---\n{user_message}")
-    content = "\n\n".join(content_parts)
-
     try:
         resp = client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": _SYSTEM_PROMPT},
-                {"role": "user", "content": content},
-            ],
+            model=model or NVIDIA_MODEL,
+            messages=_messages(user_message, context),
             max_tokens=max_tokens,
             temperature=temperature,
         )
-        text = (resp.choices[0].message.content or "").strip()
-        logger.info("LLM response (%d tokens): %.100s", resp.usage.total_tokens, text)
-        return text
-    except Exception:
-        logger.exception("LLM request failed")
-        raise RuntimeError("LLM request failed. Please retry or check the service.")
+    except Exception as exc:
+        logger.warning("LLM request failed: %s", exc)
+        raise RuntimeError("The language model did not answer. Please try again.") from exc
+
+    if not resp.choices:
+        raise RuntimeError("The language model returned an empty answer. Please try again.")
+    text = (resp.choices[0].message.content or "").strip()
+    usage = getattr(resp, "usage", None)
+    logger.info(
+        "LLM response (%s tokens): %.100s",
+        getattr(usage, "total_tokens", "?"),
+        text,
+    )
+    return text
 
 
 def ask_stream(
@@ -100,26 +125,17 @@ def ask_stream(
 ):
     """Yield response chunks as they arrive (for streaming TTS)."""
     client = _get_client()
-    model = model or NVIDIA_MODEL
-
-    content_parts: list[str] = []
-    if context:
-        content_parts.append(f"--- Spatial Memory Context ---\n{context}")
-    content_parts.append(f"--- User Question ---\n{user_message}")
-    content = "\n\n".join(content_parts)
-
     try:
         stream = client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": _SYSTEM_PROMPT},
-                {"role": "user", "content": content},
-            ],
+            model=model or NVIDIA_MODEL,
+            messages=_messages(user_message, context),
             max_tokens=max_tokens,
             temperature=temperature,
             stream=True,
         )
         for chunk in stream:
+            if not chunk.choices:
+                continue
             delta = chunk.choices[0].delta
             if delta.content:
                 yield delta.content
