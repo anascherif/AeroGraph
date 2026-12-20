@@ -1,6 +1,16 @@
 "use client"
 
-import { Keyboard, Loader2, MessagesSquare, Mic, Send, Server, Volume2 } from "lucide-react"
+import {
+  Brain,
+  History,
+  Keyboard,
+  Loader2,
+  MessagesSquare,
+  Mic,
+  Send,
+  Server,
+  Volume2,
+} from "lucide-react"
 import { useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -156,7 +166,17 @@ export function QueryPanel() {
                     </span>
                   </p>
                   <p className="mt-2 text-pretty text-xl leading-relaxed">{e.answer}</p>
-                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+                    {e.source && (
+                      <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+                        {e.source === "memory" ? (
+                          <History className="size-4" aria-hidden />
+                        ) : (
+                          <Brain className="size-4" aria-hidden />
+                        )}
+                        {e.source === "memory" ? "From memory" : "AI answer"}
+                      </span>
+                    )}
                     {e.spokenOnServer && (
                       <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
                         <Server className="size-4" aria-hidden />
