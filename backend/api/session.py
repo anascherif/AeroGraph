@@ -1,7 +1,8 @@
 """Session management endpoints for AeroGraph.
 
 POST /v1/session/start            begin a new capture session (starts the camera)
-POST /v1/session/{id}/stop        finish a session (stops the camera when idle)
+POST /v1/session/{id}/stop        finish a session (ends its live streams; stops the
+                                  camera when no other session records)
 GET  /v1/session/{id}/objects     list deduplicated objects seen
 GET  /v1/session/{id}/scenes      list raw scenes
 GET  /v1/sessions                 list every known session, newest first
@@ -82,6 +83,9 @@ def session_stop(session_id: str) -> SessionStopResponse:
         raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found.")
     cam = registry.camera_stream
     if cam is not None:
+        # The graph session is stopped first, so a stream joining right now
+        # is refused rather than bound to a session that is ending. Streams
+        # already watching it (from any client) get "session_stopped".
         still_recording = sg.active_session_ids()
         cam.stop_recording(
             session_id, next_session_id=still_recording[0] if still_recording else ""

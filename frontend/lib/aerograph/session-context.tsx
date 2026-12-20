@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react"
 import { toast } from "sonner"
@@ -25,6 +26,12 @@ interface SessionContextValue {
   /** Session currently selected for browsing (history, objects, compare). */
   selectedSessionId: string | null
   setSelectedSessionId: (id: string | null) => void
+  /**
+   * Re-check the active session against the server, and forget it if it has
+   * stopped. Call it when the server reports that `sessionId` stopped, for
+   * example when it was ended from another device while this page streamed.
+   */
+  confirmActive: (sessionId: string) => void
 }
 
 const SessionContext = createContext<SessionContextValue | null>(null)
@@ -73,35 +80,57 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     }
   }, [])
 
+  // Forget the active session if the server says it has stopped. If the
+  // server is unreachable, keep it and let the live view show that.
+  const activeRef = useRef(active)
+  useEffect(() => {
+    activeRef.current = active
+  }, [active])
+  const verify = useCallback(
+    (
+      sessionId: string,
+      reason: "restored" | "stopped",
+      isCancelled: () => boolean = () => false,
+    ) => {
+      listSessions()
+        .then(({ sessions }) => {
+          if (isCancelled() || activeRef.current?.sessionId !== sessionId) return
+          const match = sessions.find((s) => s.session_id === sessionId)
+          if (match && match.stopped_at == null) return
+          setActive(null)
+          if (!match) {
+            toast.info("Your walking session is not on this server any more.")
+          } else if (reason === "stopped") {
+            toast.info("Your walking session was stopped, possibly from another device.")
+          } else {
+            toast.info("Your last walking session had already ended.")
+          }
+        })
+        .catch(() => {})
+    },
+    [setActive],
+  )
+
   // A remembered session may have been ended elsewhere, or belong to another
-  // backend. Check it against the server whenever it or the backend changes;
-  // if the server is unreachable, keep it and let the live view show that.
+  // backend. Check it whenever it or the backend changes.
   const activeId = active?.sessionId
   useEffect(() => {
     if (!activeId) return
     let cancelled = false
-    listSessions()
-      .then(({ sessions }) => {
-        if (cancelled) return
-        const match = sessions.find((s) => s.session_id === activeId)
-        if (!match || match.stopped_at != null) {
-          setActive(null)
-          toast.info(
-            match
-              ? "Your last walking session had already ended."
-              : "Your last walking session is not on this server any more.",
-          )
-        }
-      })
-      .catch(() => {})
+    verify(activeId, "restored", () => cancelled)
     return () => {
       cancelled = true
     }
-  }, [activeId, configKey, setActive])
+  }, [activeId, configKey, verify])
+
+  const confirmActive = useCallback(
+    (sessionId: string) => verify(sessionId, "stopped"),
+    [verify],
+  )
 
   const value = useMemo(
-    () => ({ active, setActive, selectedSessionId, setSelectedSessionId }),
-    [active, setActive, selectedSessionId],
+    () => ({ active, setActive, selectedSessionId, setSelectedSessionId, confirmActive }),
+    [active, setActive, selectedSessionId, confirmActive],
   )
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>
@@ -111,4 +140,9 @@ export function useSession() {
   const ctx = useContext(SessionContext)
   if (!ctx) throw new Error("useSession must be used within SessionProvider")
   return ctx
+}
+
+/** The session context, or null outside a SessionProvider. */
+export function useOptionalSession() {
+  return useContext(SessionContext)
 }

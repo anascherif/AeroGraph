@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
@@ -32,6 +33,7 @@ from backend.config import DETECTION_CLASSES, LLM_TIMEOUT_S, object_category
 from backend.pipeline import spatial_phrasing as sp
 from backend.pipeline.llm_client import ask as llm_ask
 from backend.pipeline.temporal_diff import TemporalDiff
+from backend.security import redact_secrets
 
 logger = logging.getLogger("aerograph.query_engine")
 
@@ -54,6 +56,33 @@ _CAN_FIND = "I can find everyday things like cups, phones, bags, chairs and lapt
 # Shared worker so a hung LLM request never blocks the request thread for
 # longer than LLM_TIMEOUT_S. Two workers is plenty for a single user.
 _llm_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="llm")
+
+# Running without an LLM key is normal (memory answers still work), so a
+# failing LLM is reported once a minute at most, not on every question.
+_LLM_WARNING_INTERVAL_S = 60.0
+_llm_warning_lock = threading.Lock()
+_last_llm_warning = float("-inf")
+_monotonic = time.monotonic  # replaced in tests
+
+
+def _warn_llm_unavailable(reason: str, exc: Optional[BaseException] = None) -> None:
+    """Log why the LLM was skipped: briefly, and at most once per interval.
+
+    The traceback is only logged at DEBUG level.
+    """
+    global _last_llm_warning
+    if exc is not None:
+        logger.debug("LLM call failed", exc_info=exc)
+    now = _monotonic()
+    with _llm_warning_lock:
+        if now - _last_llm_warning < _LLM_WARNING_INTERVAL_S:
+            return
+        _last_llm_warning = now
+    logger.warning(
+        "LLM unavailable (%s); answering from memory. "
+        "Repeats are logged at most once a minute.",
+        reason,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -401,11 +430,11 @@ class QueryEngine:
             text = (future.result(timeout=self._llm_timeout_s) or "").strip()
             if text:
                 return {"answer": text, "source": SOURCE_LLM, "intent": None}
-            logger.warning("LLM returned an empty answer; answering from memory")
+            _warn_llm_unavailable("it returned an empty answer")
         except FutureTimeout:
-            logger.warning("LLM timed out after %.1fs; answering from memory", self._llm_timeout_s)
-        except Exception:
-            logger.warning("LLM failed; answering from memory", exc_info=True)
+            _warn_llm_unavailable(f"no answer within {self._llm_timeout_s:.1f}s")
+        except Exception as exc:
+            _warn_llm_unavailable(redact_secrets(str(exc)) or type(exc).__name__, exc)
 
         return self._memory(self._fallback_answer(question, session_id, location_name), None)
 

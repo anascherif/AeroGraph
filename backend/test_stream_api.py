@@ -44,7 +44,7 @@ def test_unknown_session_closes_with_4004(client) -> None:
 def test_stopped_session_cannot_rebind_camera(client) -> None:
     sg = registry.spatial_graph
     live = sg.start_session("kitchen")["session_id"]
-    registry.camera_stream.set_session(live)
+    assert registry.camera_stream.start_recording(live)
     old = sg.start_session("hall")["session_id"]
     sg.stop_session(old)
 
@@ -66,20 +66,17 @@ def test_active_session_streams_frames_with_jpeg(client) -> None:
     assert registry.camera_stream.session_id == sid
 
 
-def test_camera_failure_is_reported_then_socket_closes(client, monkeypatch) -> None:
-    monkeypatch.setattr(
-        registry,
-        "camera_stream",
-        CameraStream(capture_factory=lambda _s: FakeCapture(opened=False), fps=0),
-    )
+def test_missing_camera_is_retried_while_the_session_records(client, monkeypatch) -> None:
+    cam = CameraStream(capture_factory=lambda _s: FakeCapture(opened=False), fps=0,
+                       reopen_backoff_s=(0.01, 0.02))
+    monkeypatch.setattr(registry, "camera_stream", cam)
     sid = registry.spatial_graph.start_session("kitchen")["session_id"]
     with client.websocket_connect(f"/v1/session/{sid}/stream") as ws:
         assert ws.receive_json()["type"] == "status"
-        err = ws.receive_json()
-        assert err["type"] == "error" and err["code"] == "camera_unavailable"
-        with pytest.raises(WebSocketDisconnect) as exc:
-            ws.receive_json()
-        assert exc.value.code == 1011
+        msg = ws.receive_json()
+        assert msg == {"type": "camera", "state": "reconnecting"}
+        assert cam.is_running and not cam.frames_flowing
+    cam.shutdown()
 
 
 def test_late_subscriber_learns_the_camera_is_down(client, monkeypatch) -> None:
@@ -95,3 +92,30 @@ def test_late_subscriber_learns_the_camera_is_down(client, monkeypatch) -> None:
         status = ws.receive_json()
         assert status["type"] == "status" and status["camera"] == "reconnecting"
     cam.shutdown()
+
+
+def test_stopping_the_session_elsewhere_closes_the_stream_with_4009(client) -> None:
+    from backend.test_camera_stream import _wait_until
+
+    sg = registry.spatial_graph
+    cam = registry.camera_stream
+    sid = sg.start_session("kitchen")["session_id"]
+    assert cam.start_recording(sid)
+    with client.websocket_connect(f"/v1/session/{sid}/stream") as ws:
+        assert ws.receive_json()["type"] == "status"
+        # What the session API does when another client stops the session.
+        sg.stop_session(sid)
+        cam.stop_recording(sid)
+        msg = ws.receive_json()
+        while msg["type"] != "error":
+            msg = ws.receive_json()
+        assert msg == {
+            "type": "error",
+            "code": "session_stopped",
+            "detail": "This session was stopped.",
+        }
+        with pytest.raises(WebSocketDisconnect) as exc:
+            ws.receive_json()
+        assert exc.value.code == 4009
+    assert _wait_until(lambda: not cam.is_running)
+    assert cam.subscriber_count == 0
