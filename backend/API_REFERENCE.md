@@ -25,8 +25,10 @@ Browser origins allowed to call the API come from `AEROGRAPH_CORS_ORIGINS` (comm
 
 CORS only stops a page from *reading* responses; it does not stop it from *sending* requests. So, token or not:
 
-- a `POST`, `PUT`, `PATCH` or `DELETE` whose `Origin` header is not in `AEROGRAPH_CORS_ORIGINS` (and is not the backend's own address) is refused with `403 {"detail": "Origin not allowed"}`;
+- a `POST`, `PUT`, `PATCH` or `DELETE` whose `Origin` header is not in `AEROGRAPH_CORS_ORIGINS` (and is not the backend's own address, see below) is refused with `403 {"detail": "Origin not allowed"}`;
 - a WebSocket handshake with such an `Origin` is accepted and closed with code **4403**.
+
+The backend's own address (`Origin` equal to `scheme://Host`) only counts when the `Host` cannot be re-pointed by DNS: `localhost` (or `*.localhost`), a literal IP address such as `192.168.1.20:8000`, or a name listed in `AEROGRAPH_ALLOWED_HOSTS` (comma separated, e.g. `laptop.local`). Otherwise a page at `http://evil.example:8000` whose name is switched to `127.0.0.1` after it loads (DNS rebinding) would pass as same-origin. This guard covers writes and WebSockets; without a token, reads remain open to such a page, so set `AEROGRAPH_AUTH_TOKEN` whenever the backend is reachable by anything but you.
 
 Requests without an `Origin` header (curl, scripts, the phone app) are not affected.
 
@@ -57,6 +59,7 @@ Service health check. Returns the status of each pipeline component. Open withou
   "spatial_graph_ready": true,
   "camera_streaming": false,
   "safety_monitor_ready": true,
+  "safety_server_speech": true,
   "notifier_bus_ready": true,
   "telegram_enabled": false,
   "whatsapp_enabled": true,
@@ -76,6 +79,7 @@ Service health check. Returns the status of each pipeline component. Open withou
 | `spatial_graph_ready` | bool | SpatialGraph initialised (session manifests on disk) |
 | `camera_streaming` | bool | Frames are arriving from the camera right now. `false` while no session records and nobody watches, and also while the loop waits for a camera that is not reachable |
 | `safety_monitor_ready` | bool | SafetyMonitor initialised |
+| `safety_server_speech` | bool | The backend's speaker says the safety prompts (`AEROGRAPH_SAFETY_SERVER_SPEECH`, default on). The dashboard says them itself when this is false or it runs on another machine |
 | `notifier_bus_ready` | bool | NotifierBus (Telegram + WhatsApp + Twilio) constructed on startup |
 | `telegram_enabled` | bool | `TELEGRAM_BOT_TOKEN` is set |
 | `whatsapp_enabled` | bool | A loopback `WHATSAPP_BRIDGE_URL` and `WHATSAPP_BRIDGE_SECRET` are set. Whether the bridge is running and linked is reported per contact when an alert is sent |
@@ -739,6 +743,8 @@ See `.env.example` for every variable with comments. The main ones:
 | `CAMERA_SOURCE` | `0` | Camera index or IP camera URL |
 | `AEROGRAPH_AUTH_TOKEN` | empty | Shared API token, see [Authentication](#authentication) |
 | `AEROGRAPH_CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Allowed dashboard origins (also the only origins allowed to write or open WebSockets) |
+| `AEROGRAPH_ALLOWED_HOSTS` | empty | Host names at which a page from the backend's own address may write (see [Cross-origin protection](#cross-origin-protection)); `localhost` and IP addresses always may |
+| `AEROGRAPH_SAFETY_SERVER_SPEECH` | `1` | `0` keeps the backend's speaker quiet during safety checks; the dashboard says the prompts instead |
 | `AEROGRAPH_MAX_BODY_BYTES` | `12582912` (12 MB) | Largest request body accepted |
 | `AEROGRAPH_SERVER_SPEECH` | `0` | `1` speaks high-priority obstacle alerts on the backend computer too |
 | `AEROGRAPH_USER_NAME` | empty | Name used in safety alerts to contacts |
@@ -829,15 +835,17 @@ Once `escalating` has started the alert cannot be cancelled: messages may alread
 
 **Anti-false-alarm guard:** a check only starts if the wearer was moving within the last 60 s. Someone sitting still for five minutes does not trigger an alert.
 
-**Answers.** Cancelling a real alert by mistake is the worst outcome, so an answer only cancels when it is a clear affirmative ("I'm okay", "yes", "I'm fine", "false alarm", "cancel", "ça va", "je vais bien", "labas") with nothing anywhere in it that negates or hedges it ("not", "n't", "never", "hardly", "far from", "less than", "sort of", "I think", "but", a question mark).
+**Answers.** Cancelling a real alert by mistake is the worst outcome, so an answer cancels only when every word in it comes from a closed vocabulary: an optional leading "no"/"nope"/"yes", one or more affirmative phrases ("I'm okay", "I'm fine", "all good", "ça va", "je vais bien", "c'est bon", "labas", "hamdoulah"), and optionally "thanks", "really" or a reassurance ("no need to call anyone", "don't call anyone", "I don't need help", "nothing's wrong", "false alarm"). A bare "yes" or "okay" cancels only on its own ("okay mom", "okay thanks", "okay okay" do not). Answers longer than 12 words never cancel.
 
-- Words of distress ("help", "I fell", "I can't get up", "call someone", "aidez-moi", "au secours", "3awenni") and negated affirmatives ("I'm not okay", "I don't think I'm fine", "yeah no", "ça va pas", "manich labas", a bare "no") escalate immediately.
-- Reassurances that negate a distress word do not escalate: "I'm okay, no need to call", "don't call anyone, I'm fine" and "I don't need help" cancel; "don't call anyone" alone is unclear.
-- Everything else ("good morning", "OK Google", "I'm sort of okay", an echo of the prompt) is unclear: the check keeps waiting, the wearer is asked once more, and silence escalates when the window ends.
+- Words of distress ("help", "I fell", "I can't get up", "call someone", "come get me", "I'm on the floor", "trapped", "stop it", "get off me", "aidez-moi", "au secours", "par terre", "3awenni", "tbib") and negated affirmatives ("I'm not okay", "I don't think I'm fine", "yeah no", "ça va pas", "manich labas", a bare "no") escalate immediately. Once the wearer asked for help in a check, a later "I'm okay" no longer cancels it.
+- Anything else is unclear: other words ("I'm fine, where am I"), hedges ("I'm okay-ish", "kind of", "ça va aller", "bof ça va", "nchallah labas"), cut-off recordings ("okay so", "I'm fine, I'm just", a transcript ending in "—" or "..."), questions ("am I okay", "you okay", a question mark), "stop", "cancel", "never mind", emoji and background speech. The check keeps waiting, the wearer is asked once more, and silence escalates when the window ends.
+- Our own prompts picked up by the microphone (any run of three or more of their words) are removed first and the rest is judged on its own: "Are you okay? Say I'm okay… help!" escalates; the prompt alone is unclear.
 
-Answers are transcribed with language detection, so English, French and Tunisian Arabic all work. Speech only counts while a check is pending, so nothing said earlier can cancel a later alert.
+The full table of tested phrases is in `backend/test_safety_phrase_table.py`. Answers are transcribed with language detection, so English, French and Tunisian Arabic all work. Speech only counts while a check is pending or, after an alert, for the follow-up, so nothing said earlier can cancel a later alert.
 
-**After an alert.** If the wearer says they are okay after contacts were alerted, they hear that help is already on the way. When at least one contact was reached on Telegram or WhatsApp, they are also offered a follow-up: saying "tell my contacts I'm okay" or pressing the dashboard button (`POST /all_clear`) sends a short text update ("... now says they're okay") to the contacts who got the alert. It is never sent from a plain "I'm okay", is never a phone call, and is recorded on the incident. The offer stays open for 30 minutes.
+**After an alert.** If the wearer says they are okay after contacts were alerted, they hear that help is already on the way. When at least one contact was reached on Telegram or WhatsApp, they are also offered a follow-up: saying "tell my contacts I'm okay" or pressing the dashboard button (`POST /all_clear`) sends a short text update ("... now says they're okay") to the contacts who got the alert. It is never sent from a plain "I'm okay", is never a phone call, and is recorded on the incident. The request has to stand on its own ("please tell my contacts I'm okay", "I'm okay, tell my contacts I'm okay", "send the all clear"); "did you tell them I'm okay", "send the all clear when I'm home" or "tell them I'm okay, come get me" do not send it. The offer stays open for 30 minutes, or until a new check starts.
+
+**Speech.** Everything the monitor says is published as a `speech` event. The backend says it on its own speaker unless `AEROGRAPH_SAFETY_SERVER_SPEECH=0`; the dashboard says it with the browser's voice when the backend's speaker is off or the dashboard is not on the same machine as the backend (both addresses loopback), so one machine never hears it twice.
 
 **The monitor sees frames whenever the camera loop runs**: while a session is recording (with or without a dashboard open) or while a client watches the stream. With no session recording and nobody watching, it is idle.
 
@@ -870,7 +878,8 @@ Current monitor state and live signal values. Safe to poll every 2–5 seconds; 
   "brightness_baseline": 150.1,
   "current_incident_id": "inc_3f9a0c1d2e4b",
   "is_test": false,
-  "follow_up": null
+  "follow_up": null,
+  "server_speech": true
 }
 ```
 
@@ -889,7 +898,8 @@ Current monitor state and live signal values. Safe to poll every 2–5 seconds; 
 | `brightness_ema` / `brightness_baseline` | float | Short-term brightness and its running baseline (0–255) |
 | `current_incident_id` | string \| null | Pending incident, or the most recent one |
 | `is_test` | bool | The pending check was started from the dashboard test button |
-| `follow_up` | object \| null | After an alert (for 30 min): `{incident_id, pending, available, sent}`. `pending` while the alert is still sending; `available` when a "they're okay" update can be sent (show the button only then); `sent` once it went out |
+| `follow_up` | object \| null | After an alert (for 30 min, or until the next check): `{incident_id, pending, available, sent}`. `pending` while the alert is still sending; `available` when a "they're okay" update can be sent (show the button only then); `sent` once it went out |
+| `server_speech` | bool | The backend's own speaker says the prompts |
 
 If the monitor failed to start the response is `{"state": "disabled", "detail": "..."}`.
 
@@ -912,6 +922,7 @@ Live state transitions and alert lifecycle. On connect the server sends a snapsh
 | `cancelled` | `incident_id`, `outcome`, `heard_text` | The wearer said they are okay |
 | `follow_up_offered` | `incident_id`, `available` | The wearer said "I'm okay" after the alert went out |
 | `all_clear` | `incident_id`, `delivered`, `channels` | The "they're okay" update finished sending |
+| `speech` | `incident_id`, `kind` (`prompt` \| `reprompt` \| `cancelled` \| `alerting` \| `outcome` \| `offer` \| `follow_up`), `text`, `server_spoken` | Something the monitor says to the wearer, published whether or not the backend's speaker says it |
 | `ping` | — | Keep-alive every 15 s when idle; ignore it |
 
 ```json
@@ -1010,27 +1021,27 @@ After an alert went out: send the contacts who received it a short text update s
 
 ### `POST /v1/safety/voice_heard`
 
-Pass a transcript of the wearer's answer (from any STT).
+Pass a transcript of what the wearer said (from any STT): the answer to "Are you okay?", or, after an alert, "tell my contacts I'm okay".
 
 **Request:** `{"text": "I'm okay"}` (1–500 characters)
 
 **Response 200:**
 ```json
-{"accepted": true, "classification": "ok", "state": "cooldown"}
+{"accepted": true, "handled": true, "classification": "ok", "state": "cooldown"}
 ```
-`accepted` is false when no check was pending (the text is then ignored). `classification` is `ok`, `distress` (escalation starts at once) or `unclear`.
+`accepted` is false when no check was pending and no follow-up was open (the text is then ignored). `handled` is false when the words did nothing: nothing was listening, or after an alert they were neither "I'm okay" nor a follow-up request. `classification` is `ok`, `distress` (escalation starts at once) or `unclear`.
 
 ---
 
 ### `POST /v1/safety/voice_audio`
 
-Upload a short recording of the wearer's answer; the backend transcribes it with its STT (Groq Whisper, local fallback) and handles it like `voice_heard`.
+Upload a short recording of what the wearer said; the backend transcribes it with its STT (Groq Whisper, local fallback) and handles it like `voice_heard`. Accepted while a check is pending and, after an alert, while the follow-up is open.
 
 **Request:** `multipart/form-data` with field `audio` (webm/ogg/wav, at most 2 MB).
 
 The language is detected, not assumed, so French and Tunisian answers are understood.
 
-**Response 200:** `{"transcription": "I'm okay", "classification": "ok", "state": "cooldown"}` · **409** no check pending · **413** too large · **503** speech-to-text is not available (no Groq key and no local model); press the button instead.
+**Response 200:** `{"transcription": "I'm okay", "classification": "ok", "handled": true, "state": "cooldown"}` · **409** no check pending and no follow-up open · **413** too large · **503** speech-to-text is not available (no Groq key and no local model); press the button instead.
 
 ---
 

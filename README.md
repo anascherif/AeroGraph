@@ -113,7 +113,7 @@ API docs at `http://localhost:8000/docs` (hidden once a token is set); full refe
 2. Put it in `.env` as `AEROGRAPH_AUTH_TOKEN=<token>` and restart the backend.
 3. Paste the same token in the dashboard's Connection settings.
 
-**Using it from a phone or another computer.** Start uvicorn with `--host 0.0.0.0`, set the token as above, and add the dashboard's address to `AEROGRAPH_CORS_ORIGINS`, e.g. `http://192.168.1.20:3000`. Only listed origins may send writes or open WebSockets.
+**Using it from a phone or another computer.** Start uvicorn with `--host 0.0.0.0`, set the token as above, and add the dashboard's address to `AEROGRAPH_CORS_ORIGINS`, e.g. `http://192.168.1.20:3000`. Only listed origins may send writes or open WebSockets. A page served by the backend itself (its own address) is also allowed, but only at `localhost`, a literal IP address such as `192.168.1.20`, or a host name listed in `AEROGRAPH_ALLOWED_HOSTS`; any other name could be pointed at this computer by a malicious website (DNS rebinding). If you reach the backend by a name such as `laptop.local`, add that name to `AEROGRAPH_ALLOWED_HOSTS`. Reads without a token stay open to any page that rebinds a name to this computer, which is one more reason to set the token.
 
 ### 2. Frontend (companion dashboard)
 
@@ -153,6 +153,8 @@ Set `TWILIO_SID`, `TWILIO_TOKEN` and `TWILIO_FROM`. Without them the channel is 
 |----------|---------|--------------|
 | `AEROGRAPH_AUTH_TOKEN` | empty | Token for every `/v1` endpoint and WebSocket |
 | `AEROGRAPH_CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Dashboard origins allowed to call the API, send writes and open WebSockets |
+| `AEROGRAPH_ALLOWED_HOSTS` | empty | Host names (comma separated, e.g. `laptop.local`) at which a page from the backend's own address may send writes; `localhost` and IP addresses are always allowed |
+| `AEROGRAPH_SAFETY_SERVER_SPEECH` | `1` | `0` keeps the backend computer quiet during a safety check; the dashboard then says the prompts and outcomes |
 | `AEROGRAPH_MAX_BODY_BYTES` | `12582912` (12 MB) | Largest request body accepted; bigger ones are refused before they are read |
 | `AEROGRAPH_SERVER_SPEECH` | `0` | `1` also speaks urgent obstacle alerts on the backend computer |
 | `AEROGRAPH_USER_NAME` | empty | Name used in alerts to contacts |
@@ -203,9 +205,11 @@ MONITORING ──(candidate fires)──► CONFIRMING ──(no answer in 30s, 
                                        └──────── "I'm okay" (voice or button) ──────────────────┘
 ```
 
-**Answers.** Cancelling a real alert by mistake is the worst outcome, so only a clear "I'm okay" with nothing that negates or hedges it cancels ("I don't think I'm okay", "I'm far from okay" and "yeah no" escalate; "good morning" or "I'm sort of okay" keep waiting). Words of distress escalate at once, while "I'm okay, no need to call" still cancels. English, French and Tunisian Arabic answers are understood.
+**Answers.** Cancelling a real alert by mistake is the worst outcome, so an answer cancels only when every word in it belongs to a short reassurance: "I'm okay", "no, I'm fine, thanks", "nope, all good", "I'm fine, no need to call anyone", "ça va", "je vais bien", "labas". Anything else keeps waiting, so "I'm fine, I'm lying on the floor", "it's okay, I'm trapped", "I'm okay-ish", "okay so…" (cut off), "am I okay" and "it's okay to feel sad, said the man on the radio" never cancel. "Stop", "cancel" and "never mind" do not cancel either, because "Stop it!" may be shouted at an attacker; "stop it", "get off me" and "leave me alone" escalate. Words of distress ("help", "I fell", "call my son", "I'm not okay", "yeah no") escalate at once, and once the wearer has asked for help in a check, a later "I'm okay" no longer cancels it. Our own prompt picked up by the microphone is ignored, but "help" said next to it still escalates. Unclear answers are asked again, and the alert goes out when the 30 seconds run out. English, French and Tunisian Arabic answers are understood; the full table of tested phrases is in `backend/test_safety_phrase_table.py`.
 
-Once escalation has started it cannot be cancelled: messages may already be on their way. Every contact and channel is sent in parallel with its own time limit, and an alert only counts as sent when at least one message was actually delivered; a send that ran out of time is recorded as possibly delivered, not as failed. The wearer always hears how it ended. If they then say they're okay, they hear that help is on the way and, when a text channel reached someone, can say "tell my contacts I'm okay" (or press the dashboard button) to send those contacts a short update.
+Once escalation has started it cannot be cancelled: messages may already be on their way. Every contact and channel is sent in parallel with its own time limit, and an alert only counts as sent when at least one message was actually delivered; a send that ran out of time is recorded as possibly delivered, not as failed. The wearer always hears how it ended. If they then say they're okay, they hear that help is on the way and, when a text channel reached someone, can say "tell my contacts I'm okay" (or press the dashboard button) to send those contacts a short update. Push-to-talk on the dashboard reaches the safety monitor for this too; words that are not about the alert are answered as an ordinary question.
+
+**Who speaks.** The backend says the prompts on its own speaker (turn this off with `AEROGRAPH_SAFETY_SERVER_SPEECH=0`), and every prompt and outcome is also sent to the dashboard. The dashboard says them with the browser's voice when the backend's speaker is off or the dashboard runs on another machine, so one computer never says "Are you okay?" twice. A recording is routed by what was open when it started: a question begun just before a check is still a question.
 
 The confirmation worker runs in a daemon thread and is wrapped in a try/finally watchdog so an unhandled exception recovers to COOLDOWN — the monitor never wedges in CONFIRMING.
 
