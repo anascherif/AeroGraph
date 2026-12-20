@@ -11,7 +11,8 @@ import {
 } from "react"
 import { toast } from "sonner"
 import { useAnnounce } from "./announcer"
-import { ApiError, queryText, queryVoice } from "./client"
+import { ApiError, queryText, queryVoice, type VoiceAnswerResult } from "./client"
+import { useOptionalSafety } from "./safety-provider"
 import { useSession } from "./session-context"
 import { speak, stopSpeaking, ttsAvailable } from "./tts"
 import type { AnswerSource } from "./types"
@@ -107,9 +108,15 @@ let nextEntryId = 1
  *   hold Space (when no control has focus)  push-to-talk
  *   Alt+V                                   start / stop and send
  *   Esc                                     stop speech, cancel recording
+ * The voice shortcuts are left alone when the browser cannot record (for
+ * example a page opened over plain http from another machine), so Space
+ * still scrolls. While a safety check is asking "Are you okay?", a
+ * recording is sent to the safety check as the spoken answer instead of
+ * being asked as a question.
  */
 export function VoiceProvider({ children }: { children: React.ReactNode }) {
   const { active } = useSession()
+  const safety = useOptionalSafety()
   const announce = useAnnounce()
   const [log, setLog] = useState<AskEntry[]>([])
   const [busy, setBusy] = useState(false)
@@ -125,7 +132,8 @@ export function VoiceProvider({ children }: { children: React.ReactNode }) {
   const setReadAloud = useCallback((on: boolean) => {
     setReadAloudState(on)
     writeFlag(READ_ALOUD_KEY, on)
-    if (!on) stopSpeaking()
+    // Obstacle warnings follow this setting too.
+    if (!on) stopSpeaking("hazard")
   }, [])
 
   const setServerSpeak = useCallback((on: boolean) => {
@@ -134,10 +142,10 @@ export function VoiceProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   // Latest values for the stable callbacks below.
-  const stateRef = useRef({ active, scopeLocation, readAloud, serverSpeak })
+  const stateRef = useRef({ active, scopeLocation, readAloud, serverSpeak, safety })
   useEffect(() => {
-    stateRef.current = { active, scopeLocation, readAloud, serverSpeak }
-  }, [active, scopeLocation, readAloud, serverSpeak])
+    stateRef.current = { active, scopeLocation, readAloud, serverSpeak, safety }
+  }, [active, scopeLocation, readAloud, serverSpeak, safety])
 
   const scope = useCallback(() => {
     const { active, scopeLocation } = stateRef.current
@@ -155,7 +163,7 @@ export function VoiceProvider({ children }: { children: React.ReactNode }) {
         announce(`Answer: ${entry.answer}`)
       } else if (readAloud && ttsAvailable()) {
         // Spoken by the browser; a second, screen-reader copy would overlap.
-        speak(entry.answer)
+        speak(entry.answer, { level: "answer" })
       } else {
         announce(`Answer: ${entry.answer}`)
       }
@@ -200,6 +208,30 @@ export function VoiceProvider({ children }: { children: React.ReactNode }) {
     [announce, deliver, fail, scope],
   )
 
+  const answerSafetyCheck = useCallback(
+    async (blob: Blob, answerByVoice: (audio: Blob) => Promise<VoiceAnswerResult>) => {
+      announce("Sending your answer to the safety check", { assertive: true })
+      setBusy(true)
+      try {
+        const result = await answerByVoice(blob)
+        if (result.classification === "unclear") {
+          announce(
+            `Heard “${result.transcription || "nothing"}”. Say “I'm okay”, or press the I'm okay button.`,
+            { assertive: true },
+          )
+        } else if (result.classification === "distress") {
+          announce("Heard a call for help. Sending the alert now.", { assertive: true })
+        }
+        // "ok" ends the check; the safety banner says so.
+      } catch (err) {
+        fail(err, "Couldn't send your answer. Press the I'm okay button instead.")
+      } finally {
+        setBusy(false)
+      }
+    },
+    [announce, fail],
+  )
+
   const finishRef = useRef<() => Promise<void>>(async () => {})
   const {
     isRecording,
@@ -221,7 +253,6 @@ export function VoiceProvider({ children }: { children: React.ReactNode }) {
   const startVoice = useCallback(async () => {
     if (wantRecording.current || recording.current) return
     wantRecording.current = true
-    stopSpeaking() // don't record our own voice output
     try {
       await startRecorder()
     } catch (err) {
@@ -252,6 +283,14 @@ export function VoiceProvider({ children }: { children: React.ReactNode }) {
       announce("Nothing was recorded.", { assertive: true })
       return
     }
+    // "Help" or "I'm okay" must reach the safety check, not the question
+    // answering. The check is read when recording ends, so an answer that
+    // started as a question still counts.
+    const { safety } = stateRef.current
+    if (safety?.state === "confirming") {
+      await answerSafetyCheck(blob, safety.answerByVoice)
+      return
+    }
     announce("Sending your question")
     setBusy(true)
     try {
@@ -271,7 +310,7 @@ export function VoiceProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setBusy(false)
     }
-  }, [announce, deliver, fail, scope, stopRecorder])
+  }, [announce, answerSafetyCheck, deliver, fail, scope, stopRecorder])
 
   useEffect(() => {
     finishRef.current = finishVoice
@@ -291,22 +330,31 @@ export function VoiceProvider({ children }: { children: React.ReactNode }) {
   }, [finishVoice, startVoice])
 
   // Global keyboard shortcuts.
-  const handlersRef = useRef({ startVoice, finishVoice, cancelVoice, toggleVoice })
+  const handlersRef = useRef({
+    startVoice,
+    finishVoice,
+    cancelVoice,
+    toggleVoice,
+    voiceSupported,
+  })
   useEffect(() => {
-    handlersRef.current = { startVoice, finishVoice, cancelVoice, toggleVoice }
-  }, [startVoice, finishVoice, cancelVoice, toggleVoice])
+    handlersRef.current = { startVoice, finishVoice, cancelVoice, toggleVoice, voiceSupported }
+  }, [startVoice, finishVoice, cancelVoice, toggleVoice, voiceSupported])
 
   useEffect(() => {
     let spaceHeld = false
     const onKeyDown = (e: KeyboardEvent) => {
       const h = handlersRef.current
-      if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === "KeyV") {
+      if (e.key === "Escape") {
+        stopSpeaking()
+        h.cancelVoice()
+      } else if (!h.voiceSupported) {
+        // Leave Space and Alt+V to the browser when there is no microphone.
+        return
+      } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === "KeyV") {
         // e.code, not e.key: on macOS Option+V types "√".
         e.preventDefault()
         if (!e.repeat) h.toggleVoice()
-      } else if (e.key === "Escape") {
-        stopSpeaking()
-        h.cancelVoice()
       } else if (
         e.code === "Space" &&
         !e.altKey &&
