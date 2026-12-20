@@ -87,8 +87,10 @@
   --info-foreground: oklch(0.2 0.03 220);
   --warning: oklch(0.82 0.14 78);
   --warning-foreground: oklch(0.24 0.03 78);
-  --danger: oklch(0.65 0.2 25);
-  --danger-foreground: oklch(0.98 0.01 25);
+  /* Light enough for red text on a card or on its own 15-20% tint (4.5:1),
+     so filled danger buttons take dark text like the other tones. */
+  --danger: oklch(0.7 0.19 25);
+  --danger-foreground: oklch(0.2 0.03 25);
   --context: oklch(0.73 0.15 48);
   --context-foreground: oklch(0.22 0.03 48);
 
