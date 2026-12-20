@@ -1,38 +1,118 @@
 "use client"
 
-// The AeroGraph backend base URL. Defaults to the documented localhost host,
-// but can be overridden at runtime (persisted in localStorage) so the UI can
-// point at a backend running elsewhere without a rebuild.
+import { useSyncExternalStore } from "react"
+
+// Where the dashboard finds the AeroGraph backend. Defaults to the build-time
+// env var or localhost, and can be overridden at runtime (persisted in
+// localStorage) so the UI can point at a laptop on the LAN without a rebuild.
 
 const DEFAULT_BASE =
   process.env.NEXT_PUBLIC_AEROGRAPH_API?.replace(/\/$/, "") ||
   "http://localhost:8000"
 
-const STORAGE_KEY = "aerograph:base-url"
+const BASE_KEY = "aerograph:base-url"
+const TOKEN_KEY = "aerograph:auth-token"
 
-export function getApiBase(): string {
-  if (typeof window === "undefined") return DEFAULT_BASE
-  const stored = window.localStorage.getItem(STORAGE_KEY)
-  return (stored || DEFAULT_BASE).replace(/\/$/, "")
+/** Fired on window whenever the API base URL changes. */
+export const BASE_URL_CHANGED_EVENT = "aerograph:base-url-changed"
+/** Fired on window whenever the auth token changes. */
+export const AUTH_TOKEN_CHANGED_EVENT = "aerograph:auth-token-changed"
+
+function readStorage(key: string): string | null {
+  if (typeof window === "undefined") return null
+  try {
+    return window.localStorage.getItem(key)
+  } catch {
+    return null
+  }
 }
 
-export function setApiBase(url: string) {
-  if (typeof window === "undefined") return
-  const clean = url.trim().replace(/\/$/, "")
-  if (clean) {
-    window.localStorage.setItem(STORAGE_KEY, clean)
-  } else {
-    window.localStorage.removeItem(STORAGE_KEY)
+function writeStorage(key: string, value: string | null) {
+  try {
+    if (value) window.localStorage.setItem(key, value)
+    else window.localStorage.removeItem(key)
+  } catch {
+    // Storage can be unavailable (private mode, quota); the setting then
+    // simply does not persist across reloads.
   }
-  window.dispatchEvent(new Event("aerograph:base-url-changed"))
 }
 
 export function getDefaultBase(): string {
   return DEFAULT_BASE
 }
 
-/** Build the ws:// or wss:// URL for the stream endpoint from the REST base. */
+export function getApiBase(): string {
+  return (readStorage(BASE_KEY) || DEFAULT_BASE).replace(/\/$/, "")
+}
+
+export function setApiBase(url: string) {
+  if (typeof window === "undefined") return
+  writeStorage(BASE_KEY, url.trim().replace(/\/$/, "") || null)
+  window.dispatchEvent(new Event(BASE_URL_CHANGED_EVENT))
+}
+
+/** ws:// or wss:// origin matching the REST base, for WebSocket endpoints. */
 export function getWsBase(): string {
-  const base = getApiBase()
-  return base.replace(/^http/, "ws")
+  return getApiBase().replace(/^http/, "ws")
+}
+
+export function getAuthToken(): string {
+  return readStorage(TOKEN_KEY)?.trim() || ""
+}
+
+export function setAuthToken(token: string) {
+  if (typeof window === "undefined") return
+  writeStorage(TOKEN_KEY, token.trim() || null)
+  window.dispatchEvent(new Event(AUTH_TOKEN_CHANGED_EVENT))
+}
+
+/**
+ * Build a WebSocket URL for `path` (e.g. "/v1/session/x/stream"). Browsers
+ * cannot set headers on a WebSocket handshake, so the auth token, when set,
+ * travels as a `token` query parameter.
+ */
+export function buildWsUrl(
+  path: string,
+  params: Record<string, string | number | boolean> = {},
+): string {
+  const query = new URLSearchParams()
+  for (const [k, v] of Object.entries(params)) query.set(k, String(v))
+  const token = getAuthToken()
+  if (token) query.set("token", token)
+  const qs = query.toString()
+  return `${getWsBase()}${path}${qs ? `?${qs}` : ""}`
+}
+
+function subscribe(onChange: () => void) {
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === BASE_KEY || e.key === TOKEN_KEY) onChange()
+  }
+  window.addEventListener(BASE_URL_CHANGED_EVENT, onChange)
+  window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, onChange)
+  window.addEventListener("storage", onStorage)
+  return () => {
+    window.removeEventListener(BASE_URL_CHANGED_EVENT, onChange)
+    window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, onChange)
+    window.removeEventListener("storage", onStorage)
+  }
+}
+
+// The snapshot is one string so useSyncExternalStore compares it by value.
+// The token is part of it so data refetches after the token changes.
+function getConfigSnapshot(): string {
+  return `${getApiBase()}\n${getAuthToken()}`
+}
+
+function getServerSnapshot(): string {
+  return `${DEFAULT_BASE}\n`
+}
+
+/**
+ * Current backend connection settings. Anything keyed on `key` re-renders,
+ * refetches or reconnects when the user changes the URL or the token.
+ */
+export function useApiConfig(): { base: string; token: string; key: string } {
+  const key = useSyncExternalStore(subscribe, getConfigSnapshot, getServerSnapshot)
+  const [base, token] = key.split("\n")
+  return { base, token, key }
 }

@@ -1,6 +1,7 @@
 "use client"
 
-import useSWR from "swr"
+import { useCallback } from "react"
+import useSWR, { useSWRConfig } from "swr"
 import {
   getHealth,
   getSafetyStatus,
@@ -8,9 +9,15 @@ import {
   getSessionScenes,
   listSessions,
 } from "./client"
+import { useApiConfig } from "./config"
+
+// Every SWR key holds a resource name and the current connection key, so
+// changing the backend URL or token starts from a clean cache instead of
+// showing data from the previous server.
 
 export function useHealth() {
-  const { data, error, isLoading } = useSWR("health", getHealth, {
+  const { key } = useApiConfig()
+  const { data, error, isLoading } = useSWR(["health", key], getHealth, {
     refreshInterval: 5000,
     shouldRetryOnError: true,
     dedupingInterval: 2000,
@@ -19,26 +26,43 @@ export function useHealth() {
 }
 
 export function useSafetyStatus() {
-  const { data, error, isLoading } = useSWR("safety-status", getSafetyStatus, {
-    refreshInterval: 2000,
-    shouldRetryOnError: false,
-    dedupingInterval: 1000,
-  })
+  const { key } = useApiConfig()
+  const { data, error, isLoading } = useSWR(
+    ["safety-status", key],
+    getSafetyStatus,
+    {
+      refreshInterval: 2000,
+      shouldRetryOnError: false,
+      dedupingInterval: 1000,
+    },
+  )
   return { safety: data, error, isLoading, reachable: !error && !!data }
 }
 
 export function useSessions() {
-  return useSWR("sessions", listSessions, { refreshInterval: 10000 })
+  const { key } = useApiConfig()
+  return useSWR(["sessions", key], listSessions, { refreshInterval: 10000 })
+}
+
+/** Returns a function that refetches the session list wherever it is shown. */
+export function useRefreshSessions() {
+  const { mutate } = useSWRConfig()
+  return useCallback(
+    () => mutate((k) => Array.isArray(k) && k[0] === "sessions"),
+    [mutate],
+  )
 }
 
 export function useSessionObjects(sessionId: string | null) {
-  return useSWR(sessionId ? ["objects", sessionId] : null, () =>
+  const { key } = useApiConfig()
+  return useSWR(sessionId ? ["objects", key, sessionId] : null, () =>
     getSessionObjects(sessionId as string),
   )
 }
 
 export function useSessionScenes(sessionId: string | null) {
-  return useSWR(sessionId ? ["scenes", sessionId] : null, () =>
+  const { key } = useApiConfig()
+  return useSWR(sessionId ? ["scenes", key, sessionId] : null, () =>
     getSessionScenes(sessionId as string),
   )
 }

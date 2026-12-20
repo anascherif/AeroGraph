@@ -2,11 +2,11 @@
 
 import { MapPin, Play, Radio, Square } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
-import { useSWRConfig } from "swr"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { ApiError, startSession, stopSession } from "@/lib/aerograph/client"
+import { useRefreshSessions } from "@/lib/aerograph/hooks"
 import { useSession } from "@/lib/aerograph/session-context"
 import { cn } from "@/lib/utils"
 
@@ -29,7 +29,7 @@ function ElapsedTimer({ startedAt }: { startedAt: number }) {
 
 export function SessionControl() {
   const { active, setActive, setSelectedSessionId } = useSession()
-  const { mutate } = useSWRConfig()
+  const refreshSessions = useRefreshSessions()
   const [location, setLocation] = useState("")
   const [busy, setBusy] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -51,7 +51,7 @@ export function SessionControl() {
       })
       setSelectedSessionId(res.session_id)
       setLocation("")
-      mutate("sessions")
+      refreshSessions()
       toast.success(`Session started at ${res.location_name}`)
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : "Failed to start session"
@@ -70,7 +70,7 @@ export function SessionControl() {
         description: `${res.object_count} objects across ${res.scene_count} scenes captured.`,
       })
       setActive(null)
-      mutate("sessions")
+      refreshSessions()
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : "Failed to stop session"
       toast.error(msg)

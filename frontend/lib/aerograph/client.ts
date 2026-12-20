@@ -1,6 +1,6 @@
 "use client"
 
-import { getApiBase } from "./config"
+import { getApiBase, getAuthToken } from "./config"
 import type {
   DiffResponse,
   Health,
@@ -10,7 +10,6 @@ import type {
   SessionsResponse,
   SessionStart,
   SessionStop,
-  Snapshot,
   VisualSearchResponse,
   VoiceQueryResponse,
   SafetyStatus,
@@ -41,7 +40,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
         ...init?.headers,
       },
     })
-  } catch (err) {
+  } catch {
     throw new ApiError(
       0,
       `Cannot reach the AeroGraph backend at ${base}. Is it running?`,
@@ -63,10 +62,28 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 function getAuthHeaders(): Record<string, string> {
-  if (typeof window === "undefined") return {}
-  const token = window.localStorage.getItem("aerograph:auth-token")
-  if (!token) return {}
-  return { Authorization: `Bearer ${token}` }
+  const token = getAuthToken()
+  return token ? { Authorization: `Bearer ${token}` } : {}
+}
+
+const AUDIO_EXTENSIONS: Record<string, string> = {
+  "audio/webm": "webm",
+  "audio/ogg": "ogg",
+  "audio/mp4": "m4a",
+  "audio/x-m4a": "m4a",
+  "audio/aac": "aac",
+  "audio/mpeg": "mp3",
+  "audio/wav": "wav",
+  "audio/x-wav": "wav",
+}
+
+/**
+ * Speech-to-text services infer the container from the file extension, so
+ * a Safari recording (audio/mp4) must not be uploaded as "recording.webm".
+ */
+export function audioFilename(mimeType: string): string {
+  const base = mimeType.split(";")[0].trim().toLowerCase()
+  return `recording.${AUDIO_EXTENSIONS[base] ?? "webm"}`
 }
 
 // ---- Health ----
@@ -83,18 +100,13 @@ export const startSession = (location_name: string) =>
   })
 
 export const stopSession = (sessionId: string) =>
-  request<SessionStop>(`/v1/session/${sessionId}/stop`, { method: "POST" })
+  request<SessionStop>(`/v1/session/${encodeURIComponent(sessionId)}/stop`, { method: "POST" })
 
 export const getSessionObjects = (sessionId: string) =>
-  request<ObjectsResponse>(`/v1/session/${sessionId}/objects`)
+  request<ObjectsResponse>(`/v1/session/${encodeURIComponent(sessionId)}/objects`)
 
 export const getSessionScenes = (sessionId: string) =>
-  request<ScenesResponse>(`/v1/session/${sessionId}/scenes`)
-
-export const getSnapshot = (sessionId: string, includeFrame = true) =>
-  request<Snapshot>(
-    `/v1/session/${sessionId}/snapshot?include_frame=${includeFrame}`,
-  )
+  request<ScenesResponse>(`/v1/session/${encodeURIComponent(sessionId)}/scenes`)
 
 // ---- Diff ----
 export const diffCompare = (
@@ -133,7 +145,7 @@ export const queryVoice = (
   opts?: { session_id?: string; location_name?: string; speak?: boolean },
 ) => {
   const form = new FormData()
-  form.append("audio", audio, "recording.webm")
+  form.append("audio", audio, audioFilename(audio.type))
   if (opts?.session_id) form.append("session_id", opts.session_id)
   if (opts?.location_name) form.append("location_name", opts.location_name)
   const endpoint = opts?.speak ? "/v1/query/speak" : "/v1/query/voice"
@@ -169,7 +181,7 @@ export const createSafetyContact = (contact: Omit<SafetyContact, "id" | "created
 
 export const deleteSafetyContact = (id: string) =>
   request<{ deleted: boolean; contact_id: string }>(
-    `/v1/safety/contacts/${id}`,
+    `/v1/safety/contacts/${encodeURIComponent(id)}`,
     { method: "DELETE" },
   )
 

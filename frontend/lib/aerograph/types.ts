@@ -189,16 +189,6 @@ export interface StreamFrameMessage {
 
 export type StreamMessage = StreamStatusMessage | StreamFrameMessage
 
-export interface Snapshot {
-  available: boolean
-  detail?: string
-  timestamp?: number
-  frame_shape?: [number, number]
-  detections?: Detection[]
-  roll?: number
-  frame_b64?: string
-}
-
 // ---------------------------------------------------------------------------
 // Safety subsystem
 // ---------------------------------------------------------------------------
@@ -241,11 +231,4 @@ export interface SafetyIncident {
   outcome: "in_progress" | "cancelled_by_voice" | "cancelled_by_ui" | "escalated_and_sent" | "false_alarm"
   resolved_at: number | null
   note?: string
-}
-
-// Safety WebSocket event (partial — matches backend EventBus payload)
-export interface SafetyWsEvent {
-  type: string
-  ts: number
-  [key: string]: unknown
 }
