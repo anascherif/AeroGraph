@@ -355,7 +355,8 @@ def test_open_questions_reach_the_llm(sg: SpatialGraph, monkeypatch: pytest.Monk
     assert res == {"answer": "From the LLM.", "source": "llm", "intent": None}
 
 
-def test_offline_answers_stay_honest(sg: SpatialGraph, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_offline_answers_stay_honest(sg: SpatialGraph, monkeypatch: pytest.MonkeyPatch,
+                                    tmp_path: Path) -> None:
     sid = sg.start_session("lounge")["session_id"]
     _feed(sg, sid, [_det("couch", 320, 300, 300, 200)], T0)
 
@@ -366,6 +367,11 @@ def test_offline_answers_stay_honest(sg: SpatialGraph, monkeypatch: pytest.Monke
     engine = _engine(sg, T0 + 3)
     sit = engine.answer("where can I sit", session_id=sid)
     assert sit.startswith("I'm offline right now, so this is from memory. The couch is at 12 o'clock")
+    fresh = SpatialGraph(sessions_dir=tmp_path / "fresh")
+    empty = fresh.start_session("hall")["session_id"]
+    assert _engine(fresh, T0 + 3).answer("where can I sit", session_id=empty) == (
+        "I'm offline right now, so this is from memory. I haven't seen a seat yet. "
+        "Try turning slowly so the camera can look around.")
     dog = engine.answer("where is the dog", session_id=sid)
     assert dog == ("I'm offline right now and can't find the dog from memory. "
                    "I can find everyday things like cups, phones, bags, chairs and laptops.")

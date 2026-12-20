@@ -167,11 +167,12 @@ _AROUND_RE = re.compile(
     re.X,
 )
 
-# Words that hint at classes when the LLM is unavailable ("where can I sit").
-_FALLBACK_HINTS: dict[str, tuple[str, ...]] = {
-    "sit": ("chair", "couch", "bench"),
-    "sitting": ("chair", "couch", "bench"),
-    "eat": ("dining table",),
+# Words that hint at classes when the LLM is unavailable ("where can I sit"),
+# with the noun to use when none of them has been seen.
+_SEATS = ("chair", "couch", "bench")
+_FALLBACK_HINTS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "sit": ("seat", _SEATS),
+    "sitting": ("seat", _SEATS),
 }
 
 
@@ -284,8 +285,9 @@ def _where_phrase(q: str) -> str:
     return ""
 
 
-def _mentioned_classes(question: str) -> list[str]:
-    """Classes named anywhere in a free-form question (for offline fallback)."""
+def _mentioned_classes(question: str) -> tuple[list[str], str]:
+    """Classes named anywhere in a free-form question, and the words naming
+    them (for the offline fallback). ``([], "")`` if none."""
     words = _normalise(question).split()
     for n in (2, 1):
         for i in range(len(words) - n + 1):
@@ -294,11 +296,12 @@ def _mentioned_classes(question: str) -> list[str]:
                 continue
             found = resolve_classes(chunk)
             if found:
-                return found
+                return found, chunk
     for word in words:
         if word in _FALLBACK_HINTS:
-            return list(_FALLBACK_HINTS[word])
-    return []
+            noun, classes = _FALLBACK_HINTS[word]
+            return list(classes), noun
+    return [], ""
 
 
 # ---------------------------------------------------------------------------
@@ -413,10 +416,10 @@ class QueryEngine:
 
     def _fallback_answer(self, question: str, session_id: str, location_name: str) -> str:
         """The best memory answer when the LLM is unavailable."""
-        classes = _mentioned_classes(question)
+        classes, phrase = _mentioned_classes(question)
         if classes:
             return _OFFLINE_PREFIX + self._locate_classes(
-                classes, classes[0], session_id, location_name)
+                classes, phrase, session_id, location_name)
         phrase = _where_phrase(_normalise(question))
         if phrase:
             # A where-question about something memory can't answer: say so
