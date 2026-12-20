@@ -9,6 +9,7 @@ import {
   WS_AUTH_CLOSE_CODES,
   WS_ORIGIN_CLOSE_CODE,
 } from "./config"
+import { useOptionalSession } from "./session-context"
 import type { StreamCameraState, StreamFrameMessage, StreamMessage } from "./types"
 
 export type StreamState =
@@ -57,9 +58,13 @@ function backoffDelay(attempt: number, min = 0): number {
 
 /**
  * Subscribes to WS /v1/session/{id}/stream and keeps the subscription alive
- * with exponential-backoff reconnects. The backend runs the camera only
- * while at least one subscriber is connected, so callers should keep this
- * hook mounted for the whole session rather than per view.
+ * with exponential-backoff reconnects. The backend's camera runs while the
+ * session records, whether or not anyone watches; this hook only watches it.
+ * Keep it mounted for the whole session rather than per view, so obstacle
+ * alerts keep arriving whichever view is open.
+ *
+ * When the server closes with 4009 (the session stopped, for example from
+ * another device), the session context is asked to re-check and forget it.
  */
 export function useStream(
   sessionId: string | null,
@@ -76,6 +81,12 @@ export function useStream(
   const [retryInSeconds, setRetryInSeconds] = useState<number | null>(null)
   const [retryNonce, setRetryNonce] = useState(0)
   const frameTimes = useRef<number[]>([])
+  // Read through a ref so a new context value never reconnects the socket.
+  const session = useOptionalSession()
+  const confirmActive = useRef(session?.confirmActive)
+  useEffect(() => {
+    confirmActive.current = session?.confirmActive
+  }, [session?.confirmActive])
 
   useEffect(() => {
     if (!enabled || !sessionId) {
@@ -174,6 +185,7 @@ export function useStream(
           setState("not_found")
         } else if (event.code === CLOSE_SESSION_NOT_RECORDING) {
           setState("not_recording")
+          confirmActive.current?.(sessionId as string)
         } else if (WS_AUTH_CLOSE_CODES.has(event.code)) {
           setState("unauthorized")
         } else if (event.code === WS_ORIGIN_CLOSE_CODE) {
@@ -198,12 +210,10 @@ export function useStream(
     return () => {
       disposed = true
       if (timer) clearTimeout(timer)
-      const old = current
+      // Watching does not keep the camera on, so the old socket can close
+      // right away; `disposed` keeps its close event from touching state.
+      current?.close(1000)
       current = null
-      // Close the old socket a moment after its replacement opens (e.g. when
-      // toggling the camera image), so the subscriber count never drops to
-      // zero and the backend does not stop and restart the camera.
-      if (old) setTimeout(() => old.close(1000), 750)
     }
   }, [sessionId, includeFrame, enabled, configKey, retryNonce])
 
