@@ -62,6 +62,14 @@ export function stopSpeaking(upTo: SpeechLevel = "answer") {
 }
 
 /**
+ * Drop speech of exactly `level`, queued or in progress; other levels keep
+ * playing (so ending a safety check never drops a waiting obstacle alert).
+ */
+export function dropSpeech(level: SpeechLevel) {
+  browserQueue()?.drop(level)
+}
+
+/**
  * Keep the browser quiet (for example while the microphone records) until
  * the returned function is called. Important speech waits and plays after.
  */
