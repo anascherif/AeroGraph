@@ -55,11 +55,11 @@ Service health check. Returns the status of each pipeline component. Open withou
 |-------|------|---------|
 | `status` | string | Always `"ok"` if server responds |
 | `yolo_loaded` | bool | YOLO11n detector loaded and ready |
-| `chroma_ready` | bool | ChromaDB directory exists |
+| `chroma_ready` | bool | ChromaDB is open (visual search finished loading) |
 | `clip_loaded` | bool | CLIP + ChromaDB finished loading. They load on a background thread at startup, so the API is usable before this flips to `true` |
 | `visual_search_status` | string | `"ready"`, or why visual search is unavailable: `disabled by AEROGRAPH_VISUAL_SEARCH=0`, `missing packages: torch, open_clip`, `still loading, try again in a minute`, `failed to load, see the server log` |
 | `spatial_graph_ready` | bool | SpatialGraph initialised (session manifests on disk) |
-| `camera_streaming` | bool | The camera loop is running: a session is recording, or a client is watching the stream |
+| `camera_streaming` | bool | Frames are arriving from the camera right now. `false` while no session records and nobody watches, and also while the loop waits for a camera that is not reachable |
 | `safety_monitor_ready` | bool | SafetyMonitor initialised |
 | `notifier_bus_ready` | bool | NotifierBus (Telegram + WhatsApp + Twilio) constructed on startup |
 | `telegram_enabled` | bool | `TELEGRAM_BOT_TOKEN` is set |
@@ -99,7 +99,9 @@ Begin a new capture session at a named location. **The camera starts now** and k
 
 ### `POST /v1/session/{session_id}/stop`
 
-Finish a session. Persists manifest + objects to disk. If another session is still recording, the camera switches to it; otherwise the camera stops once no client is watching the stream.
+Finish a session. Persists manifest + objects to disk. If another session is still recording, the camera switches to it; otherwise the camera stops once no client is watching the stream. Stopping a session that already stopped returns it unchanged (the first `stopped_at` is kept).
+
+Sessions are saved when a scene closes and every few seconds while recording. Sessions still recording when the server shuts down are stopped and saved; sessions a killed server left recording are closed at the next start, with `stopped_at` set to the end of their last scene.
 
 **Response 200:**
 ```json
@@ -332,7 +334,9 @@ Diff what the camera sees right now against the most recent stopped session at a
 
 **Response:** Same as `/diff/compare`, plus `"live": true`. `current_session` is a synthetic summary with `"session_id": "live_camera"`. Each change except `missing` carries `where`. A remembered object counts as `missing` only when its last position, re-anchored on objects from the same scene that are visible now, falls inside the frame; otherwise it is listed in `not_in_view`.
 
-**Errors:** 400 for an invalid `session_id`, 503 if the camera has produced no frame yet, 404 if no previous stopped session exists at that location.
+**Errors:** 400 for an invalid `session_id`, 503 if the camera is not running or its latest frame is more than 5 s old (an old frame would describe the room as it was), 404 if no previous stopped session exists at that location.
+
+In a live diff an object is only `moved` after the camera's own movement is taken out: the shift that most objects of the remembered scene agree on is treated as the camera turning, so pointing the phone another way does not report the whole room as moved. With too few of those objects in view, nothing is called moved.
 
 All three diff endpoints answer 400 for an invalid session id.
 
@@ -346,11 +350,11 @@ Endpoints under `/v1/query`. Natural-language questions about the environment.
 
 Answer a text question from spatial memory, using the LLM (glm-5.1 via NVIDIA NIM) only when needed.
 
-- **Memory fast path (no LLM call):** "where is / where's / where did I leave / have you seen / find <thing>" and "what's around me / what do you see / describe the room". Everyday words map to detector classes (`phone` → `cell phone`, `mug` → `cup`, `sofa` → `couch`, plurals too). Answers use clock positions relative to where the camera faced (12 o'clock is straight ahead, the frame spans about 10 to 2), coarse distances (`within reach`, `close by`, `a few steps away`, `across the room`) and recency (`40 seconds ago`). The live camera view is used when it is under 5 s old and bound to the session; otherwise this visit's memory, then earlier visits (same location first).
+- **Memory fast path (no LLM call):** "where is / where's / where did I leave / have you seen / find / is there <thing>" when `<thing>` names an object the detector knows, and questions about the user's own surroundings ("what's around me / in front of me / what do you see / describe the room / where am I"). The object is the noun phrase before any preposition, pronoun or time word ("the cup **on the table**", "my phone **yesterday**", "a chair **near me**"). Everyday words map to detector classes (`phone` → `cell phone`, `mug` → `cup`, `sofa` → `couch`, plurals too). Everyday things the detector cannot see (glasses, keys, wallet, charger, stairs, ...) get an honest `"I can't recognise keys yet. ..."`. Anything else ("where can I sit", "is there a car coming", "what's in front of the TV") goes to the LLM. Answers use clock positions relative to where the camera faced (12 o'clock is straight ahead, the frame spans about 10 to 2), coarse distances (`within reach`, `close by`, `a few steps away`, `across the room`) and recency (`40 seconds ago`). The live camera view is used when it is under 5 s old and bound to the session; otherwise this visit's memory, then earlier visits (same location first).
   - e.g. `"Your cup is at 2 o'clock, close by, near the laptop."`
   - e.g. `"I haven't seen your remote during this visit. I last saw it here about 10 minutes ago, near the couch."`
 - **LLM path:** other questions. The context lists each object as `cup (personal): 2 o'clock, close by, seen 40 s ago, near laptop`, plus changes since the last visit when `location_name` is given.
-- **Fallback:** if the LLM errors, returns nothing or takes longer than `AEROGRAPH_LLM_TIMEOUT_S` (default 10 s), the answer comes from memory, prefixed with `"I'm offline right now, so this is from memory. "`.
+- **Fallback:** if the LLM errors, returns nothing or takes longer than `AEROGRAPH_LLM_TIMEOUT_S` (default 10 s), the answer comes from memory, prefixed with `"I'm offline right now, so this is from memory. "`. A where-question about something memory cannot answer says so instead: `"I'm offline right now and can't find the dog from memory. ..."`.
 
 Every answer says where it came from:
 
@@ -428,7 +432,9 @@ The upload is read in chunks and refused with 413 as soon as it passes 10 MB, th
 
 ### `POST /v1/query/speak`
 
-Upload audio → transcribe → answer → speak aloud on the server (non-blocking). The answer interrupts anything the server is still saying.
+Upload audio → transcribe → answer → speak aloud on the server (non-blocking). The answer interrupts ordinary speech but never an obstacle alert or the safety check.
+
+Server speech has four levels, highest first: `safety` (the "are you okay?" check), `hazard` (obstacle alerts with `AEROGRAPH_SERVER_SPEECH=1`), `answer` (this endpoint) and `normal`. New speech interrupts only a strictly lower level and drops queued lower-level speech; speech of the same or a higher level finishes first.
 
 **Request:** Same as `/voice` (`multipart/form-data`).
 
@@ -507,7 +513,7 @@ WebSocket. Taps into the live camera + detection loop of a recording session. Th
 - The server accepts (with subprotocol `aerograph` when offered), then closes with **4401** for a missing or wrong token, **4004** if the session does not exist or **4009** if it exists but is no longer recording. Only a recording session can take over the camera, so an old dashboard tab cannot redirect detections into a stopped session.
 - The shared camera is bound to the session; if several recording sessions are streamed, the most recent connection wins.
 - Sends a status ack, then one message per processed frame (up to `AEROGRAPH_STREAM_FPS`, default 8).
-- A slow client skips frames rather than falling behind: it always receives the newest ones.
+- A slow client skips frames rather than falling behind: it always receives the newest ones. Obstacle alerts (`events`) of skipped frames are moved to the next frame it receives, so none is lost.
 
 **Messages (server → client):**
 
@@ -517,9 +523,11 @@ Status ack (first message):
   "type": "status",
   "session_id": "session_a1b2c3d4e5f6",
   "streaming": true,
-  "include_frame": false
+  "include_frame": false,
+  "camera": "connected"
 }
 ```
+`camera` is the camera state when the client joined: `starting` (opening the camera), `connected` (frames are arriving) or `reconnecting` (the camera dropped or is not reachable yet). Later changes arrive as `camera` messages.
 
 Frame (repeated):
 ```json
@@ -564,7 +572,7 @@ Frame (repeated):
 
 An object is announced when it appears or first comes within a few steps, and again only if it comes closer or leaves for a while and returns after an 8 s per-class cooldown. There are at least 2.5 s between any two alerts, and the announcer forgets what it said whenever the camera loop restarts. The dashboard reads the `text` aloud (high priority interrupts). Set `AEROGRAPH_SERVER_SPEECH=1` to also speak high-priority alerts on the computer running the backend; it is off by default so the two do not talk over each other.
 
-Camera state (sent when an IP camera drops and comes back, or when a recording session is waiting for a camera that is not reachable yet):
+Camera state (sent when frames start arriving, when an IP camera drops and comes back, or when a recording session is waiting for a camera that is not reachable yet). `connected` means frames are actually arriving, not just that the connection opened:
 ```json
 { "type": "camera", "state": "reconnecting" }
 { "type": "camera", "state": "connected" }
@@ -579,7 +587,7 @@ Error (last message before the server closes with 1011):
   "detail": "Could not open camera source 'http://192.168.1.20:8080/video'. Check CAMERA_SOURCE and that the phone camera app is running on the same network."
 }
 ```
-`code` is `camera_unavailable` or `pipeline_error`. While a session is recording, a camera that cannot be opened is retried (`camera` / `reconnecting`) instead of ending the stream with `camera_unavailable`.
+`code` is `camera_unavailable` or `pipeline_error`. While a session is recording, a camera that cannot be opened is retried (`camera` / `reconnecting`) instead of ending the stream with `camera_unavailable`, and a frame that fails to process is skipped; if the detection loop itself fails it restarts.
 
 **Close codes:**
 | Code | Reason |
@@ -655,10 +663,10 @@ One-shot snapshot of the latest frame + detections.
 | State | When `true` | When `false` |
 |-------|-------------|--------------|
 | `yolo_loaded` | YOLO ONNX loaded at startup | Model export/load failed |
-| `chroma_ready` | ChromaDB path exists | First run, dir not created |
+| `chroma_ready` | ChromaDB opened by the visual search loader | Still loading, disabled, or missing packages |
 | `clip_loaded` | CLIP + ChromaDB finished loading in the background | Still loading, disabled, or missing packages (see `visual_search_status`) |
 | `spatial_graph_ready` | SpatialGraph initialised | Initialisation failed |
-| `camera_streaming` | Camera loop running (a session is recording or a client is watching) | No session recording and nobody watching |
+| `camera_streaming` | Frames arriving from the camera | No session recording and nobody watching, or the camera is not reachable |
 | `auth_enabled` | `AEROGRAPH_AUTH_TOKEN` set | Open API (local only) |
 
 ---

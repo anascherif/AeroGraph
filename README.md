@@ -17,7 +17,7 @@ Built for the [Assistive Innovation Challenge 2026](https://devpost.com).
 ### For the person using it (voice first)
 
 - **Obstacle alerts while walking.** Every frame is checked for things in the way: furniture, people, vehicles, hazards. AeroGraph speaks short alerts such as "Chair ahead, within reach" or "Someone on your left, close by", only when something appears or comes closer, never more than one every 2.5 seconds. Urgent alerts interrupt whatever is being read.
-- **"Where is my...?" with directions.** Ask "where did I leave my keys?" and get "Your keys are at 2 o'clock, close by, near the laptop", using clock positions, rough distances and how long ago they were seen. Everyday words work: phone, mug, sofa.
+- **"Where is my...?" with directions.** Ask "where did I leave my phone?" and get "Your phone is at 2 o'clock, close by, near the laptop", using clock positions, rough distances and how long ago they were seen. Everyday words work: phone, mug, sofa. Things the detector can't see yet, like keys or glasses, get an honest "I can't recognise keys yet" instead of a guess.
 - **Works offline for the important questions.** "Where is..." and "what's around me?" are answered straight from the local memory, with no cloud call. Open questions go to a language model; if it is slow or unreachable, the answer still comes from memory and says so.
 - **What changed since last time.** Coming back to a room, AeroGraph compares what it sees with the last visit and reads out a short summary, hazards first: new obstacles, moved and missing objects. Objects that are simply out of view are not called missing.
 - **Push-to-talk.** Hold Space (or press Alt+V) on any tab to ask a question; answers are read aloud by default and Esc stops speech.

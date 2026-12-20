@@ -20,23 +20,20 @@ Two paths:
 from __future__ import annotations
 
 import logging
-import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from typing import Any, Callable, Optional
 
-from backend.config import DETECTION_CLASSES, object_category
+# How long to wait for the LLM before answering from memory instead
+# (AEROGRAPH_LLM_TIMEOUT_S, shared with the LLM client's own timeout).
+from backend.config import DETECTION_CLASSES, LLM_TIMEOUT_S, object_category
 from backend.pipeline import spatial_phrasing as sp
 from backend.pipeline.llm_client import ask as llm_ask
 from backend.pipeline.temporal_diff import TemporalDiff
 
 logger = logging.getLogger("aerograph.query_engine")
-
-# How long to wait for the LLM before answering from memory instead. Voice
-# users are waiting in silence, so this is deliberately short.
-LLM_TIMEOUT_S: float = float(os.getenv("AEROGRAPH_LLM_TIMEOUT_S", "8"))
 
 # A live camera snapshot older than this is not "what I see right now".
 LIVE_MAX_AGE_S = 5.0
