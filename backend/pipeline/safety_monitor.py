@@ -569,7 +569,7 @@ class SafetyMonitor:
                 "classification": Response.OK.value,
             })
             try:
-                self.send_all_clear(fu.incident_id)
+                self.send_all_clear(fu.incident_id, acknowledge=True)
             except FollowUpUnavailable as e:
                 self._speak(f"{e} Please call your contacts to tell them you're okay.")
             return
@@ -598,7 +598,9 @@ class SafetyMonitor:
                 "Please call them to say you're okay."
             )
 
-    def send_all_clear(self, incident_id: Optional[str] = None) -> dict:
+    def send_all_clear(
+        self, incident_id: Optional[str] = None, *, acknowledge: bool = False,
+    ) -> dict:
         """Tell the contacts who got the alert that the wearer says they're okay.
 
         Raises FollowUpUnavailable when there is nothing to follow up or no
@@ -612,15 +614,27 @@ class SafetyMonitor:
                 incident_id is not None and fu.incident_id != incident_id
             ):
                 raise FollowUpUnavailable("There is no recent alert to follow up.")
-            if fu.sent or fu.sending:
+            if fu.sent:
                 raise FollowUpUnavailable("Your contacts have already been told you're okay.")
+            if fu.sending:
+                raise FollowUpUnavailable("Your contacts are being told you're okay right now.")
             if not self._follow_up_available_locked(fu):
                 raise FollowUpUnavailable("None of your contacts can get an update message.")
             if fu.pending:
                 fu.requested = True
-                return {"queued": True, "sent": False, "delivered": 0}
-            fu.sending = True
-            contact_ids = list(fu.contact_ids)
+                pending = True
+            else:
+                pending = False
+                fu.sending = True
+                contact_ids = list(fu.contact_ids)
+        if pending:
+            if acknowledge:
+                self._speak(
+                    "Okay. I'll tell your contacts you're okay as soon as the alert has gone out."
+                )
+            return {"queued": True, "sent": False, "delivered": 0}
+        if acknowledge:
+            self._speak("Okay, I'm telling your emergency contacts that you're okay.")
         # Sending can take a minute; the result is spoken and published.
         threading.Thread(
             target=self._deliver_all_clear, args=(fu, contact_ids),
