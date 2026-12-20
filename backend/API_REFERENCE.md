@@ -11,13 +11,28 @@ Set `AEROGRAPH_AUTH_TOKEN` in `.env` whenever the backend is reachable from anot
 - every WebSocket (`/v1/session/{id}/stream`, `/v1/safety/events`) must offer two subprotocols, `aerograph` and `auth.<token>`, for example `new WebSocket(url, ["aerograph", "auth." + token])`. The server accepts with `aerograph`, so the token is never echoed back. A missing or wrong token is accepted and then closed with code **4401**, so the client can tell a bad token from a network error;
 - the token is never read from the URL: a `?token=` query parameter is ignored.
 
-`GET /health` and `GET /` stay open and return no secrets. When the token is empty, nothing is checked; only do that while the backend is reachable from this computer alone.
+`GET /health` and `GET /` stay open and return no secrets. When a token is set, `/docs`, `/redoc` and `/openapi.json` answer `404`.
+
+When the token is empty, nothing is checked and anyone who can reach the server can read the wearer's location and camera and control safety alerts; the server logs a warning at startup. Even on one computer, other programs and other users of it can reach `localhost`, so set a token whenever the dashboard is used for real.
 
 Clients should always offer the `aerograph` subprotocol, token or not: a browser that offers subprotocols drops a connection the server accepts without one, and the server always picks `aerograph` when it is offered.
 
 ### CORS
 
 Browser origins allowed to call the API come from `AEROGRAPH_CORS_ORIGINS` (comma separated, default `http://localhost:3000,http://127.0.0.1:3000`). Add the address you open the dashboard from, such as `http://192.168.1.20:3000`. Credentialed CORS is off: the API uses a bearer token, not cookies.
+
+### Cross-origin protection
+
+CORS only stops a page from *reading* responses; it does not stop it from *sending* requests. So, token or not:
+
+- a `POST`, `PUT`, `PATCH` or `DELETE` whose `Origin` header is not in `AEROGRAPH_CORS_ORIGINS` (and is not the backend's own address) is refused with `403 {"detail": "Origin not allowed"}`;
+- a WebSocket handshake with such an `Origin` is accepted and closed with code **4403**.
+
+Requests without an `Origin` header (curl, scripts, the phone app) are not affected.
+
+### Request size
+
+Request bodies larger than `AEROGRAPH_MAX_BODY_BYTES` (default 12 MB) are refused with `413` before they are read, whether they declare a `Content-Length` or are sent in chunks. Individual endpoints have smaller limits on top (2 MB for a spoken safety answer).
 
 ### Invalid ids
 
@@ -675,6 +690,16 @@ One-shot snapshot of the latest frame + detections.
 { "detail": "Missing or invalid Authorization header. Expected: Bearer <token>" }
 ```
 
+**403 Forbidden** (a write from a web page on another origin, see [Cross-origin protection](#cross-origin-protection)):
+```json
+{ "detail": "Origin not allowed" }
+```
+
+**413 Payload Too Large** (body over `AEROGRAPH_MAX_BODY_BYTES` or an endpoint's own limit):
+```json
+{ "detail": "Request body too large (limit 12 MB)." }
+```
+
 **503 Service Unavailable** (speech-to-text down; the LLM never causes a 503, its failures fall back to memory):
 ```json
 { "detail": "Speech-to-text is unavailable (GROQ_API_KEY is not set; local model: ...)." }
@@ -705,7 +730,8 @@ See `.env.example` for every variable with comments. The main ones:
 | `GROQ_API_KEY` | empty | Groq key (free) for speech-to-text; falls back to local faster-whisper if installed |
 | `CAMERA_SOURCE` | `0` | Camera index or IP camera URL |
 | `AEROGRAPH_AUTH_TOKEN` | empty | Shared API token, see [Authentication](#authentication) |
-| `AEROGRAPH_CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Allowed dashboard origins |
+| `AEROGRAPH_CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Allowed dashboard origins (also the only origins allowed to write or open WebSockets) |
+| `AEROGRAPH_MAX_BODY_BYTES` | `12582912` (12 MB) | Largest request body accepted |
 | `AEROGRAPH_SERVER_SPEECH` | `0` | `1` speaks high-priority obstacle alerts on the backend computer too |
 | `AEROGRAPH_USER_NAME` | empty | Name used in safety alerts to contacts |
 | `AEROGRAPH_VISUAL_SEARCH` | `1` | `0` skips loading CLIP + ChromaDB |
@@ -786,7 +812,7 @@ MONITORING ─(fall signals held 8 s)→ CONFIRMING ─(no answer in 30 s, or "h
                                          │                                                        ↑
                                          └────────── "I'm okay" (voice) / I'm okay button ────────┘
 ```
-Once `escalating` has started the alert cannot be cancelled: messages may already be on their way.
+Once `escalating` has started the alert cannot be cancelled: messages may already be on their way. The wearer always hears how it ended: who was reached, that nobody could be reached, or that delivery could not be confirmed.
 
 **Detection signals (at least 2 of 3 must hold together for 8 s):**
 - Stillness — mean absolute difference between consecutive grey frames below ~1 grey level for 1 s.
@@ -795,11 +821,19 @@ Once `escalating` has started the alert cannot be cancelled: messages may alread
 
 **Anti-false-alarm guard:** a check only starts if the wearer was moving within the last 60 s. Someone sitting still for five minutes does not trigger an alert.
 
-**Answers.** A clear affirmative ("I'm okay", "yes", "I'm fine", "false alarm", "cancel") cancels. Anything that asks for help or negates being okay ("help", "I'm not okay", "I fell", "I can't get up", "call someone", a bare "no") escalates immediately, even if it also contains "okay" or "stop". Other speech, including an echo of the prompt, is ignored. Speech only counts while a check is pending, so nothing said earlier can cancel a later alert.
+**Answers.** Cancelling a real alert by mistake is the worst outcome, so an answer only cancels when it is a clear affirmative ("I'm okay", "yes", "I'm fine", "false alarm", "cancel", "ça va", "je vais bien", "labas") with nothing anywhere in it that negates or hedges it ("not", "n't", "never", "hardly", "far from", "less than", "sort of", "I think", "but", a question mark).
+
+- Words of distress ("help", "I fell", "I can't get up", "call someone", "aidez-moi", "au secours", "3awenni") and negated affirmatives ("I'm not okay", "I don't think I'm fine", "yeah no", "ça va pas", "manich labas", a bare "no") escalate immediately.
+- Reassurances that negate a distress word do not escalate: "I'm okay, no need to call", "don't call anyone, I'm fine" and "I don't need help" cancel; "don't call anyone" alone is unclear.
+- Everything else ("good morning", "OK Google", "I'm sort of okay", an echo of the prompt) is unclear: the check keeps waiting, the wearer is asked once more, and silence escalates when the window ends.
+
+Answers are transcribed with language detection, so English, French and Tunisian Arabic all work. Speech only counts while a check is pending, so nothing said earlier can cancel a later alert.
+
+**After an alert.** If the wearer says they are okay after contacts were alerted, they hear that help is already on the way. When at least one contact was reached on Telegram or WhatsApp, they are also offered a follow-up: saying "tell my contacts I'm okay" or pressing the dashboard button (`POST /all_clear`) sends a short text update ("... now says they're okay") to the contacts who got the alert. It is never sent from a plain "I'm okay", is never a phone call, and is recorded on the incident. The offer stays open for 30 minutes.
 
 **The monitor sees frames whenever the camera loop runs**: while a session is recording (with or without a dashboard open) or while a client watches the stream. With no session recording and nobody watching, it is idle.
 
-**Auth.** When `AEROGRAPH_AUTH_TOKEN` is set every endpoint below requires `Authorization: Bearer <token>`. Browsers cannot set headers on a WebSocket, so `WS /v1/safety/events` takes the token as a subprotocol: `new WebSocket(url, ["aerograph", "auth." + token])` (the server answers with `aerograph`). A missing or wrong token is accepted and closed with 4401; a `?token=` query parameter is not accepted. If the monitor failed to start, the socket is accepted and closed with 4005. Mutating endpoints allow 20 requests per minute per client, except `/cancel`, which is never rate limited.
+**Auth.** When `AEROGRAPH_AUTH_TOKEN` is set every endpoint below requires `Authorization: Bearer <token>`. Browsers cannot set headers on a WebSocket, so `WS /v1/safety/events` takes the token as a subprotocol: `new WebSocket(url, ["aerograph", "auth." + token])` (the server answers with `aerograph`). A missing or wrong token is accepted and closed with 4401; a `?token=` query parameter is not accepted. If the monitor failed to start, the socket is accepted and closed with 4005 (a final code: do not retry). Writes and the WebSocket are refused from web pages on other origins (see [Cross-origin protection](#cross-origin-protection)). Mutating endpoints allow 20 requests per minute per client, except `/cancel`, which is never rate limited.
 
 **Storage.** Contacts live in `data/safety/contacts.json`, incidents (newest 1000) in `data/safety/incidents.json`; both are written atomically with owner-only permissions.
 
@@ -827,7 +861,8 @@ Current monitor state and live signal values. Safe to poll every 2–5 seconds; 
   "brightness_ema": 142.5,
   "brightness_baseline": 150.1,
   "current_incident_id": "inc_3f9a0c1d2e4b",
-  "is_test": false
+  "is_test": false,
+  "follow_up": null
 }
 ```
 
@@ -846,6 +881,7 @@ Current monitor state and live signal values. Safe to poll every 2–5 seconds; 
 | `brightness_ema` / `brightness_baseline` | float | Short-term brightness and its running baseline (0–255) |
 | `current_incident_id` | string \| null | Pending incident, or the most recent one |
 | `is_test` | bool | The pending check was started from the dashboard test button |
+| `follow_up` | object \| null | After an alert (for 30 min): `{incident_id, pending, available, sent}`. `pending` while the alert is still sending; `available` when a "they're okay" update can be sent (show the button only then); `sent` once it went out |
 
 If the monitor failed to start the response is `{"state": "disabled", "detail": "..."}`.
 
@@ -864,8 +900,10 @@ Live state transitions and alert lifecycle. On connect the server sends a snapsh
 | `confirming` | `incident_id`, `deadline`, `confirmation_s`, `prompt`, `is_test` | The wearer is being asked |
 | `heard` | `incident_id`, `text`, `classification` (`ok` \| `distress` \| `unclear`) | An answer arrived during a check |
 | `escalating` | `incident_id`, `reason`, `contacts_count`, `keyframes_count` | Contacts are being alerted |
-| `escalated` | `incident_id`, `outcome`, `delivered`, `channels` (`{name: {sent, failed, skipped}}`) | Sending finished |
+| `escalated` | `incident_id`, `outcome`, `delivered`, `timed_out`, `channels` (`{name: {sent, failed, skipped, timed_out}}`) | Sending finished |
 | `cancelled` | `incident_id`, `outcome`, `heard_text` | The wearer said they are okay |
+| `follow_up_offered` | `incident_id`, `available` | The wearer said "I'm okay" after the alert went out |
+| `all_clear` | `incident_id`, `delivered`, `channels` | The "they're okay" update finished sending |
 | `ping` | — | Keep-alive every 15 s when idle; ignore it |
 
 ```json
@@ -930,6 +968,8 @@ Rules (violations return **422** with a readable message):
 
 Starts a check immediately, skipping detection. The wearer is asked "Are you okay?" as in a real alert; if nobody answers, contacts receive a message clearly marked **"AeroGraph test alert - no action needed"**.
 
+**Request:** no body, or `{}` with `Content-Type: application/json`.
+
 **Response 200:** `{"triggered": true, "state": "confirming", "incident_id": "inc_3f9a0c1d2e4b"}`
 
 **Response 409:** the monitor is not in `monitoring` (already checking, escalating, or cooling down).
@@ -940,7 +980,23 @@ Starts a check immediately, skipping detection. The wearer is asked "Are you oka
 
 The "I'm okay" button. Cancels a pending check.
 
-**Response 200:** `{"cancelled": true, "state": "cooldown"}`, or `{"cancelled": false, "state": "..."}` when nothing was pending or escalation had already started.
+**Request:** `{"incident_id": "inc_3f9a0c1d2e4b"}` with `Content-Type: application/json`, naming the check the button was shown for, or `{}` when it is not known. With an id, the press can only cancel that check, so a late press never cancels the next one.
+
+**Response 200:** `{"cancelled": true, "state": "cooldown"}`, or `{"cancelled": false, "state": "escalating"}` when escalation had already started (too late to cancel). Without an id, `{"cancelled": false, ...}` also means nothing was pending.
+
+**Response 409:** `{"detail": "That safety check already ended"}`: the named check is no longer pending or escalating.
+
+---
+
+### `POST /v1/safety/all_clear`
+
+After an alert went out: send the contacts who received it a short text update saying the wearer now says they're okay. Only offer it when `status.follow_up.available` is true. Sending runs in the background; the result arrives as an `all_clear` event and is spoken to the wearer.
+
+**Request:** `{"incident_id": "inc_3f9a0c1d2e4b"}` or `{}` (JSON).
+
+**Response 200:** `{"queued": true, "sent": false, "delivered": 0, "state": "cooldown"}`. While the alert itself is still sending, the update is queued and goes out right after it.
+
+**Response 409:** no recent alert (or a different one), the update was already sent, or no contact can get one (only phone calls reached them).
 
 ---
 
@@ -964,7 +1020,9 @@ Upload a short recording of the wearer's answer; the backend transcribes it with
 
 **Request:** `multipart/form-data` with field `audio` (webm/ogg/wav, at most 2 MB).
 
-**Response 200:** `{"transcription": "I'm okay", "classification": "ok", "state": "cooldown"}` · **409** no check pending · **413** too large.
+The language is detected, not assumed, so French and Tunisian answers are understood.
+
+**Response 200:** `{"transcription": "I'm okay", "classification": "ok", "state": "cooldown"}` · **409** no check pending · **413** too large · **503** speech-to-text is not available (no Groq key and no local model); press the button instead.
 
 ---
 
@@ -984,19 +1042,20 @@ Upload a short recording of the wearer's answer; the backend transcribes it with
       "outcome": "escalated_and_sent",
       "resolved_at": 1721308842.0,
       "channels": {
-        "telegram": {"sent": 1, "failed": 0, "skipped": 0,
-                     "details": [{"contact_id": "c_840302774d74", "ok": true, "skipped": false, "detail": "sent"}]},
-        "whatsapp": {"sent": 0, "failed": 1, "skipped": 0,
-                     "details": [{"contact_id": "c_840302774d74", "ok": false, "skipped": false, "detail": "bridge unreachable (ConnectError)"}]},
-        "twilio": {"sent": 0, "failed": 0, "skipped": 0, "details": []}
-      }
+        "telegram": {"sent": 1, "failed": 0, "skipped": 0, "timed_out": 0,
+                     "details": [{"contact_id": "c_840302774d74", "ok": true, "skipped": false, "timed_out": false, "detail": "sent"}]},
+        "whatsapp": {"sent": 0, "failed": 1, "skipped": 0, "timed_out": 0,
+                     "details": [{"contact_id": "c_840302774d74", "ok": false, "skipped": false, "timed_out": false, "detail": "bridge unreachable (ConnectError)"}]},
+        "twilio": {"sent": 0, "failed": 0, "skipped": 0, "timed_out": 0, "details": []}
+      },
+      "follow_up": {"sent_at": 1721309000.0, "delivered": 1, "channels": {"telegram": {"sent": 1, "...": "..."}}}
     }
   ],
   "total_returned": 1
 }
 ```
 
-`outcome`: `in_progress` · `cancelled_by_voice` · `cancelled_by_ui` · `escalated_and_sent` (at least one message delivered) · `escalation_failed` (nothing delivered) · `escalation_no_contacts` · `error` (see the server log). `note` is present when there is something to add (what was heard, why sending failed). Details never contain phone numbers or tokens.
+`outcome`: `in_progress` · `cancelled_by_voice` · `cancelled_by_ui` · `escalated_and_sent` (at least one message delivered) · `escalation_failed` (nothing confirmed delivered) · `escalation_no_contacts` · `error` (see the server log). A send counted as `timed_out` ran out of time and may still have arrived; `note` then says so. `note` is present when there is something to add (what was heard, why sending failed). `follow_up` is present once a "they're okay" update was sent. Details never contain phone numbers or tokens.
 
 **Query params:** `limit` (1–500, default 50).
 
@@ -1004,7 +1063,7 @@ Upload a short recording of the wearer's answer; the backend transcribes it with
 
 ### Alert fan-out
 
-On escalation all channels are tried in parallel; one failing never blocks the others. A channel that is not configured reports its contacts as `skipped`, which is neither a delivery nor a failure.
+On escalation every channel and every contact is sent in parallel, each with its own time limit (80 s), so a slow upload to one person never delays or hides a message already delivered to another. A channel that is not configured reports its contacts as `skipped`, which is neither a delivery nor a failure. For Telegram the text message is the alert; photos and the voice note follow within a fixed time budget and their failure does not make the alert a failure.
 
 | Channel | Requirement | Content |
 |---------|-------------|---------|
@@ -1012,7 +1071,7 @@ On escalation all channels are tried in parallel; one failing never blocks the o
 | **WhatsApp** | Bridge in `notifier-whatsapp/` on `WHATSAPP_BRIDGE_URL` (must be localhost) with the same `WHATSAPP_BRIDGE_SECRET` on both sides | Text alert and up to 3 frames |
 | **Twilio** (optional, paid) | `TWILIO_SID`, `TWILIO_TOKEN`, `TWILIO_FROM` | Phone call reading the alert twice. Not available for Tunisian (+216) numbers. |
 
-The message says who (`AEROGRAPH_USER_NAME`, or a neutral phrase), what happened (no answer, or asked for help), when, and the last known place, then asks the contact to call or check on the wearer.
+The message says who (`AEROGRAPH_USER_NAME`, or a neutral phrase), what happened (no answer, or asked for help), when, and the last known place, then asks the contact to call or check on the wearer. The optional follow-up is text only (Telegram, WhatsApp) and never a phone call.
 
 ---
 
