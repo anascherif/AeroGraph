@@ -2,12 +2,16 @@
 
 Primary: Groq cloud Whisper (fast, free tier).
 Fallback: local faster-whisper (works offline but slower on CPU).
+
+``language`` is an ISO 639-1 code such as ``"en"``; ``None`` lets Whisper
+detect the language (used for safety answers, which may not be English).
 """
 
 from __future__ import annotations
 
 import io
 import logging
+from typing import Optional
 
 from backend.config import GROQ_API_KEY, GROQ_STT_MODEL
 from backend.security import redact_secrets
@@ -72,19 +76,16 @@ def _get_local_model():
     return _local_model
 
 
-def _transcribe_groq(audio_bytes: bytes, mime_type: str, language: str) -> str:
+def _transcribe_groq(audio_bytes: bytes, mime_type: str, language: Optional[str]) -> str:
     client = _get_groq_client()
     buf = io.BytesIO(audio_bytes)
     buf.name = audio_filename(mime_type)
-    resp = client.audio.transcriptions.create(
-        model=GROQ_STT_MODEL,
-        file=buf,
-        language=language,
-    )
+    options = {"language": language} if language else {}  # omitted = auto-detect
+    resp = client.audio.transcriptions.create(model=GROQ_STT_MODEL, file=buf, **options)
     return (resp.text or "").strip()
 
 
-def _transcribe_local(audio_bytes: bytes, language: str) -> str:
+def _transcribe_local(audio_bytes: bytes, language: Optional[str]) -> str:
     model = _get_local_model()
     segments, _info = model.transcribe(io.BytesIO(audio_bytes), language=language)
     return " ".join(seg.text.strip() for seg in segments).strip()
@@ -94,9 +95,11 @@ def transcribe_audio_bytes(
     audio_bytes: bytes,
     *,
     mime_type: str = "audio/webm",
-    language: str = "en",
+    language: Optional[str] = "en",
 ) -> str:
     """Transcribe raw audio bytes. Tries Groq first, then the local model.
+
+    ``language=None`` auto-detects the spoken language.
 
     Returns ``""`` when the audio holds no recognisable speech.
 

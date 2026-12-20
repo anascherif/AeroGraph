@@ -25,8 +25,18 @@ index, where CLIP embeddings genuinely need vector similarity search.
 Concurrency
 -----------
 The camera thread writes while request threads read, so every access to an
-active manifest happens under one re-entrant lock, and readers get deep
-copies they can serialise without racing the writer.
+active manifest happens under one re-entrant lock. Only the newest scene of
+an active session ever changes, so a snapshot copies that scene under the
+lock and shares the closed ones; deep copies for readers and JSON writes to
+disk happen outside the lock from such a snapshot.
+
+Persistence
+-----------
+An active session is written when a scene closes and at most every
+``_PERSIST_INTERVAL_S`` seconds in between, plus on start and stop.
+:meth:`SpatialGraph.close_abandoned_sessions` closes sessions a previous
+run left recording, and :meth:`SpatialGraph.stop_all` stops (and saves) the
+active ones at shutdown.
 """
 
 from __future__ import annotations
@@ -52,8 +62,8 @@ from backend.security import is_safe_id
 
 logger = logging.getLogger("aerograph.spatial_graph")
 
-# Persist an active session to disk every N ingested frames.
-_PERSIST_EVERY_N_FRAMES = 10
+# Longest time an active session's newest scene goes unsaved.
+_PERSIST_INTERVAL_S = 5.0
 
 
 # ---------------------------------------------------------------------------
@@ -112,8 +122,18 @@ class SpatialGraph:
         self._lock = threading.RLock()
         # session_id -> manifest dict for sessions that are still recording
         self._active: dict[str, dict[str, Any]] = {}
-        # session_id -> frames ingested since the last write to disk
-        self._unsaved_frames: dict[str, int] = {}
+        # session_id -> time.monotonic() of the last write to disk
+        self._last_persist: dict[str, float] = {}
+        # Snapshot versions, so a slow write never overwrites a newer one.
+        self._write_lock = threading.Lock()
+        self._next_version = 0
+        self._written_version: dict[str, int] = {}
+        # Periodic saves of active sessions are written by a background
+        # thread so the camera thread never waits on the disk.
+        self._writer_cond = threading.Condition()
+        self._pending_writes: dict[str, tuple[dict[str, Any], int]] = {}
+        self._writes_in_flight = 0
+        self._writer: Optional[threading.Thread] = None
         # session_id -> (file mtime_ns, summary) for stopped sessions on disk
         self._summary_cache: dict[str, tuple[int, dict[str, Any]]] = {}
         logger.info("SpatialGraph ready (sessions dir: %s)", self.sessions_dir)
@@ -133,29 +153,72 @@ class SpatialGraph:
         }
         with self._lock:
             self._active[session_id] = manifest
-            self._unsaved_frames[session_id] = 0
-            self._persist(manifest)
-            snapshot = copy.deepcopy(manifest)
+            self._last_persist[session_id] = time.monotonic()
+            snapshot, version = self._snapshot_locked(manifest)
+        self._write(snapshot, version)
         logger.info("Session started: %s @ %s", session_id, location_name)
-        return snapshot
+        return copy.deepcopy(snapshot)
 
     def stop_session(self, session_id: str) -> Optional[dict[str, Any]]:
-        """Mark a session as stopped, persist it and return a copy."""
+        """Mark a session as stopped, persist it and return a copy.
+
+        Stopping a session that already stopped changes nothing and returns
+        it as it is. ``None`` if the session does not exist.
+        """
         with self._lock:
             manifest = self._active.pop(session_id, None)
-            self._unsaved_frames.pop(session_id, None)
+            self._last_persist.pop(session_id, None)
             if manifest is None:
                 # Not recording in this process; it may still exist on disk.
                 manifest = self._load(session_id)
                 if manifest is None:
                     return None
+                if manifest.get("stopped_at") is not None:
+                    return manifest
             manifest["stopped_at"] = time.time()
-            self._persist(manifest)
-            snapshot = copy.deepcopy(manifest)
+            snapshot, version = self._snapshot_locked(manifest)
+        self._write(snapshot, version)
+        # Earlier background saves are superseded; let any in flight finish
+        # so the file is final when this returns.
+        self.flush()
         logger.info(
             "Session stopped: %s (%d scenes)", session_id, len(snapshot["scenes"])
         )
-        return snapshot
+        return copy.deepcopy(snapshot)
+
+    def stop_all(self) -> list[str]:
+        """Stop and save every active session (server shutdown)."""
+        stopped = [sid for sid in self.active_session_ids() if self.stop_session(sid)]
+        if stopped:
+            logger.info("Stopped %d recording session(s) at shutdown", len(stopped))
+        return stopped
+
+    def close_abandoned_sessions(self) -> list[str]:
+        """Close sessions on disk that a previous run left recording.
+
+        A server that was killed never stopped its sessions, so they would
+        read as recording forever. Each is closed at the end of its last
+        scene (or its start, if it saw nothing). Call this at startup,
+        before any session starts. Returns the ids it closed.
+        """
+        closed: list[str] = []
+        for path in sorted(self.sessions_dir.glob("session_*.json")):
+            sid = path.stem
+            if self.is_active(sid):
+                continue
+            manifest = self._load(sid)
+            if manifest is None or manifest.get("stopped_at") is not None:
+                continue
+            ends = [sc.get("end") or 0.0 for sc in manifest.get("scenes", [])]
+            end = max([manifest.get("started_at") or 0.0, *ends])
+            manifest["stopped_at"] = end
+            with self._lock:
+                snapshot, version = self._snapshot_locked(manifest)
+            self._write(snapshot, version)
+            closed.append(sid)
+        if closed:
+            logger.info("Closed %d session(s) left recording by a previous run", len(closed))
+        return closed
 
     def is_active(self, session_id: str) -> bool:
         with self._lock:
@@ -202,12 +265,16 @@ class SpatialGraph:
         ts = timestamp if timestamp is not None else time.time()
         frame_h, frame_w = frame_shape
 
+        pending: Optional[tuple[dict[str, Any], int]] = None
         with self._lock:
             manifest = self._active.get(session_id)
             if manifest is None:
                 raise KeyError(f"Session {session_id} is not active.")
 
+            scene_count = len(manifest["scenes"])
             scene = self._current_scene(manifest, ts)
+            # A new scene means the previous one just closed: save it.
+            scene_closed = 0 < scene_count < len(manifest["scenes"])
             sightings: dict[str, dict[str, Any]] = scene["sightings"]
             added = 0
             updated = 0
@@ -242,13 +309,16 @@ class SpatialGraph:
 
             scene["end"] = max(scene["end"], ts)
 
-            unsaved = self._unsaved_frames.get(session_id, 0) + 1
-            if unsaved >= _PERSIST_EVERY_N_FRAMES:
-                self._persist(manifest)
-                unsaved = 0
-            self._unsaved_frames[session_id] = unsaved
+            now = time.monotonic()
+            last = self._last_persist.get(session_id, 0.0)
+            if scene_closed or now - last >= _PERSIST_INTERVAL_S:
+                self._last_persist[session_id] = now
+                pending = self._snapshot_locked(manifest)
+            result = {"added": added, "updated": updated, "scene_index": scene["index"]}
 
-            return {"added": added, "updated": updated, "scene_index": scene["index"]}
+        if pending is not None:
+            self._write_later(*pending)
+        return result
 
     # ------------------------------------------------------------------
     # Queries
@@ -257,8 +327,9 @@ class SpatialGraph:
         """Return a copy of the full manifest for a session (active or on disk)."""
         with self._lock:
             manifest = self._active.get(session_id)
-            if manifest is not None:
-                return copy.deepcopy(manifest)
+            snapshot = self._snapshot_locked(manifest)[0] if manifest is not None else None
+        if snapshot is not None:
+            return copy.deepcopy(snapshot)
         return self._load(session_id)
 
     def get_location_name(self, session_id: str) -> str:
@@ -387,27 +458,89 @@ class SpatialGraph:
         scenes.append(scene)
         return scene
 
-    def _persist(self, manifest: dict[str, Any]) -> None:
-        """Write a manifest atomically. Caller holds ``self._lock``.
+    def _snapshot_locked(self, manifest: dict[str, Any]) -> tuple[dict[str, Any], int]:
+        """Cheap point-in-time copy of a manifest plus a write version.
 
-        Each write goes to its own temp file in the same directory and is
-        then renamed over the target, so a reader never sees a half-written
-        file and concurrent writers never share a temp path.
+        Caller holds ``self._lock``. Only the newest scene can still change,
+        so it is the only one copied; the snapshot must not be mutated.
         """
-        path = self.sessions_dir / f"{manifest['session_id']}.json"
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=f".{path.stem}.", suffix=".tmp", dir=self.sessions_dir
-        )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(manifest, f, default=_json_default, indent=2)
-            os.replace(tmp_name, path)
-        except BaseException:
+        scenes = list(manifest["scenes"])
+        if scenes:
+            scenes[-1] = copy.deepcopy(scenes[-1])
+        self._next_version += 1
+        return {**manifest, "scenes": scenes}, self._next_version
+
+    def _persist(self, manifest: dict[str, Any]) -> None:
+        """Snapshot a manifest and write it to disk."""
+        with self._lock:
+            snapshot, version = self._snapshot_locked(manifest)
+        self._write(snapshot, version)
+
+    def _write_later(self, snapshot: dict[str, Any], version: int) -> None:
+        """Queue a snapshot for the background writer (newest per session wins)."""
+        sid = snapshot["session_id"]
+        with self._writer_cond:
+            queued = self._pending_writes.get(sid)
+            if queued is None or queued[1] < version:
+                self._pending_writes[sid] = (snapshot, version)
+            if self._writer is None or not self._writer.is_alive():
+                self._writer = threading.Thread(
+                    target=self._writer_loop, name="session-writer", daemon=True
+                )
+                self._writer.start()
+            self._writer_cond.notify_all()
+
+    def _writer_loop(self) -> None:
+        while True:
+            with self._writer_cond:
+                while not self._pending_writes:
+                    self._writer_cond.wait()
+                _, item = self._pending_writes.popitem()
+                self._writes_in_flight += 1
             try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
+                self._write(*item)
+            except Exception:
+                logger.exception("Failed to save session %s", item[0]["session_id"])
+            finally:
+                with self._writer_cond:
+                    self._writes_in_flight -= 1
+                    self._writer_cond.notify_all()
+
+    def flush(self, timeout: float = 5.0) -> bool:
+        """Wait until queued background saves are on disk."""
+        with self._writer_cond:
+            return self._writer_cond.wait_for(
+                lambda: not self._pending_writes and not self._writes_in_flight,
+                timeout=timeout,
+            )
+
+    def _write(self, snapshot: dict[str, Any], version: int) -> None:
+        """Write a snapshot atomically, unless a newer one was written already.
+
+        Runs without ``self._lock`` so the camera thread never waits on the
+        disk. Each write goes to its own temp file in the same directory and
+        is then renamed over the target, so a reader never sees a
+        half-written file.
+        """
+        sid = snapshot["session_id"]
+        path = self.sessions_dir / f"{sid}.json"
+        with self._write_lock:
+            if version <= self._written_version.get(sid, 0):
+                return
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=f".{path.stem}.", suffix=".tmp", dir=self.sessions_dir
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(snapshot, f, default=_json_default, separators=(",", ":"))
+                os.replace(tmp_name, path)
+            except BaseException:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+            self._written_version[sid] = version
 
     def _load(self, session_id: str) -> Optional[dict[str, Any]]:
         # Session ids come from URLs and request bodies; anything that is not

@@ -23,7 +23,9 @@ The live diff compares one camera frame against a whole earlier visit, so
 most remembered objects are simply out of frame. An object is only called
 ``missing`` when its remembered position, re-anchored on neighbours that are
 visible now, falls inside the current frame. Everything else is listed in
-``not_in_view`` and never spoken.
+``not_in_view`` and never spoken. Likewise an object is only called
+``moved`` in a live diff after the camera's own movement, estimated from
+the objects that did not move, has been taken out.
 """
 
 from __future__ import annotations
@@ -82,6 +84,29 @@ def _norm_centroid(obj: dict[str, Any]) -> tuple[float, float]:
     w = obj.get("frame_w") or _DEFAULT_W
     h = obj.get("frame_h") or _DEFAULT_H
     return (cx / w, cy / h)
+
+
+def _consensus_offset(offsets: list[tuple[float, float]]) -> Optional[tuple[float, float]]:
+    """The frame shift that most of ``offsets`` agree on, or ``None``.
+
+    Offsets agree when they are closer than the movement threshold. A
+    strict majority must agree, so one carried-off object cannot drag the
+    estimate, and two objects that disagree tell us nothing.
+    """
+    best: list[tuple[float, float]] = []
+    for ox, oy in offsets:
+        group = [
+            (x, y) for x, y in offsets
+            if math.hypot(x - ox, y - oy) < CENTROID_SHIFT_THRESHOLD
+        ]
+        if len(group) > len(best):
+            best = group
+    if not best or 2 * len(best) <= len(offsets):
+        return None
+    return (
+        sum(o[0] for o in best) / len(best),
+        sum(o[1] for o in best) / len(best),
+    )
 
 
 def _box_area(bbox: list[float]) -> float:
@@ -222,8 +247,17 @@ class TemporalDiff:
             changes.append(self._missing_change(cls, ref_objs[cls]))
 
         for cls in sorted(ref_classes & cur_classes):
+            ref_pos: Optional[tuple[float, float]] = None
+            if live:
+                # Where the object would be now if it had not moved: the
+                # camera points elsewhere than last time, so a raw pixel
+                # shift would call the whole room "moved".
+                ref_pos = self._reanchored_position(cls, ref_objs, cur_objs, anchors)
             changes.append(
-                self._diff_same_class(cls, ref_objs[cls], cur_objs[cls], ignore=not_in_view)
+                self._diff_same_class(
+                    cls, ref_objs[cls], cur_objs[cls],
+                    ignore=not_in_view, live=live, ref_position=ref_pos,
+                )
             )
 
         for cls in sorted(cur_classes - ref_classes):
@@ -267,22 +301,23 @@ class TemporalDiff:
         return result
 
     @staticmethod
-    def _expected_in_view(
+    def _reanchored_position(
         cls: str,
         ref_objs: dict[str, dict[str, Any]],
         cur_objs: dict[str, dict[str, Any]],
         anchors: Optional[dict[str, dict[str, dict[str, Any]]]] = None,
-    ) -> bool:
-        """Would this remembered object be inside the current frame?
+    ) -> Optional[tuple[float, float]]:
+        """Where a remembered object would sit in the current frame.
 
-        Take the scene where the object was last seen, find the objects from
-        that same scene that are visible now, and shift the object's
-        remembered position by how much those neighbours moved in the frame.
-        With no such neighbour visible we cannot tell where it should be, so
-        it is treated as out of view rather than missing.
+        Take the scene where the object was last seen and compare it with
+        the objects from that scene that are visible now. Most of them did
+        not move, so the shift most of them agree on is the camera's own
+        movement; the object's remembered position is shifted by that.
+        ``None`` when nothing from the scene is visible or the visible
+        objects disagree, because then we cannot tell.
         """
         scene = (anchors or {}).get(cls)
-        if scene is None:
+        if scene is None or cls not in scene:
             # No scene data: fall back to the session-level neighbours.
             scene = {cls: ref_objs[cls]}
             for nb in ref_objs[cls].get("co_occurred_with", []):
@@ -290,18 +325,35 @@ class TemporalDiff:
                     scene[nb] = ref_objs[nb]
 
         offsets: list[tuple[float, float]] = []
-        for nb, nb_ref in scene.items():
-            if nb != cls and nb in cur_objs:
-                rx, ry = _norm_centroid(nb_ref)
-                cx, cy = _norm_centroid(cur_objs[nb])
+        for name, seen in scene.items():
+            if name in cur_objs:
+                rx, ry = _norm_centroid(seen)
+                cx, cy = _norm_centroid(cur_objs[name])
                 offsets.append((cx - rx, cy - ry))
-        if not offsets:
-            return False
+        camera = _consensus_offset(offsets)
+        if camera is None:
+            return None
         px, py = _norm_centroid(scene[cls])
-        px += sum(o[0] for o in offsets) / len(offsets)
-        py += sum(o[1] for o in offsets) / len(offsets)
+        return px + camera[0], py + camera[1]
+
+    @classmethod
+    def _expected_in_view(
+        cls_,
+        cls: str,
+        ref_objs: dict[str, dict[str, Any]],
+        cur_objs: dict[str, dict[str, Any]],
+        anchors: Optional[dict[str, dict[str, dict[str, Any]]]] = None,
+    ) -> bool:
+        """Would this remembered object be inside the current frame?
+
+        With no shared neighbour visible we cannot tell where it should be,
+        so it is treated as out of view rather than missing.
+        """
+        pos = cls_._reanchored_position(cls, ref_objs, cur_objs, anchors)
+        if pos is None:
+            return False
         lo, hi = _VIEW_MARGIN, 1.0 - _VIEW_MARGIN
-        return lo <= px <= hi and lo <= py <= hi
+        return lo <= pos[0] <= hi and lo <= pos[1] <= hi
 
     def _last_scene_anchors(self, session_id: str) -> dict[str, dict[str, dict[str, Any]]]:
         """Map each class to all sightings of the scene it was last seen in.
@@ -386,11 +438,17 @@ class TemporalDiff:
         cur: dict[str, Any],
         *,
         ignore: Optional[set[str]] = None,
+        live: bool = False,
+        ref_position: Optional[tuple[float, float]] = None,
     ) -> dict[str, Any]:
         """Classify an object present in both visits.
 
         ``ignore`` holds neighbours that are merely out of view (live diff);
-        they are not counted as lost context.
+        they are not counted as lost context. In a live diff
+        ``ref_position`` is the remembered position re-anchored on the
+        current view (see :meth:`_reanchored_position`); without one the
+        object is never called moved, since the camera may simply point
+        another way.
         """
         cat = object_category(cls)
         co_before = set(ref.get("co_occurred_with", [])) - (ignore or set())
@@ -403,11 +461,14 @@ class TemporalDiff:
         }
 
         ref_n = _norm_centroid(ref)
+        if live:
+            ref_n = ref_position if ref_position is not None else ref_n
         cur_n = _norm_centroid(cur)
         shift = math.hypot(cur_n[0] - ref_n[0], cur_n[1] - ref_n[1])
         shared_neighbors = bool(co_before & co_after)
+        can_tell = not live or ref_position is not None
 
-        if shift >= CENTROID_SHIFT_THRESHOLD and shared_neighbors:
+        if shift >= CENTROID_SHIFT_THRESHOLD and shared_neighbors and can_tell:
             movement = sp.movement_phrase(ref_n, cur_n)
             return {
                 **base,

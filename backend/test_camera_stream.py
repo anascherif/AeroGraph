@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from backend.pipeline import registry
-from backend.pipeline.camera_stream import CameraStream, FrameResult
+from backend.pipeline.camera_stream import CameraStream, FrameResult, SubscriberQueue
 
 
 class FakeCapture:
@@ -204,7 +204,7 @@ def test_jpeg_is_encoded_from_the_matching_frame() -> None:
 
 def test_full_queue_drops_oldest_and_keeps_errors() -> None:
     cam = CameraStream(capture_factory=lambda _src: FakeCapture(), fps=0)
-    q: queue.Queue = queue.Queue(maxsize=2)
+    q = SubscriberQueue(maxsize=2)
     cam._subscribers[0] = q
     for i in range(5):
         cam._broadcast({"type": "camera", "state": str(i)})
@@ -220,13 +220,179 @@ def test_stopped_session_does_not_break_the_loop(tmp_path) -> None:
     sg = SpatialGraph(sessions_dir=tmp_path)
     registry.spatial_graph = sg
     sid = sg.start_session("room")["session_id"]
-    sg.stop_session(sid)
 
     cam = CameraStream(capture_factory=lambda _src: FakeCapture(), fps=0)
-    cam.set_session(sid)
+    assert cam.set_session(sid)
+    sg.stop_session(sid)  # stopped while the camera is still bound to it
     result = cam.process_frame(np.zeros((48, 64, 3), dtype=np.uint8))
     assert result.frame_shape == (48, 64)
     assert cam.get_live_snapshot()["session_id"] == sid
+
+
+def test_stopped_session_cannot_be_bound_or_recorded(tmp_path) -> None:
+    from backend.pipeline.spatial_graph import SpatialGraph
+
+    sg = SpatialGraph(sessions_dir=tmp_path)
+    registry.spatial_graph = sg
+    sid = sg.start_session("room")["session_id"]
+    sg.stop_session(sid)
+
+    cam = CameraStream(capture_factory=lambda _src: FakeCapture(), fps=0)
+    assert not cam.set_session(sid)
+    assert not cam.start_recording(sid)
+    assert cam.session_id == "" and not cam.recording and not cam.is_running
+
+
+def test_stop_race_never_leaves_recording_on(tmp_path) -> None:
+    """A stream client binding while the session stops cannot keep recording on."""
+    from backend.pipeline.spatial_graph import SpatialGraph
+
+    sg = SpatialGraph(sessions_dir=tmp_path)
+    registry.spatial_graph = sg
+    cam = CameraStream(capture_factory=lambda _src: FakeCapture(), fps=0)
+    try:
+        for _ in range(50):
+            sid = sg.start_session("room")["session_id"]
+            assert cam.start_recording(sid)
+            barrier = threading.Barrier(2)
+
+            def bind() -> None:
+                barrier.wait()
+                cam.set_session(sid)
+
+            def stop() -> None:
+                barrier.wait()
+                sg.stop_session(sid)
+                remaining = sg.active_session_ids()
+                cam.stop_recording(sid, next_session_id=remaining[0] if remaining else "")
+
+            threads = [threading.Thread(target=bind), threading.Thread(target=stop)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            assert not cam.recording and cam.session_id == ""
+    finally:
+        cam.shutdown()
+
+
+def test_slow_client_never_loses_announcements() -> None:
+    cam = CameraStream(capture_factory=lambda _src: FakeCapture(), fps=0)
+    q = SubscriberQueue(maxsize=2)
+    cam._subscribers[0] = q
+    frame = np.zeros((4, 4, 3), dtype=np.uint8)
+
+    def result(i: int, events: list[dict]) -> FrameResult:
+        return FrameResult(timestamp=float(i), frame_shape=(4, 4), detections=[],
+                           roll=i, frame=frame, events=events)
+
+    shared = result(0, [{"type": "announce", "text": "Chair ahead"}])
+    cam._broadcast(shared)
+    cam._broadcast({"type": "camera", "state": "reconnecting"})
+    for i in range(1, 6):
+        cam._broadcast(result(i, [{"type": "announce", "text": f"a{i}"}] if i == 2 else []))
+    cam._broadcast({"type": "camera", "state": "connected"})
+    cam._broadcast(result(9, []))
+
+    items = []
+    while not q.empty():
+        items.append(q.get_nowait())
+    texts = [e["text"] for it in items if isinstance(it, FrameResult) for e in it.events]
+    assert texts == ["Chair ahead", "a2"]
+    states = [it["state"] for it in items if isinstance(it, dict)]
+    # Control events are dropped only when nothing else is queued.
+    assert states == ["connected"]
+    # The frame other subscribers share is never modified.
+    assert shared.events == [{"type": "announce", "text": "Chair ahead"}]
+
+
+def test_camera_state_is_connected_only_once_frames_flow() -> None:
+    gate = threading.Event()
+
+    class SlowCapture(FakeCapture):
+        def read(self):
+            gate.wait(2.0)
+            return super().read()
+
+    cam = CameraStream(capture_factory=lambda _src: SlowCapture(), fps=0)
+    sub, q = cam.subscribe()
+    try:
+        assert cam.camera_state == "starting"
+        assert cam.is_running and not cam.frames_flowing
+        gate.set()
+        _next_of(q, lambda i: isinstance(i, dict) and i.get("state") == "connected")
+        assert cam.camera_state == "connected" and cam.frames_flowing
+    finally:
+        cam.unsubscribe(sub)
+        cam.shutdown()
+
+
+def test_recording_camera_that_never_opens_reports_reconnecting() -> None:
+    cam = CameraStream(capture_factory=lambda _src: FakeCapture(opened=False), fps=0,
+                       reopen_backoff_s=(0.01, 0.02))
+    try:
+        assert cam.start_recording("session_a")
+        assert _wait_until(lambda: cam.camera_state == "reconnecting")
+        assert cam.is_running and not cam.frames_flowing
+    finally:
+        cam.shutdown()
+
+
+def test_latest_frame_is_cleared_when_the_loop_stops() -> None:
+    cam = CameraStream(capture_factory=lambda _src: FakeCapture(), fps=0)
+    sub, q = cam.subscribe()
+    _next_of(q, lambda i: isinstance(i, FrameResult))
+    assert cam.get_live_snapshot() is not None
+    cam.unsubscribe(sub)
+    assert _wait_until(lambda: not cam.is_running)
+    cam.shutdown()
+    assert cam.get_live_snapshot() is None
+
+
+def test_a_failing_frame_does_not_end_recording(monkeypatch) -> None:
+    calls = {"n": 0}
+    cam = CameraStream(capture_factory=lambda _src: FakeCapture(), fps=0)
+    real_process = cam.process_frame
+
+    def flaky_process(frame, ts=None):
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise RuntimeError("one bad frame")
+        return real_process(frame, ts)
+
+    monkeypatch.setattr(cam, "process_frame", flaky_process)
+    try:
+        assert cam.start_recording("session_a")
+        assert _wait_until(lambda: calls["n"] > 10)
+        assert cam.is_running and cam.recording
+    finally:
+        cam.shutdown()
+
+
+def test_crashed_loop_restarts_while_recording(monkeypatch) -> None:
+    from backend.pipeline import camera_stream as cs
+
+    cam = CameraStream(capture_factory=lambda _src: FakeCapture(), fps=0)
+    real_wait = cs._LatestFrameReader.wait_for_frame
+    state = {"crashed": False}
+
+    def crash_once(self, after_seq, timeout):
+        if not state["crashed"] and after_seq >= 2:
+            state["crashed"] = True
+            raise RuntimeError("reader broke")
+        return real_wait(self, after_seq, timeout)
+
+    monkeypatch.setattr(cs._LatestFrameReader, "wait_for_frame", crash_once)
+    try:
+        assert cam.start_recording("session_a")
+        assert _wait_until(lambda: state["crashed"])
+        sub, q = cam.subscribe()
+        _next_of(q, lambda i: isinstance(i, FrameResult))
+        assert cam.recording and cam.is_running
+        cam.unsubscribe(sub)
+    finally:
+        cam.shutdown()
+    assert FakeCapture.open_now == 0
 
 
 # ---------------------------------------------------------------------------
@@ -303,7 +469,8 @@ def test_stop_recording_switches_to_the_next_session_or_ignores_others() -> None
     try:
         cam.start_recording("session_a")
         cam.start_recording("session_b")
-        cam.stop_recording("session_a")  # not the bound session: no change
+        # Not the bound session, and session_b still records: no change.
+        cam.stop_recording("session_a", next_session_id="session_b")
         assert cam.session_id == "session_b" and cam.recording
         cam.stop_recording("session_b", next_session_id="session_a")
         assert cam.session_id == "session_a" and cam.recording

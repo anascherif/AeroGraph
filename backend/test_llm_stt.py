@@ -131,3 +131,36 @@ def test_llm_failure_log_is_redacted(monkeypatch, caplog) -> None:
         llm_client.ask("hi")
     assert "nvapi-very-secret-123" not in caplog.text
     assert "[redacted]" in caplog.text
+
+
+@pytest.mark.parametrize("language,expected", [("en", {"language": "en"}), (None, {})])
+def test_stt_language_reaches_groq_or_is_auto_detected(monkeypatch, language, expected) -> None:
+    seen: dict = {}
+
+    class _Transcriptions:
+        def create(self, *, model, file, **options):
+            seen.update(options)
+            return type("R", (), {"text": "oui"})()
+
+    class _FakeGroq:
+        audio = type("A", (), {"transcriptions": _Transcriptions()})()
+
+    monkeypatch.setattr(stt_engine, "GROQ_API_KEY", "k")
+    monkeypatch.setattr(stt_engine, "_groq_client", _FakeGroq())
+    assert stt_engine.transcribe_audio_bytes(b"x", language=language) == "oui"
+    assert seen == expected
+
+
+def test_stt_language_reaches_local_model(monkeypatch) -> None:
+    seen: list = []
+
+    class _Model:
+        def transcribe(self, _audio, language=None):
+            seen.append(language)
+            return [type("S", (), {"text": " ja "})()], None
+
+    monkeypatch.setattr(stt_engine, "GROQ_API_KEY", "")
+    monkeypatch.setattr(stt_engine, "_local_model", _Model())
+    assert stt_engine.transcribe_audio_bytes(b"x", language=None) == "ja"
+    assert stt_engine.transcribe_audio_bytes(b"x") == "ja"
+    assert seen == [None, "en"]

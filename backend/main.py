@@ -15,7 +15,7 @@ import logging
 import threading
 import time
 from contextlib import asynccontextmanager
-from typing import Callable
+from typing import Callable, Optional
 
 import numpy as np
 from fastapi import Depends, FastAPI
@@ -31,6 +31,7 @@ from backend.config import (
     AEROGRAPH_AUTH_TOKEN,
     CHROMA_PATH,
     CORS_ORIGINS,
+    DATA_DIR,
     DETECTION_CLASSES,
     DETECTION_CONFIDENCE,
     MODELS_DIR,
@@ -57,7 +58,10 @@ def _init_spatial_graph() -> None:
     try:
         from backend.pipeline.spatial_graph import SpatialGraph
 
-        registry.spatial_graph = SpatialGraph(sessions_dir=SESSIONS_DIR)
+        sg = SpatialGraph(sessions_dir=SESSIONS_DIR)
+        # A previous run that was killed left its sessions "recording".
+        sg.close_abandoned_sessions()
+        registry.spatial_graph = sg
         runtime.spatial_graph_ready = True
     except Exception:
         logger.exception("Failed to init SpatialGraph; session API will be degraded.")
@@ -117,6 +121,7 @@ def _start_keyframe_index_loader() -> None:
             return
         registry.keyframe_index_status = ""
         runtime.clip_loaded = True
+        runtime.chroma_ready = True
         logger.info("CLIP + ChromaDB ready in %.2fs", time.perf_counter() - t0)
 
     threading.Thread(target=load, name="clip-loader", daemon=True).start()
@@ -146,11 +151,18 @@ def _latest_frames() -> list[np.ndarray]:
     return [frame] if frame is not None else []
 
 
-def _stt_transcribe(audio_bytes: bytes, mime_type: str = "audio/webm") -> str:
+def _stt_transcribe(
+    audio_bytes: bytes, mime_type: str = "audio/webm", language: Optional[str] = None
+) -> str:
+    """Speech-to-text for safety answers.
+
+    Auto-detects the language by default: someone who has just fallen may
+    answer in their first language.
+    """
     from backend.pipeline.stt_engine import transcribe_audio_bytes
 
     try:
-        return transcribe_audio_bytes(audio_bytes, mime_type=mime_type)
+        return transcribe_audio_bytes(audio_bytes, mime_type=mime_type, language=language)
     except Exception as exc:
         logger.warning("safety: speech-to-text failed: %s", redact_secrets(str(exc)))
         return ""
@@ -160,8 +172,8 @@ def _tts_speak(text: str) -> None:
     from backend.pipeline.tts_engine import speak_async
 
     try:
-        # Safety prompts must be heard now, not after a queued answer.
-        speak_async(text, priority=True)
+        # Safety prompts must be heard now; nothing else may talk over them.
+        speak_async(text, priority="safety")
     except Exception:
         logger.exception("safety: TTS failed")
 
@@ -240,7 +252,7 @@ def _speak_now(text: str) -> None:
     from backend.pipeline.tts_engine import speak_async
 
     try:
-        speak_async(text, priority=True)
+        speak_async(text, priority="hazard")
     except Exception:
         logger.exception("TTS failed for an obstacle alert")
 
@@ -251,8 +263,12 @@ def _speak_now(text: str) -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     ensure_dirs()
-    logger.info("Data dir: %s | models: %s | sessions: %s", CHROMA_PATH, MODELS_DIR, SESSIONS_DIR)
-    runtime.chroma_ready = CHROMA_PATH.exists()
+    logger.info(
+        "Data dir: %s | sessions: %s | models: %s | chroma: %s",
+        DATA_DIR, SESSIONS_DIR, MODELS_DIR, CHROMA_PATH,
+    )
+    # True once the keyframe index has actually opened ChromaDB.
+    runtime.chroma_ready = False
     runtime.auth_enabled = bool(AEROGRAPH_AUTH_TOKEN)
 
     _init_spatial_graph()
@@ -271,6 +287,10 @@ async def lifespan(_app: FastAPI):
 
     detach_announcer()
     await run_in_threadpool(cam.shutdown)
+    if registry.spatial_graph is not None:
+        # Save what the camera saw since the last write, and do not leave
+        # sessions "recording" for the next run.
+        await run_in_threadpool(registry.spatial_graph.stop_all)
 
 
 app = FastAPI(
@@ -313,7 +333,9 @@ def health() -> dict[str, object]:
         "clip_loaded": runtime.clip_loaded,
         "visual_search_status": registry.keyframe_index_status or "ready",
         "spatial_graph_ready": runtime.spatial_graph_ready,
-        "camera_streaming": cam is not None and cam.is_running,
+        # True only while frames actually arrive, not merely while the
+        # loop waits for a camera that is not there.
+        "camera_streaming": cam is not None and cam.frames_flowing,
         "safety_monitor_ready": runtime.safety_monitor_ready,
         "notifier_bus_ready": runtime.notifier_bus_ready,
         "telegram_enabled": runtime.telegram_enabled,

@@ -5,7 +5,9 @@ Two paths:
 * **Memory fast path.** "Where is my cup?", "where did I leave my phone?",
   "what's around me?" are answered straight from the spatial graph (and the
   live camera, when it is running) with fixed sentence templates. No LLM
-  call, so the answer is quick and works offline.
+  call, so the answer is quick and works offline. The fast path is taken
+  only when the question names a thing the detector knows (or one it
+  honestly can't see, like keys) or asks about the user's surroundings.
 * **LLM path.** Anything else goes to the LLM with a compact context block
   ("cup: 2 o'clock, within reach, seen 40 s ago, near laptop"). If the LLM
   fails or is too slow, the engine falls back to the best memory answer
@@ -18,23 +20,20 @@ Two paths:
 from __future__ import annotations
 
 import logging
-import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from typing import Any, Callable, Optional
 
-from backend.config import DETECTION_CLASSES, object_category
+# How long to wait for the LLM before answering from memory instead
+# (AEROGRAPH_LLM_TIMEOUT_S, shared with the LLM client's own timeout).
+from backend.config import DETECTION_CLASSES, LLM_TIMEOUT_S, object_category
 from backend.pipeline import spatial_phrasing as sp
 from backend.pipeline.llm_client import ask as llm_ask
 from backend.pipeline.temporal_diff import TemporalDiff
 
 logger = logging.getLogger("aerograph.query_engine")
-
-# How long to wait for the LLM before answering from memory instead. Voice
-# users are waiting in silence, so this is deliberately short.
-LLM_TIMEOUT_S: float = float(os.getenv("AEROGRAPH_LLM_TIMEOUT_S", "8"))
 
 # A live camera snapshot older than this is not "what I see right now".
 LIVE_MAX_AGE_S = 5.0
@@ -50,6 +49,7 @@ INTENT_AROUND = "around"
 
 _NO_SESSION = "No active session. Please start a session first."
 _OFFLINE_PREFIX = "I'm offline right now, so this is from memory. "
+_CAN_FIND = "I can find everyday things like cups, phones, bags, chairs and laptops."
 
 # Shared worker so a hung LLM request never blocks the request thread for
 # longer than LLM_TIMEOUT_S. Two workers is plenty for a single user.
@@ -86,41 +86,94 @@ SYNONYMS: dict[str, tuple[str, ...]] = {
     "people": ("person",), "child": ("person",), "kid": ("person",),
 }
 
-_PRONOUNS = frozenset({"it", "them", "that", "this", "those", "these", "one", "thing", "stuff"})
+# Everyday things the detector cannot see. Asking for them gets an honest
+# "I can't recognise ..." instead of a guess (glasses are not a drinking
+# glass, a key is not a remote).
+UNSUPPORTED_ITEMS: frozenset[str] = frozenset({
+    "glasses", "sunglasses", "spectacles", "reading glasses", "specs",
+    "key", "keys", "car keys", "house keys", "keyring",
+    "wallet", "purse wallet", "card", "cards", "bank card", "id",
+    "charger", "phone charger", "cable", "headphones", "earphones", "earbuds",
+    "airpods", "hearing aid", "hearing aids",
+    "watch", "ring", "pen", "pencil", "paper", "papers", "letter", "letters",
+    "cane", "white cane", "stick", "walking stick",
+    "shoe", "shoes", "slipper", "slippers", "jacket", "coat", "hat", "scarf",
+    "medicine", "medication", "pills", "tablets", "inhaler",
+    "door", "doors", "stairs", "steps", "window", "light switch", "lift", "elevator",
+})
 
-_LEADING_WORDS = re.compile(
-    r"^(?:(?:my|the|a|an|our|your|his|her|their|any|some|that|this)\s+)+", re.I
-)
-_TRAILING_WORDS = re.compile(
-    r"(?:\s+(?:now|right now|again|today|please|at|then|last|anywhere|around here|here))+$",
-    re.I,
-)
+# Words that end the object part of a question: "the cup [on the table]",
+# "my phone [yesterday]", "a chair [near me]", "the phone [I left]".
+_PHRASE_STOPS: frozenset[str] = frozenset({
+    # prepositions
+    "on", "in", "inside", "into", "near", "nearby", "at", "by", "under", "underneath",
+    "below", "beneath", "above", "over", "next", "behind", "beside", "besides",
+    "between", "from", "with", "against", "across", "around", "outside", "close",
+    "of", "for", "to", "up", "down", "off",
+    # relative clauses and pronouns
+    "that", "which", "who", "i", "you", "we", "he", "she", "they", "it",
+    # time and filler
+    "yesterday", "today", "tonight", "tomorrow", "now", "again", "earlier",
+    "before", "last", "this", "ago", "then", "still", "anymore", "please",
+    "here", "there", "anywhere", "somewhere", "right", "just", "lately",
+})
 
+# First words that show the "object" is really the rest of a sentence:
+# "where [can I sit]", "where [should I put my bag]", "is there [to eat]".
+_NOT_AN_OBJECT: frozenset[str] = frozenset({
+    "can", "could", "should", "would", "will", "shall", "might", "must", "may",
+    "do", "does", "did", "is", "are", "was", "were", "i", "we", "you", "to",
+    "where", "what", "when", "why", "how", "it", "them", "that", "this",
+    "those", "these", "one", "thing", "things", "stuff",
+})
+
+_LEADING_WORDS = frozenset({
+    "my", "the", "a", "an", "our", "your", "his", "her", "their", "any", "some",
+    "me",
+})
+
+# Questions about a thing: "where is <obj>", "have you seen <obj>", ...
 _WHERE_RE = re.compile(
-    r"""(?:^|\b)(?:
+    r"""\b(?:
         where(?:'s|s|\s+is|\s+are|\s+was|\s+were|\s+do\s+i\s+find|\s+can\s+i\s+find
               |\s+did\s+i\s+(?:leave|put|place|drop|set)
-              |\s+have\s+i\s+(?:left|put|placed|dropped))?
+              |\s+have\s+i\s+(?:left|put|placed|dropped)
+              |\s+i\s+(?:left|put|placed|dropped|set))?
       | find | locate | look\s+for
       | have\s+you\s+seen | did\s+you\s+see | do\s+you\s+see | can\s+you\s+see
-      | is\s+there
-    )\s+(?P<obj>[a-z][a-z' -]*?)\s*[?.!]*$""",
-    re.I | re.X,
+      | is\s+there | are\s+there
+    )\s+(?P<obj>[a-z][a-z' ]*)$""",
+    re.X,
 )
 
+# Where the user is, as opposed to where some other thing is.
+_HERE = r"""(?:around(?:\s+(?:me|us|here))? | here | near(?:by|\s+(?:me|us))
+    | close\s+(?:by|to\s+(?:me|us)) | in\s+front(?:\s+of\s+(?:me|us))?
+    | ahead(?:\s+of\s+(?:me|us))? | in\s+(?:the|this)\s+room | in\s+my\s+way)"""
+
+# Questions about the user's surroundings. Matched against the whole
+# (normalised) question, so "what's in front of the TV" is not one.
 _AROUND_RE = re.compile(
-    r"""\b(?:
-        what(?:'s|s|\s+is|\s+are)?\s+(?:things\s+)?(?:around|near|nearby|in\s+front\s+of|ahead\s+of|close\s+to)\s+(?:me|us)
-      | what(?:'s|s|\s+is)\s+(?:around|nearby|here|in\s+(?:the|this)\s+room|in\s+front)
-      | what\s+(?:do|can)\s+you\s+see
-      | what\s+(?:do|can)\s+i\s+see
-      | describe\s+(?:the\s+room|my\s+surroundings|the\s+scene|what\s+you\s+see|what's\s+around)
+    rf"""^(?:(?:hey|ok|okay|so|please|can\s+you|could\s+you|would\s+you|tell\s+me)\s+)*
+    (?:
+        what(?:'s|s|\s+is|\s+are)?\s+(?:things\s+)?(?:there\s+)?{_HERE}
+      | what\s+(?:do|can)\s+(?:you|i)\s+see(?:\s+{_HERE})?
+      | describe\s+(?:the\s+room|(?:my\s+|the\s+)?surroundings|the\s+scene|what\s+you\s+see
+                    |what(?:'s|\s+is)\s+{_HERE})
       | look\s+around
-      | is\s+there\s+(?:anything|something)
+      | (?:is|are)\s+there\s+(?:anything|something|things)(?:\s+{_HERE})?
       | where\s+am\s+i
-    )\b""",
-    re.I | re.X,
+    )(?:\s+(?:now|right\s+now|please))*$""",
+    re.X,
 )
+
+# Words that hint at classes when the LLM is unavailable ("where can I sit"),
+# with the noun to use when none of them has been seen.
+_SEATS = ("chair", "couch", "bench")
+_FALLBACK_HINTS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "sit": ("seat", _SEATS),
+    "sitting": ("seat", _SEATS),
+}
 
 
 _KNOWN_CLASSES = frozenset(DETECTION_CLASSES)
@@ -139,54 +192,116 @@ def _singular(word: str) -> str:
     return word
 
 
-def resolve_classes(phrase: str) -> list[str]:
-    """Map a user's words for an object to detector class names.
+def _normalise(text: str) -> str:
+    text = text.lower().replace("’", "'")
+    return " ".join(re.sub(r"[^a-z0-9' ]", " ", text).split())
 
-    Tries the whole phrase, its singular, then its last two words and last
-    word, so "my red coffee mugs" resolves to ``["cup"]``.
-    """
-    classes = _KNOWN_CLASSES
-    words = re.sub(r"[^a-z' -]", " ", phrase.lower()).split()
-    candidates: list[str] = []
+
+def _tail_candidates(words: list[str]) -> list[str]:
+    """The phrase, its last two words and its last word, each also singular."""
+    out: list[str] = []
     for n in (len(words), 2, 1):
         if n <= 0 or n > len(words):
             continue
         tail = words[-n:]
-        candidates.append(" ".join(tail))
-        candidates.append(" ".join(tail[:-1] + [_singular(tail[-1])]))
-    for cand in candidates:
+        out.append(" ".join(tail))
+        out.append(" ".join(tail[:-1] + [_singular(tail[-1])]))
+    return out
+
+
+def is_unsupported(phrase: str) -> bool:
+    """True when ``phrase`` names an everyday thing the detector can't see."""
+    words = _normalise(phrase).split()
+    return any(
+        " ".join(words[-n:]) in UNSUPPORTED_ITEMS
+        for n in (len(words), 2, 1)
+        if 0 < n <= len(words)
+    )
+
+
+def resolve_classes(phrase: str) -> list[str]:
+    """Map a user's words for an object to detector class names.
+
+    The last word is the head noun, so "my red coffee mugs" resolves to
+    ``["cup"]`` while "car coming" and "phone charger" resolve to nothing.
+    """
+    if is_unsupported(phrase):
+        return []
+    for cand in _tail_candidates(_normalise(phrase).split()):
         if cand in SYNONYMS:
             return list(SYNONYMS[cand])
-        if cand in classes:
+        if cand in _KNOWN_CLASSES:
             return [cand]
     return []
 
 
+def object_phrase(raw: str) -> str:
+    """The noun phrase at the start of ``raw``, or "" if it isn't one.
+
+    Drops leading determiners and cuts at the first preposition, pronoun or
+    time word: "the cup on the table" -> "cup", "my phone yesterday" ->
+    "phone", "can i sit" -> "".
+    """
+    words = _normalise(raw).replace("pair of ", "").split()
+    while words and words[0] in _LEADING_WORDS:
+        words.pop(0)
+    if not words or words[0] in _NOT_AN_OBJECT:
+        return ""
+    kept: list[str] = []
+    for word in words:
+        if word in _PHRASE_STOPS:
+            break
+        kept.append(word)
+    return " ".join(kept).strip(" '")
+
+
 def parse_intent(question: str) -> tuple[Optional[str], str]:
-    """Return ``(intent, object phrase)`` for the fast path, or ``(None, "")``."""
-    q = " ".join(question.strip().lower().replace("’", "'").split())
-    if _AROUND_RE.search(q):
+    """Return ``(intent, object phrase)`` for the memory fast path.
+
+    ``("around", "")`` for questions about the user's surroundings,
+    ``("where", phrase)`` when the phrase names something the detector knows
+    (or something it honestly can't see), and ``(None, "")`` for everything
+    else, which goes to the LLM.
+    """
+    q = _normalise(question)
+    if _AROUND_RE.match(q):
         return INTENT_AROUND, ""
-    m = _WHERE_RE.search(q)
-    if m:
-        obj = _TRAILING_WORDS.sub("", _LEADING_WORDS.sub("", m.group("obj").strip()))
-        obj = obj.strip(" '-")
-        # Long phrases that name no known object are usually not "where is
-        # <thing>" questions at all; leave those to the LLM.
-        if obj and obj not in _PRONOUNS and (resolve_classes(obj) or len(obj.split()) <= 3):
-            return INTENT_WHERE, obj
+    phrase = _where_phrase(q)
+    if phrase and (resolve_classes(phrase) or is_unsupported(phrase)):
+        return INTENT_WHERE, phrase
     return None, ""
 
 
-def _mentioned_classes(question: str) -> list[str]:
-    """Classes named anywhere in a free-form question (for offline fallback)."""
-    words = re.sub(r"[^a-z' -]", " ", question.lower()).split()
+def _where_phrase(q: str) -> str:
+    """The object phrase of a where-style question (may not resolve)."""
+    for start in range(len(q)):
+        if start and q[start - 1] != " ":
+            continue
+        m = _WHERE_RE.match(q, start)
+        if m:
+            phrase = object_phrase(m.group("obj"))
+            if phrase:
+                return phrase
+    return ""
+
+
+def _mentioned_classes(question: str) -> tuple[list[str], str]:
+    """Classes named anywhere in a free-form question, and the words naming
+    them (for the offline fallback). ``([], "")`` if none."""
+    words = _normalise(question).split()
     for n in (2, 1):
         for i in range(len(words) - n + 1):
-            found = resolve_classes(" ".join(words[i:i + n]))
+            chunk = " ".join(words[i:i + n])
+            if is_unsupported(chunk):
+                continue
+            found = resolve_classes(chunk)
             if found:
-                return found
-    return []
+                return found, chunk
+    for word in words:
+        if word in _FALLBACK_HINTS:
+            noun, classes = _FALLBACK_HINTS[word]
+            return list(classes), noun
+    return [], ""
 
 
 # ---------------------------------------------------------------------------
@@ -292,10 +407,7 @@ class QueryEngine:
         except Exception:
             logger.warning("LLM failed; answering from memory", exc_info=True)
 
-        return self._memory(
-            _OFFLINE_PREFIX + self._fallback_answer(question, session_id, location_name),
-            None,
-        )
+        return self._memory(self._fallback_answer(question, session_id, location_name), None)
 
     # -- memory answers -----------------------------------------------------
     @staticmethod
@@ -303,19 +415,23 @@ class QueryEngine:
         return {"answer": answer, "source": SOURCE_MEMORY, "intent": intent}
 
     def _fallback_answer(self, question: str, session_id: str, location_name: str) -> str:
-        classes = _mentioned_classes(question)
+        """The best memory answer when the LLM is unavailable."""
+        classes, phrase = _mentioned_classes(question)
         if classes:
-            return self._locate_classes(classes, classes[0], session_id, location_name)
-        return self.describe_surroundings(session_id)
+            return _OFFLINE_PREFIX + self._locate_classes(
+                classes, phrase, session_id, location_name)
+        phrase = _where_phrase(_normalise(question))
+        if phrase:
+            # A where-question about something memory can't answer: say so
+            # rather than describing the room as if that were the answer.
+            return f"I'm offline right now and can't find the {phrase} from memory. " + _CAN_FIND
+        return _OFFLINE_PREFIX + self.describe_surroundings(session_id)
 
     def locate(self, phrase: str, *, session_id: str, location_name: str = "") -> str:
         """Answer "where is <phrase>" from memory."""
         classes = resolve_classes(phrase)
         if not classes:
-            return (
-                f"I can't recognise {phrase} yet. I can find everyday things "
-                "like cups, phones, bags, chairs and laptops."
-            )
+            return f"I can't recognise {phrase} yet. " + _CAN_FIND
         return self._locate_classes(classes, phrase, session_id, location_name)
 
     def _locate_classes(

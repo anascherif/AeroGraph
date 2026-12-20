@@ -48,6 +48,10 @@ async def session_stream(
     still recording; otherwise the socket is closed with 4004 (unknown) or
     4009 (stopped). The connection is accepted first so the browser receives
     the close code instead of a failed handshake.
+
+    The first message is ``{"type": "status", ..., "camera": state}`` with
+    the camera state (``starting``, ``connected`` or ``reconnecting``);
+    changes follow as ``{"type": "camera", "state": ...}``.
     """
     await ws.accept(subprotocol=websocket_subprotocol(ws))
 
@@ -55,7 +59,11 @@ async def session_stream(
     if sg is None:
         await ws.close(code=WS_SERVER_ERROR, reason="Spatial graph not ready")
         return
-    if not sg.is_active(session_id):
+
+    cam = registry.get_camera_stream()
+    # set_session checks that the session is still recording and binds it
+    # in one step, so a stop racing this request cannot be undone here.
+    if not cam.set_session(session_id):
         if sg.get_manifest(session_id) is None:
             await ws.close(code=WS_SESSION_NOT_FOUND, reason="Session not found")
             return
@@ -65,8 +73,6 @@ async def session_stream(
         )
         return
 
-    cam = registry.get_camera_stream()
-    cam.set_session(session_id)
     sub_id, sub_queue = cam.subscribe()
     logger.info(
         "WS subscriber %d connected for session %s (include_frame=%s)",
@@ -76,11 +82,13 @@ async def session_stream(
     disconnected = asyncio.Event()
     watcher = asyncio.create_task(_watch_disconnect(ws, disconnected))
     try:
+        # Read after subscribing: any later change arrives as a camera event.
         await ws.send_json({
             "type": "status",
             "session_id": session_id,
             "streaming": True,
             "include_frame": include_frame,
+            "camera": cam.camera_state,
         })
         while not disconnected.is_set():
             item = await _next_item(sub_queue, disconnected)

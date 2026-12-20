@@ -14,14 +14,18 @@ Backends, picked on first use:
 
 Public API:
 
-* ``speak(text, priority=False)``: block until the text has been spoken.
-* ``speak_async(text, priority=False)``: queue the text and return at once.
+* ``speak(text, priority="normal")``: block until the text has been spoken.
+* ``speak_async(text, priority="normal")``: queue the text and return at once.
 * ``save_to_file(text, path)``: render to a 16 kHz mono .wav file.
 * ``stop()``: interrupt current speech and drop everything queued.
 
-``priority=True`` is for messages that must be heard now (safety prompts,
-hazard warnings): it interrupts whatever is being said and drops queued,
-now stale, messages.
+Priority levels, highest first: ``"safety"`` (the "are you okay?" check),
+``"hazard"`` (obstacle warnings), ``"answer"`` (replies to the user's
+questions) and ``"normal"``. A new utterance interrupts speech of a strictly
+lower level and drops queued lower-level speech, now stale; it never cuts
+off speech of the same or a higher level, so an obstacle alert cannot talk
+over the safety check. ``True`` and ``False`` are accepted as ``"hazard"``
+and ``"normal"``.
 
 Voice selection: Windows often defaults to the OS language voice (French on
 a French install). We pin the first English voice, or the one named by
@@ -31,12 +35,12 @@ a French install). We pin the first English voice, or the one named by
 from __future__ import annotations
 
 import logging
-import queue
 import sys
 import threading
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, Union
 
 from backend.config import TTS_VOICE_ID
 
@@ -54,11 +58,31 @@ _SSFM_CREATE_FOR_WRITE = 3
 _SAFT_16KHZ_16BIT_MONO = 22
 
 
+PRIORITY_LEVELS: dict[str, int] = {"normal": 0, "answer": 1, "hazard": 2, "safety": 3}
+
+Priority = Union[bool, str, None]
+
+
+def priority_level(priority: Priority) -> int:
+    """Numeric level for a priority name (or the legacy True/False)."""
+    if priority is True:
+        return PRIORITY_LEVELS["hazard"]
+    if priority is False or priority is None:
+        return PRIORITY_LEVELS["normal"]
+    try:
+        return PRIORITY_LEVELS[priority]
+    except KeyError:
+        raise ValueError(
+            f"Unknown speech priority {priority!r}; use one of {sorted(PRIORITY_LEVELS)}"
+        ) from None
+
+
 @dataclass
 class _Job:
     text: str
     path: Optional[str] = None  # render to file instead of the speaker
-    generation: int = 0
+    level: int = 0
+    cancelled: bool = False
     done: threading.Event = field(default_factory=threading.Event)
     error: Optional[BaseException] = None
 
@@ -205,64 +229,84 @@ def _create_backend():
 # Worker
 # ---------------------------------------------------------------------------
 class _SpeechWorker:
-    """Owns the engine and plays jobs one at a time.
+    """Owns the engine and plays jobs one at a time, in arrival order.
 
-    ``clear()`` bumps a generation counter: queued speech from an older
-    generation is skipped and the utterance playing now is cut short.
+    A job of a higher level cancels lower-level jobs: queued ones are
+    dropped and the one playing now is cut short. File renders are never
+    cancelled because a caller is waiting for the file.
     """
 
     def __init__(self, backend_factory=_create_backend) -> None:
         self._backend_factory = backend_factory
         self._backend = None
-        self._queue: queue.Queue[_Job] = queue.Queue()
+        self._pending: deque[_Job] = deque()
+        self._current: Optional[_Job] = None
         self._lock = threading.Lock()
-        self._generation = 0
+        self._wakeup = threading.Condition(self._lock)
         self._thread: Optional[threading.Thread] = None
 
-    def submit(self, job: _Job, priority: bool = False) -> _Job:
+    def submit(self, job: _Job, priority: Priority = "normal") -> _Job:
+        if job.path is None:
+            job.level = priority_level(priority)
         with self._lock:
-            if priority:
-                self._clear_locked()
-            job.generation = self._generation
+            if job.path is None:
+                self._cancel_locked(lambda other: other.level < job.level)
+            self._pending.append(job)
             self._ensure_started_locked()
-        self._queue.put(job)
+            self._wakeup.notify()
         return job
 
     def clear(self) -> None:
         """Interrupt current speech and drop queued utterances."""
         with self._lock:
-            self._clear_locked()
+            self._cancel_locked(lambda _other: True)
 
-    def _clear_locked(self) -> None:
-        self._generation += 1
-        backend = self._backend
-        if backend is not None:
-            backend.interrupt()
+    def _cancel_locked(self, should_cancel: Callable[[_Job], bool]) -> None:
+        kept: deque[_Job] = deque()
+        for queued in self._pending:
+            if queued.path is None and should_cancel(queued):
+                queued.cancelled = True
+                queued.done.set()
+            else:
+                kept.append(queued)
+        self._pending = kept
+        current = self._current
+        if current is not None and current.path is None and not current.cancelled \
+                and should_cancel(current):
+            current.cancelled = True
+            if self._backend is not None:
+                self._backend.interrupt()
 
     def _ensure_started_locked(self) -> None:
         if self._thread is None or not self._thread.is_alive():
             self._thread = threading.Thread(target=self._run, name="tts-worker", daemon=True)
             self._thread.start()
 
-    def _is_stale(self, job: _Job) -> bool:
-        return job.generation != self._generation
+    def _next_job(self) -> _Job:
+        with self._lock:
+            while not self._pending:
+                self._wakeup.wait()
+            job = self._pending.popleft()
+            self._current = job
+            return job
 
     def _run(self) -> None:
         backend = self._backend_factory()
         with self._lock:
             self._backend = backend
         while True:
-            job = self._queue.get()
+            job = self._next_job()
             try:
                 if job.path is not None:
-                    # File renders are never dropped; a caller is waiting on them.
                     backend.save(job.text, job.path)
-                elif not self._is_stale(job):
-                    backend.speak(job.text, lambda job=job: self._is_stale(job))
+                elif not job.cancelled:
+                    backend.speak(job.text, lambda job=job: job.cancelled)
             except Exception as exc:  # reported to the caller; the worker keeps going
                 job.error = exc
                 logger.warning("TTS failed: %s", exc)
             finally:
+                with self._lock:
+                    self._current = None
                 job.done.set()
 
     @property
@@ -276,13 +320,17 @@ _worker = _SpeechWorker()
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
-def speak_async(text: str, priority: bool = False) -> None:
-    """Queue ``text`` to be spoken and return immediately."""
+def speak_async(text: str, priority: Priority = "normal") -> None:
+    """Queue ``text`` to be spoken and return immediately.
+
+    ``priority`` is ``"safety"``, ``"hazard"``, ``"answer"`` or ``"normal"``
+    (see the module docstring). Raises ``ValueError`` for an unknown level.
+    """
     if text and text.strip():
         _worker.submit(_Job(text=text.strip()), priority=priority)
 
 
-def speak(text: str, priority: bool = False, timeout: float | None = 60.0) -> None:
+def speak(text: str, priority: Priority = "normal", timeout: float | None = 60.0) -> None:
     """Speak ``text`` and wait until it has finished (or been interrupted)."""
     if not text or not text.strip():
         return

@@ -132,7 +132,10 @@ def test_stream_websocket_auth_contract(app_env, monkeypatch) -> None:
         with client.websocket_connect(path, subprotocols=["aerograph", f"auth.{TOKEN}"]) as ws:
             assert ws.accepted_subprotocol == "aerograph"
             assert ws.receive_json()["type"] == "status"
-            assert ws.receive_json()["type"] == "frame"
+            msg = ws.receive_json()
+            while msg["type"] == "camera":  # state change racing the first frame
+                msg = ws.receive_json()
+            assert msg["type"] == "frame"
 
 
 def test_camera_runs_while_a_session_records(app_env) -> None:
@@ -196,7 +199,7 @@ def test_hazard_announcements_reach_frame_events(app_env, monkeypatch, server_sp
     assert (event["distance"], event["side"], event["clock"]) == ("within_reach", "ahead", 12)
     assert isinstance(event["timestamp"], float)
     if server_speech:
-        assert (event["text"], True) in spoken
+        assert (event["text"], "hazard") in spoken
     else:
         assert spoken == []
 
@@ -226,3 +229,26 @@ def test_csv_env_parsing(monkeypatch) -> None:
     ]
     monkeypatch.delenv("AEROGRAPH_TEST_ORIGINS")
     assert config._csv_env("AEROGRAPH_TEST_ORIGINS", "a,b") == ["a", "b"]
+
+
+def test_shutdown_stops_sessions_and_startup_closes_abandoned_ones(app_env, tmp_path) -> None:
+    import json
+
+    from backend.pipeline.spatial_graph import SpatialGraph
+
+    main, _ = app_env
+    # A session a killed server left recording.
+    crashed = SpatialGraph(sessions_dir=tmp_path).start_session("attic")["session_id"]
+    with TestClient(main.app) as client:
+        by_id = {s["session_id"]: s for s in client.get("/v1/sessions").json()["sessions"]}
+        assert by_id[crashed]["stopped_at"] is not None
+        sid = client.post("/v1/session/start", json={"location_name": "kitchen"}).json()[
+            "session_id"]
+    saved = json.loads((tmp_path / f"{sid}.json").read_text())
+    assert saved["stopped_at"] is not None
+
+
+def test_chroma_ready_is_false_without_visual_search(app_env) -> None:
+    main, _ = app_env
+    with TestClient(main.app) as client:
+        assert client.get("/health").json()["chroma_ready"] is False
