@@ -11,10 +11,15 @@ import {
   type ReactNode,
 } from "react"
 import useSWR from "swr"
-import { ApiError, cancelSafetyAlert, getSafetyStatus, testSafetyAlert } from "./client"
-import { getApiBase } from "./config"
 import {
-  AUTH_TOKEN_KEY,
+  answerSafetyByVoice,
+  cancelSafetyAlert,
+  getSafetyStatus,
+  testSafetyAlert,
+  type VoiceAnswerResult,
+} from "./client"
+import { useApiConfig } from "./config"
+import {
   useSafetyEvents,
   type AnswerClassification,
   type ChannelCounts,
@@ -59,39 +64,6 @@ export interface SafetyContextValue {
   answerByVoice: (audio: Blob) => Promise<VoiceAnswerResult>
   triggerTest: () => Promise<void>
   dismissActivity: () => void
-}
-
-export interface VoiceAnswerResult {
-  transcription: string
-  classification: AnswerClassification
-  state: SafetyMonitorState
-}
-
-async function postVoiceAnswer(audio: Blob): Promise<VoiceAnswerResult> {
-  const form = new FormData()
-  form.append("audio", audio, "answer.webm")
-  const token = window.localStorage.getItem(AUTH_TOKEN_KEY)?.trim()
-  let res: Response
-  try {
-    res = await fetch(`${getApiBase()}/v1/safety/voice_audio`, {
-      method: "POST",
-      body: form,
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-    })
-  } catch {
-    throw new ApiError(0, "Cannot reach the AeroGraph backend.")
-  }
-  if (!res.ok) {
-    let detail = `Request failed (${res.status})`
-    try {
-      const body = await res.json()
-      if (typeof body?.detail === "string") detail = body.detail
-    } catch {
-      // keep the generic message
-    }
-    throw new ApiError(res.status, detail)
-  }
-  return (await res.json()) as VoiceAnswerResult
 }
 
 const SafetyContext = createContext<SafetyContextValue | null>(null)
@@ -188,8 +160,9 @@ export function SafetyProvider({
 
   const { connection, connected } = useSafetyEvents(handleEvent)
 
+  const { key: configKey } = useApiConfig()
   const { data: polled, error: pollError, mutate } = useSWR(
-    "safety-status",
+    ["safety-status", configKey],
     getSafetyStatus,
     {
       refreshInterval: connected ? POLL_WHILE_LIVE_MS : POLL_FALLBACK_MS,
@@ -197,7 +170,7 @@ export function SafetyProvider({
       shouldRetryOnError: true,
     },
   )
-  const polledStatus = (polled as unknown as SafetyStatusSnapshot | undefined) ?? null
+  const polledStatus = polled ?? null
 
   const status = connected && wsStatus ? wsStatus : polledStatus
   const state: SafetyContextValue["state"] = status?.state ?? "unknown"
@@ -240,7 +213,7 @@ export function SafetyProvider({
 
   const answerByVoice = useCallback(
     async (audio: Blob) => {
-      const result = await postVoiceAnswer(audio)
+      const result = await answerSafetyByVoice(audio)
       void mutate()
       return result
     },
