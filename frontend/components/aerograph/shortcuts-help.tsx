@@ -3,18 +3,29 @@
 import { Keyboard } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { MAX_RECORDING_SECONDS } from "@/lib/aerograph/voice-context"
+import { MAX_RECORDING_SECONDS, useVoice } from "@/lib/aerograph/voice-context"
 
-const SHORTCUTS: { keys: string[]; action: string }[] = [
+const SHORTCUTS: { keys: string[]; action: string; voice: boolean }[] = [
   {
     keys: ["Space"],
     action: "Hold to ask a question by voice, release to send. Works when no button or field has focus.",
+    voice: true,
   },
-  { keys: ["Alt", "V"], action: "Start a voice question, press again to send. Works anywhere." },
-  { keys: ["Esc"], action: "Stop reading aloud, or cancel a recording." },
+  {
+    keys: ["Alt", "V"],
+    action: "Start a voice question, press again to send. Works anywhere.",
+    voice: true,
+  },
+  {
+    keys: ["Esc"],
+    action: "Stop reading an answer aloud, or cancel a recording. Safety prompts keep playing.",
+    voice: false,
+  },
 ]
 
 export function ShortcutsHelp() {
+  const { voiceSupported } = useVoice()
+  const shortcuts = voiceSupported ? SHORTCUTS : SHORTCUTS.filter((s) => !s.voice)
   return (
     <Popover>
       <PopoverTrigger
@@ -27,7 +38,7 @@ export function ShortcutsHelp() {
           Keyboard shortcuts
         </h2>
         <dl className="flex flex-col gap-3">
-          {SHORTCUTS.map(({ keys, action }) => (
+          {shortcuts.map(({ keys, action }) => (
             <div key={action} className="flex flex-col gap-1">
               <dt className="flex items-center gap-1">
                 {keys.map((k, i) => (
@@ -43,9 +54,18 @@ export function ShortcutsHelp() {
             </div>
           ))}
         </dl>
-        <p className="border-t border-border pt-3 text-sm text-muted-foreground">
-          Voice questions stop by themselves after {MAX_RECORDING_SECONDS} seconds.
-        </p>
+        {voiceSupported ? (
+          <p className="border-t border-border pt-3 text-sm text-muted-foreground">
+            Voice questions stop by themselves after {MAX_RECORDING_SECONDS} seconds. While a
+            safety check asks &ldquo;Are you okay?&rdquo;, what you say is sent as your answer.
+          </p>
+        ) : (
+          <p className="border-t border-border pt-3 text-sm text-muted-foreground">
+            Voice shortcuts are off because the browser can&apos;t use the microphone here.
+            Voice needs https or localhost; a page opened over plain http from another device
+            can&apos;t record.
+          </p>
+        )}
       </PopoverContent>
     </Popover>
   )
