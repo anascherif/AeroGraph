@@ -34,7 +34,9 @@ openai==1.58.1
 groq==1.1.2
 faster-whisper==1.0.3
 
-# Text-to-speech
+# Text-to-speech. On Windows the backend drives SAPI5 through comtypes,
+# which pyttsx3 installs there; elsewhere pyttsx3 uses NSSpeech or eSpeak.
+# Without either, speech is logged instead of spoken.
 pyttsx3==2.91
 
 # HTTP & utilities
