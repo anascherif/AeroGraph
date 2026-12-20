@@ -104,3 +104,62 @@ def test_speak_async_returns_immediately(monkeypatch) -> None:
     tts_engine.speak_async("a sentence")
     assert time.perf_counter() - t0 < 0.05
     tts_engine.speak_async("   ")  # blank text is ignored
+
+
+def test_lower_level_never_cuts_safety_prompt() -> None:
+    backend = FakeBackend(duration=0.3)
+    worker = _SpeechWorker(backend_factory=lambda: backend)
+    safety = worker.submit(_Job(text="Are you okay?"), priority="safety")
+    assert backend.started.wait(2.0)
+    hazard = worker.submit(_Job(text="Chair ahead"), priority="hazard")
+    answer = worker.submit(_Job(text="Your cup is on your left"), priority="answer")
+    old_style = worker.submit(_Job(text="Obstacle"), priority=True)
+    for job in (safety, hazard, answer, old_style):
+        _wait(job)
+    assert backend.cut_short == []
+    # Lower-level queued speech is dropped when higher-level speech arrives;
+    # equal levels queue in order.
+    assert backend.spoken == ["Are you okay?", "Chair ahead", "Obstacle"]
+    assert answer.cancelled
+
+
+def test_higher_level_interrupts_only_strictly_lower() -> None:
+    backend = FakeBackend(duration=0.3)
+    worker = _SpeechWorker(backend_factory=lambda: backend)
+    answer = worker.submit(_Job(text="long answer"), priority="answer")
+    assert backend.started.wait(2.0)
+    second = worker.submit(_Job(text="second answer"), priority="answer")
+    safety = worker.submit(_Job(text="Are you okay?"), priority="safety")
+    for job in (answer, second, safety):
+        _wait(job)
+    assert backend.cut_short == ["long answer"]
+    assert backend.spoken == ["Are you okay?"]
+
+
+def test_equal_level_queues_behind_current() -> None:
+    backend = FakeBackend(duration=0.1)
+    worker = _SpeechWorker(backend_factory=lambda: backend)
+    jobs = [worker.submit(_Job(text=f"hazard {i}"), priority="hazard") for i in range(3)]
+    for job in jobs:
+        _wait(job)
+    assert backend.spoken == ["hazard 0", "hazard 1", "hazard 2"]
+    assert backend.cut_short == []
+
+
+def test_unknown_priority_is_rejected() -> None:
+    worker = _SpeechWorker(backend_factory=lambda: FakeBackend(duration=0.01))
+    with pytest.raises(ValueError):
+        worker.submit(_Job(text="x"), priority="urgent")
+
+
+def test_stop_cuts_everything() -> None:
+    backend = FakeBackend(duration=0.3)
+    worker = _SpeechWorker(backend_factory=lambda: backend)
+    playing = worker.submit(_Job(text="Are you okay?"), priority="safety")
+    assert backend.started.wait(2.0)
+    queued = worker.submit(_Job(text="later"), priority="safety")
+    worker.clear()
+    for job in (playing, queued):
+        _wait(job)
+    assert backend.cut_short == ["Are you okay?"]
+    assert backend.spoken == []

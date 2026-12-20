@@ -167,7 +167,7 @@ def test_speak_answers_and_queues_priority_speech(client, monkeypatch) -> None:
         "session_id": sid,
         "spoken": True,
     }
-    assert client.spoken == [("On the table.", True)]
+    assert client.spoken == [("On the table.", "answer")]
     assert seen_mime == ["audio/webm;codecs=opus"]
 
 

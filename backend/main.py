@@ -160,8 +160,8 @@ def _tts_speak(text: str) -> None:
     from backend.pipeline.tts_engine import speak_async
 
     try:
-        # Safety prompts must be heard now, not after a queued answer.
-        speak_async(text, priority=True)
+        # Safety prompts must be heard now; nothing else may talk over them.
+        speak_async(text, priority="safety")
     except Exception:
         logger.exception("safety: TTS failed")
 
@@ -240,7 +240,7 @@ def _speak_now(text: str) -> None:
     from backend.pipeline.tts_engine import speak_async
 
     try:
-        speak_async(text, priority=True)
+        speak_async(text, priority="hazard")
     except Exception:
         logger.exception("TTS failed for an obstacle alert")
 

@@ -190,8 +190,9 @@ async def query_speak(
     from backend.pipeline.tts_engine import speak_async
 
     transcription, result, session_id = await _answer_voice(audio, session_id, location_name)
-    # The user is waiting for this answer, so it replaces anything queued.
-    speak_async(result["answer"], priority=True)
+    # The user is waiting for this answer: it replaces queued chatter but
+    # never talks over a hazard warning or the safety check.
+    speak_async(result["answer"], priority="answer")
     return SpeakQueryResponse(
         **_answer_fields(result),
         transcription=transcription,

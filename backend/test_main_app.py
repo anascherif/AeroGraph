@@ -196,7 +196,7 @@ def test_hazard_announcements_reach_frame_events(app_env, monkeypatch, server_sp
     assert (event["distance"], event["side"], event["clock"]) == ("within_reach", "ahead", 12)
     assert isinstance(event["timestamp"], float)
     if server_speech:
-        assert (event["text"], True) in spoken
+        assert (event["text"], "hazard") in spoken
     else:
         assert spoken == []
 
