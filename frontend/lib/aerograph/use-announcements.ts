@@ -4,20 +4,24 @@
 // backend attaches to camera frames, and keeps the last few for display.
 
 import { useEffect, useRef, useState } from "react"
-import { isSpeechBusy, speakText } from "./spoken"
-import { ttsAvailable } from "./tts"
+import { speakText } from "./spoken"
+import { isSpeechBusy, type SpeakResult, ttsAvailable } from "./tts"
 import type { AnnounceEvent } from "./types"
 
 export interface ReceivedAnnouncement extends AnnounceEvent {
   id: number
   receivedAt: number
-  /** False when it was throttled, or speech was off or unavailable. */
+  /** Said aloud by this page as it arrived. */
   spoken: boolean
+  /** Waiting to be said (held while the microphone records). */
+  deferred: boolean
 }
 
 export interface UseAnnouncementsOptions {
   /** Read alerts aloud with the browser's voice. Default true. */
   speak?: boolean
+  /** Say high-priority alerts only. Default false. */
+  hazardsOnly?: boolean
   /** Minimum gap between two normal-priority alerts. Default 2500 ms. */
   minGapMs?: number
   /** How many recent alerts to keep. Default 5. */
@@ -48,16 +52,17 @@ function extractAnnouncements(message: unknown): AnnounceEvent[] {
  * Speak alerts from stream messages. Pass each new message (or the latest
  * frame) as `source`; every distinct alert is processed once.
  *
- * High-priority alerts interrupt current speech. Normal ones are dropped
- * when another alert was spoken less than `minGapMs` ago or speech is still
- * busy, so alerts never pile up behind each other. Returns the most recent
- * alerts, newest first.
+ * High-priority alerts go through the shared speech queue as hazards: they
+ * cut answers short, wait for a safety prompt, and wait while the
+ * microphone records. Normal ones are dropped when another alert was
+ * spoken less than `minGapMs` ago or anything else is being said, so they
+ * never pile up. Returns the most recent alerts, newest first.
  */
 export function useAnnouncements(
   source: unknown,
   options: UseAnnouncementsOptions = {},
 ): ReceivedAnnouncement[] {
-  const { speak = true, minGapMs = 2500, historySize = 5 } = options
+  const { speak = true, hazardsOnly = false, minGapMs = 2500, historySize = 5 } = options
 
   const [recent, setRecent] = useState<ReceivedAnnouncement[]>([])
   const lastSpokenAt = useRef(Number.NEGATIVE_INFINITY)
@@ -65,10 +70,10 @@ export function useAnnouncements(
   const nextId = useRef(1)
   // Read at processing time, so turning speech on or off never replays
   // alerts that were already handled.
-  const speakRef = useRef(speak)
+  const speakRef = useRef({ speak, hazardsOnly })
   useEffect(() => {
-    speakRef.current = speak
-  }, [speak])
+    speakRef.current = { speak, hazardsOnly }
+  }, [speak, hazardsOnly])
 
   useEffect(() => {
     const incoming = extractAnnouncements(source)
@@ -82,16 +87,27 @@ export function useAnnouncements(
       if (seenKeys.current.includes(key)) continue
       seenKeys.current = [key, ...seenKeys.current].slice(0, 50)
 
-      let spoken = false
-      if (speakRef.current && ttsAvailable()) {
+      let result: SpeakResult = "dropped"
+      const { speak, hazardsOnly } = speakRef.current
+      if (speak && ttsAvailable()) {
         if (a.priority === "high") {
-          spoken = speakText(a.text, "high")
-        } else if (now - lastSpokenAt.current >= minGapMs && !isSpeechBusy()) {
-          spoken = speakText(a.text, "normal")
+          result = speakText(a.text, "high")
+        } else if (
+          !hazardsOnly &&
+          now - lastSpokenAt.current >= minGapMs &&
+          !isSpeechBusy()
+        ) {
+          result = speakText(a.text, "normal")
         }
       }
-      if (spoken) lastSpokenAt.current = now
-      received.push({ ...a, id: nextId.current++, receivedAt: now, spoken })
+      if (result !== "dropped") lastSpokenAt.current = now
+      received.push({
+        ...a,
+        id: nextId.current++,
+        receivedAt: now,
+        spoken: result === "spoken",
+        deferred: result === "queued",
+      })
     }
     if (received.length === 0) return
     setRecent((prev) => [...received.reverse(), ...prev].slice(0, historySize))

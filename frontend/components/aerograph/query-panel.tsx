@@ -184,7 +184,7 @@ export function QueryPanel() {
                       </span>
                     )}
                     {canSpeak && (
-                      <Button variant="ghost" size="sm" onClick={() => speak(e.answer)}>
+                      <Button variant="ghost" size="sm" onClick={() => speak(e.answer, { level: "answer" })}>
                         <Volume2 aria-hidden />
                         Read aloud
                       </Button>

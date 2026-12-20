@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
+import { holdSpeech } from "./tts"
 
 export interface UseRecorderOptions {
   /** Recording stops itself after this many seconds. */
@@ -44,6 +45,9 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderResult
   const chunksRef = useRef<Blob[]>([])
   const streamRef = useRef<MediaStream | null>(null)
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  // The page keeps quiet while the microphone is open, so its own voice
+  // does not end up in the recording; important speech plays afterwards.
+  const releaseSpeechRef = useRef<(() => void) | null>(null)
   const startingRef = useRef(false)
   const mountedRef = useRef(true)
   const onMaxRef = useRef(options.onMaxDuration)
@@ -65,6 +69,8 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderResult
     timerRef.current = null
     streamRef.current?.getTracks().forEach((t) => t.stop())
     streamRef.current = null
+    releaseSpeechRef.current?.()
+    releaseSpeechRef.current = null
   }, [])
 
   const cancel = useCallback(() => {
@@ -86,10 +92,19 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderResult
   const start = useCallback(async () => {
     if (recorderRef.current || startingRef.current) return
     startingRef.current = true
+    releaseSpeechRef.current?.()
+    releaseSpeechRef.current = holdSpeech()
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      let stream: MediaStream
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      } catch (err) {
+        releaseStream()
+        throw err
+      }
       if (!mountedRef.current) {
         stream.getTracks().forEach((t) => t.stop())
+        releaseStream()
         return
       }
       streamRef.current = stream
