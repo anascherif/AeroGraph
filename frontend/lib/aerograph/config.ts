@@ -98,6 +98,13 @@ function wsProtocols(token: string = getAuthToken()): string[] | undefined {
 /** Close codes the backend uses for a missing or wrong access token. */
 export const WS_AUTH_CLOSE_CODES: ReadonlySet<number> = new Set([1008, 4401])
 
+/** Close code for a page whose address is not in AEROGRAPH_CORS_ORIGINS. */
+export const WS_ORIGIN_CLOSE_CODE = 4403
+
+/** What to tell the user when the server refuses this page's origin. */
+export const ORIGIN_NOT_ALLOWED_MESSAGE =
+  "The server refused this dashboard's address. Add it to AEROGRAPH_CORS_ORIGINS on the server, then reload."
+
 /**
  * Open a WebSocket to `path` with the current token. Throws synchronously
  * (SyntaxError) for a malformed base URL or a token that cannot be sent.

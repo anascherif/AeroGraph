@@ -7,8 +7,9 @@ import {
   openSocket,
   useApiConfig,
   WS_AUTH_CLOSE_CODES,
+  WS_ORIGIN_CLOSE_CODE,
 } from "./config"
-import type { StreamFrameMessage, StreamMessage } from "./types"
+import type { StreamCameraState, StreamFrameMessage, StreamMessage } from "./types"
 
 export type StreamState =
   | "idle" // no session, nothing to connect to
@@ -19,15 +20,17 @@ export type StreamState =
   | "not_found" // 4004: the session does not exist
   | "not_recording" // 4009: the session exists but was stopped
   | "unauthorized" // 4401/1008: the access token was refused
+  | "forbidden_origin" // 4403: this dashboard's address is not an allowed origin
 
-/** The server's camera, as reported on the stream. */
-export type CameraState = "connected" | "reconnecting" | null
+/** The server's camera, as reported on the stream; null before it says. */
+export type CameraState = StreamCameraState | null
 
 export interface UseStreamResult {
   state: StreamState
   frame: StreamFrameMessage | null
   fps: number
-  /** "reconnecting" while the server re-opens a dropped IP camera. */
+  /** "starting" while the server opens the camera, "reconnecting" while it
+   * re-opens a dropped IP camera. */
   camera: CameraState
   /** The server's explanation for camera_error. */
   errorDetail: string | null
@@ -145,7 +148,11 @@ export function useStream(
         attempt = 0
         setState("open")
         setErrorDetail(null)
-        if (msg.type === "camera") {
+        if (msg.type === "status") {
+          // Lets a late subscriber know the camera is still opening or
+          // re-opening, before any frame or camera message arrives.
+          if (msg.camera) setCamera(msg.camera)
+        } else if (msg.type === "camera") {
           setCamera(msg.state)
         } else if (msg.type === "frame") {
           setCamera("connected")
@@ -169,6 +176,9 @@ export function useStream(
           setState("not_recording")
         } else if (WS_AUTH_CLOSE_CODES.has(event.code)) {
           setState("unauthorized")
+        } else if (event.code === WS_ORIGIN_CLOSE_CODE) {
+          // Retrying cannot help until the server's settings change.
+          setState("forbidden_origin")
         } else if (event.code === CLOSE_SERVER_ERROR) {
           setErrorDetail(lastError || event.reason || "The camera could not be opened.")
           scheduleReconnect("camera_error", CAMERA_ERROR_MIN_DELAY_MS)

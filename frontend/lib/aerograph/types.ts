@@ -55,8 +55,9 @@ export interface TrackedObject {
   last_seen: number
   last_bbox: Bbox
   last_centroid: Centroid
-  frame_w: number
-  frame_h: number
+  /** Null when the frame size was not recorded (older sessions). */
+  frame_w: number | null
+  frame_h: number | null
   avg_confidence: number
   co_occurred_with: string[]
 }
@@ -72,9 +73,9 @@ export interface Sighting {
   first_seen: number
   last_seen: number
   frame_count: number
-  first_bbox: Bbox
+  first_bbox?: Bbox
   last_bbox: Bbox
-  first_centroid: Centroid
+  first_centroid?: Centroid
   last_centroid: Centroid
   avg_confidence: number
   frame_w: number
@@ -86,7 +87,7 @@ export interface Scene {
   start: number
   end: number
   sightings: Record<string, Sighting>
-  persist_counter: number
+  persist_counter?: number
 }
 
 export interface ScenesResponse {
@@ -222,11 +223,16 @@ export interface AnnounceEvent {
 /** Events attached to a frame by server-side frame observers. */
 export type StreamEvent = AnnounceEvent | { type: string; [key: string]: unknown }
 
+/** The server's camera: opening, delivering frames, or re-opening after a drop. */
+export type StreamCameraState = "starting" | "connected" | "reconnecting"
+
 export interface StreamStatusMessage {
   type: "status"
   session_id: string
   streaming: boolean
   include_frame: boolean
+  /** Missing from older backends. */
+  camera?: StreamCameraState
 }
 
 export interface StreamFrameMessage {
@@ -242,7 +248,7 @@ export interface StreamFrameMessage {
 /** Sent when an IP camera drops and comes back. */
 export interface StreamCameraMessage {
   type: "camera"
-  state: "reconnecting" | "connected"
+  state: StreamCameraState
 }
 
 /** Last message before the server closes the stream with 1011. */

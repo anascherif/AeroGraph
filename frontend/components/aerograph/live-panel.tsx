@@ -6,6 +6,7 @@ import {
   Play,
   Radar,
   RefreshCw,
+  ShieldAlert,
   TriangleAlert,
   VideoOff,
   WifiOff,
@@ -16,6 +17,7 @@ import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { useAnnounce } from "@/lib/aerograph/announcer"
+import { ORIGIN_NOT_ALLOWED_MESSAGE } from "@/lib/aerograph/config"
 import {
   countNoun,
   describePosition,
@@ -235,7 +237,17 @@ export function LivePanel({ visible }: { visible: boolean }) {
           className="relative mx-auto min-h-72 w-full max-h-[70vh] overflow-hidden rounded-2xl border border-border bg-[oklch(0.13_0.012_248)]"
           style={{ aspectRatio: `${fw} / ${fh}` }}
         >
-          {state === "unauthorized" ? (
+          {state === "forbidden_origin" ? (
+            <StreamProblem
+              icon={ShieldAlert}
+              title="The server refused this dashboard's address"
+              description={ORIGIN_NOT_ALLOWED_MESSAGE}
+            >
+              <Button variant="outline" onClick={retry}>
+                <RefreshCw aria-hidden /> Try again
+              </Button>
+            </StreamProblem>
+          ) : state === "unauthorized" ? (
             <StreamProblem
               icon={KeyRound}
               title="Access denied"
@@ -321,7 +333,9 @@ export function LivePanel({ visible }: { visible: boolean }) {
         <p className="text-sm text-muted-foreground">
           {state === "open" && camera === "reconnecting"
             ? "The phone camera dropped. The server is reconnecting to it."
-            : "Dashed lines split the view into left, ahead and right."}
+            : state === "open" && camera === "starting"
+              ? "The server is opening the camera. Objects appear once frames arrive."
+              : "Dashed lines split the view into left, ahead and right."}
         </p>
       </section>
 

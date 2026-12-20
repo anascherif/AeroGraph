@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react"
 import { useAnnounce } from "./announcer"
+import { ORIGIN_NOT_ALLOWED_MESSAGE } from "./config"
 import { useOptionalSafety } from "./safety-provider"
 import { useSession } from "./session-context"
 import { useTtsAvailable } from "./tts"
@@ -52,49 +53,72 @@ export function LiveStreamProvider({ children }: { children: React.ReactNode }) 
   )
   const announce = useAnnounce()
 
-  // Obstacle alerts follow the "Read answers aloud" setting. They stay
-  // silent while the microphone records (they would end up in the
-  // question) and while a safety check is asking "Are you okay?".
+  // Obstacle alerts follow the "Read answers aloud" setting and go through
+  // the shared speech queue, which keeps them quiet while the microphone
+  // records and plays the important ones right after. While a safety check
+  // asks "Are you okay?", only high-priority warnings are said.
   const { readAloud, isRecording } = useVoice()
-  const safetyState = useOptionalSafety()?.state
+  const confirming = useOptionalSafety()?.state === "confirming"
   const canSpeak = useTtsAvailable()
-  const holdSpeech = isRecording || safetyState === "confirming"
-  const speakAlerts = readAloud && canSpeak && !holdSpeech
-  const alerts = useAnnouncements(frame, { speak: speakAlerts })
+  const speakAlerts = readAloud && canSpeak
+  const alerts = useAnnouncements(frame, { speak: speakAlerts, hazardsOnly: confirming })
 
-  // Screen readers get the alerts that were not read aloud by this page,
-  // so nothing is heard twice.
+  // Screen readers get every warning this page did not say aloud straight
+  // away (including those waiting for a recording to end), and normal
+  // alerts only when the page is not speaking them itself, so nothing
+  // routine is heard twice or recorded into a question.
   const latestAlert = alerts[0]
   const handledAlert = useRef(0)
   useEffect(() => {
     if (!latestAlert || latestAlert.id === handledAlert.current) return
     handledAlert.current = latestAlert.id
-    if (latestAlert.spoken || speakAlerts || holdSpeech) return
-    announce(latestAlert.text, { assertive: latestAlert.priority === "high" })
-  }, [latestAlert, speakAlerts, holdSpeech, announce])
+    if (latestAlert.spoken) return
+    if (latestAlert.priority === "high") {
+      announce(latestAlert.text, { assertive: true })
+    } else if (!speakAlerts && !isRecording && !confirming) {
+      announce(latestAlert.text)
+    }
+  }, [latestAlert, speakAlerts, isRecording, confirming, announce])
 
-  // Tell screen-reader users about connection changes once, not per frame.
-  const previous = useRef<StreamState>("idle")
+  // Tell screen-reader users about connection changes once, not per frame
+  // or per retry. "Healthy" means frames are flowing: the server accepts
+  // the socket before it tries the camera, so an open socket alone is not.
+  const healthy = state === "open" && camera === "connected"
+  const wasHealthy = useRef(false)
+  const reportedProblem = useRef<StreamState | null>(null)
+  const previousCamera = useRef<CameraState>(null)
   useEffect(() => {
-    const before = previous.current
-    previous.current = state
-    if (state === before) return
-    if (state === "open" && before !== "open") announce("Camera connected.")
-    else if (state === "reconnecting" && before === "open")
+    if (healthy) {
+      // A phone camera coming back has its own message below.
+      if (!wasHealthy.current && previousCamera.current !== "reconnecting")
+        announce("Camera connected.")
+      wasHealthy.current = true
+      reportedProblem.current = null
+      return
+    }
+    const lost = wasHealthy.current
+    wasHealthy.current = false
+    if (state === reportedProblem.current) return
+    if (state === "reconnecting" && lost) {
       announce("Camera connection lost. Reconnecting.")
-    else if (state === "camera_error")
+    } else if (state === "camera_error" && reportedProblem.current !== "camera_error") {
       announce("The camera could not be opened. Retrying.", { assertive: true })
-    else if (state === "not_found")
+    } else if (state === "not_found") {
       announce("The server no longer has this session.", { assertive: true })
-    else if (state === "not_recording")
+    } else if (state === "not_recording") {
       announce("This session is no longer recording.", { assertive: true })
-    else if (state === "unauthorized")
+    } else if (state === "unauthorized") {
       announce("Access denied. Check the access token in Connection settings.", {
         assertive: true,
       })
-  }, [state, announce])
+    } else if (state === "forbidden_origin") {
+      announce(ORIGIN_NOT_ALLOWED_MESSAGE, { assertive: true })
+    } else {
+      return
+    }
+    reportedProblem.current = state
+  }, [healthy, state, announce])
 
-  const previousCamera = useRef<CameraState>(null)
   useEffect(() => {
     const before = previousCamera.current
     previousCamera.current = camera

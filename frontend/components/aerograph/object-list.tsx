@@ -56,9 +56,12 @@ export function ObjectList({ sessionId, live = false }: { sessionId: string; liv
             <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
               <div>
                 <h4 className="text-lg font-bold capitalize leading-tight">{obj.class}</h4>
-                <p className="mt-1 text-base">
-                  Last seen {describePosition(obj.last_bbox, obj.frame_w, obj.frame_h)}
-                </p>
+                {/* Without the frame size the position would be a guess. */}
+                {obj.frame_w && obj.frame_h ? (
+                  <p className="mt-1 text-base">
+                    Last seen {describePosition(obj.last_bbox, obj.frame_w, obj.frame_h)}
+                  </p>
+                ) : null}
               </div>
               <p className="text-right text-sm text-muted-foreground">
                 {formatTime(obj.first_seen)} to {formatTime(obj.last_seen)}
