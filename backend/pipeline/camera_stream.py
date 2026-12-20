@@ -1,11 +1,21 @@
 """Live camera stream + detection loop for AeroGraph.
 
-Runs an OpenCV VideoCapture in a background thread, feeds frames through
-the YOLO detector, pushes detections into the SpatialGraph for the active
-session, and captures keyframes for the CLIP index at a throttled rate.
+One :class:`CameraStream` is shared by every WebSocket subscriber (see
+``registry.get_camera_stream()``) because there is only one physical camera.
 
-A single instance of this class is shared across all WebSocket subscribers
-(see ``registry.camera_stream``), because there is only one physical camera.
+Threads
+-------
+* **frame reader**: reads from ``cv2.VideoCapture`` as fast as the source
+  delivers and keeps only the newest frame, so detection never works on a
+  backlog of stale frames. It also reopens the capture with exponential
+  backoff when an IP camera drops off the network.
+* **detection loop**: takes the newest frame, runs YOLO, smooths the
+  detections, feeds the spatial graph, keyframe index, safety monitor and
+  frame observers, then broadcasts a :class:`FrameResult` to subscribers.
+
+The loop starts with the first subscriber and stops when the last one
+leaves. Starting and stopping never block the caller: a new loop waits for
+the previous one to release the camera before opening it again.
 """
 
 from __future__ import annotations
@@ -15,259 +25,519 @@ import logging
 import queue
 import threading
 import time
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, Callable, Optional, Union
 
 import cv2
 import numpy as np
 
 from backend.config import (
+    CAMERA_MAX_READ_FAILURES,
+    CAMERA_REOPEN_BACKOFF_MAX_S,
+    CAMERA_REOPEN_BACKOFF_MIN_S,
     CAMERA_SOURCE_PARSED,
-    DETECTION_CLASSES,
-    DETECTION_CONFIDENCE,
     KEYFRAME_INTERVAL_S,
     STREAM_FPS,
     STREAM_JPEG_QUALITY,
 )
+from backend.pipeline.detection_smoother import DetectionSmoother
 
 logger = logging.getLogger("aerograph.camera_stream")
 
-from backend.pipeline.detection_smoother import DetectionSmoother
+# fn(detections, (frame_h, frame_w), timestamp) -> list of event dicts or None
+FrameObserver = Callable[[list[dict], tuple[int, int], float], Optional[list[dict]]]
+
+SUBSCRIBER_QUEUE_SIZE = 4
+
+
+@dataclass
+class FrameResult:
+    """One processed frame, as delivered to subscribers."""
+
+    timestamp: float
+    frame_shape: tuple[int, int]
+    detections: list[dict]
+    roll: int
+    frame: np.ndarray = field(repr=False)
+    events: list[dict] = field(default_factory=list)
+    _jpeg_b64: Optional[str] = field(default=None, repr=False)
+    _encode_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def to_message(self) -> dict[str, Any]:
+        """JSON message for the stream WebSocket (without the image)."""
+        msg: dict[str, Any] = {
+            "type": "frame",
+            "timestamp": self.timestamp,
+            "frame_shape": list(self.frame_shape),
+            "detections": self.detections,
+            "roll": self.roll,
+        }
+        if self.events:
+            msg["events"] = self.events
+        return msg
+
+    def jpeg_b64(self) -> str:
+        """Base64 JPEG of *this* frame with its detections drawn on.
+
+        CPU-bound; call it from a worker thread. Encoded once and shared by
+        every subscriber that asked for frames.
+        """
+        with self._encode_lock:
+            if self._jpeg_b64 is None:
+                jpeg = CameraStream.encode_jpeg(self.frame, self.detections)
+                self._jpeg_b64 = base64.b64encode(jpeg).decode("ascii")
+            return self._jpeg_b64
+
+
+# Items on a subscriber queue: processed frames, or control events such as
+# {"type": "camera", "state": "reconnecting"} and {"type": "error", ...}.
+# An "error" event is always the last item a subscriber receives.
+StreamItem = Union[FrameResult, dict]
+
+
+class _LatestFrameReader(threading.Thread):
+    """Reads frames continuously and keeps only the newest one."""
+
+    def __init__(
+        self,
+        cap: Any,
+        reopen: Callable[[], Any],
+        stop_event: threading.Event,
+        on_state: Callable[[str], None],
+        *,
+        max_failures: int = CAMERA_MAX_READ_FAILURES,
+        backoff_min_s: float = CAMERA_REOPEN_BACKOFF_MIN_S,
+        backoff_max_s: float = CAMERA_REOPEN_BACKOFF_MAX_S,
+    ) -> None:
+        super().__init__(name="camera-reader", daemon=True)
+        self._cap = cap
+        self._reopen = reopen
+        self._stop_event = stop_event
+        self._on_state = on_state
+        self._max_failures = max(1, max_failures)
+        self._backoff_min_s = backoff_min_s
+        self._backoff_max_s = backoff_max_s
+
+        self._cond = threading.Condition()
+        self._frame: Optional[np.ndarray] = None
+        self._seq = 0
+        self.closed = False
+
+    def wait_for_frame(
+        self, after_seq: int, timeout: float
+    ) -> Optional[tuple[int, np.ndarray]]:
+        """Return ``(seq, frame)`` once a frame newer than ``after_seq`` exists."""
+        with self._cond:
+            self._cond.wait_for(
+                lambda: self._seq > after_seq or self.closed, timeout=timeout
+            )
+            if self._seq > after_seq and self._frame is not None:
+                return self._seq, self._frame
+            return None
+
+    def run(self) -> None:
+        cap = self._cap
+        failures = 0
+        try:
+            while not self._stop_event.is_set():
+                ok, frame = cap.read()
+                if ok and frame is not None:
+                    failures = 0
+                    with self._cond:
+                        self._frame = frame
+                        self._seq += 1
+                        self._cond.notify_all()
+                    continue
+
+                failures += 1
+                if failures < self._max_failures:
+                    self._stop_event.wait(0.05)
+                    continue
+
+                logger.warning(
+                    "Camera returned %d empty frames in a row; reconnecting.", failures
+                )
+                self._on_state("reconnecting")
+                cap.release()
+                cap = self._reconnect()
+                if cap is None:
+                    return  # stopped while waiting to reconnect
+                failures = 0
+                self._on_state("connected")
+        finally:
+            if cap is not None:
+                cap.release()
+            with self._cond:
+                self.closed = True
+                self._cond.notify_all()
+
+    def _reconnect(self) -> Any:
+        backoff = self._backoff_min_s
+        while not self._stop_event.wait(backoff):
+            cap = self._reopen()
+            if cap is not None:
+                logger.info("Camera reconnected.")
+                return cap
+            backoff = min(backoff * 2, self._backoff_max_s)
+        return None
 
 
 class CameraStream:
-    """Singleton: open camera, run detection loop, broadcast results.
+    """Shared camera + detection loop with a subscriber fan-out.
 
-    Subscribers call ``subscribe()`` to get a thread-safe queue of result
-    dicts (one per processed frame). When a subscriber is done it calls
-    ``unsubscribe()`` to release the queue. The detection loop keeps running
-    as long as there is at least one subscriber — it shuts down automatically
-    when the last subscriber leaves.
+    Subscribers call :meth:`subscribe` to get a queue of :data:`StreamItem`
+    and :meth:`unsubscribe` when done. Neither call blocks.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        source: int | str = CAMERA_SOURCE_PARSED,
+        *,
+        capture_factory: Callable[[int | str], Any] | None = None,
+        fps: int = STREAM_FPS,
+        max_read_failures: int = CAMERA_MAX_READ_FAILURES,
+        reopen_backoff_s: tuple[float, float] = (
+            CAMERA_REOPEN_BACKOFF_MIN_S,
+            CAMERA_REOPEN_BACKOFF_MAX_S,
+        ),
+    ) -> None:
+        self._source = source
+        self._capture_factory = capture_factory or cv2.VideoCapture
+        self._fps_interval = 1.0 / fps if fps > 0 else 0.0
+        self._reader_options = {
+            "max_failures": max_read_failures,
+            "backoff_min_s": reopen_backoff_s[0],
+            "backoff_max_s": reopen_backoff_s[1],
+        }
+
+        # Guards subscribers, the loop thread and its stop event.
         self._lock = threading.Lock()
-        self._subscribers: dict[int, queue.Queue[dict]] = {}
+        self._subscribers: dict[int, queue.Queue[StreamItem]] = {}
         self._sub_counter = 0
-        self._roll_counter = 0  # prevents duplicate detection IDs
-
-        self._thread: threading.Thread | None = None
+        self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
-        self._session_id: str = ""
 
-        # latest frame + detections (for the keyframe index / screenshots)
-        self._latest_frame: np.ndarray | None = None
-        self._latest_detections: list[dict] = []
+        self._session_id = ""
+        self._last_error = ""
+
         self._frame_lock = threading.Lock()
+        self._latest_frame: Optional[np.ndarray] = None
+        self._latest_detections: list[dict] = []
+        self._latest_ts = 0.0
 
+        self._observers: list[FrameObserver] = []
+        self._observers_lock = threading.Lock()
+
+        self._roll_counter = 0
         self._last_keyframe_ts = 0.0
-        self._fps_interval = 1.0 / STREAM_FPS if STREAM_FPS > 0 else 0.0
-
-        # Temporal smoother: applies 3-of-5 hit rate + 1.5s cooldown hold
-        # to suppress single-frame hallucinations and flicker.
         self._smoother = DetectionSmoother()
 
     # ------------------------------------------------------------------
-    # Subscriber lifecycle
+    # Subscribers
     # ------------------------------------------------------------------
-    def subscribe(self) -> tuple[int, queue.Queue[dict]]:
-        """Register a new subscriber. Returns ``(subscriber_id, queue)``.
-
-        Starts the camera + detection loop on the first subscriber.
-        """
+    def subscribe(self) -> tuple[int, queue.Queue[StreamItem]]:
+        """Register a subscriber and start the loop if it is not running."""
         with self._lock:
-            sid = self._sub_counter
+            sub_id = self._sub_counter
             self._sub_counter += 1
-            q: queue.Queue[dict] = queue.Queue(maxsize=8)
-            self._subscribers[sid] = q
+            q: queue.Queue[StreamItem] = queue.Queue(maxsize=SUBSCRIBER_QUEUE_SIZE)
+            self._subscribers[sub_id] = q
             n = len(self._subscribers)
+            if self._thread is None or not self._thread.is_alive() or self._stop_event.is_set():
+                self._start_locked()
+        logger.info("Subscriber %d added (total: %d)", sub_id, n)
+        return sub_id, q
 
-        logger.info("Subscriber %d added (total: %d)", sid, n)
+    def unsubscribe(self, sub_id: int) -> None:
+        """Remove a subscriber; signal the loop to stop if none remain.
 
-        if n == 1:
-            self._start()
-        return sid, q
-
-    def unsubscribe(self, sid: int) -> None:
-        """Remove a subscriber. Stops the loop if no subscribers remain."""
-        with self._lock:
-            self._subscribers.pop(sid, None)
-            n = len(self._subscribers)
-
-        logger.info("Subscriber %d removed (remaining: %d)", sid, n)
-
-        if n == 0:
-            self._stop()
-
-    def set_session(self, session_id: str) -> None:
-        """Bind (or rebind) the stream to a capture session.
-
-        Only one session is active at a time — detections are folded into
-        this session's spatial graph.
+        Does not wait for the camera to be released.
         """
-        self._session_id = session_id
+        with self._lock:
+            self._subscribers.pop(sub_id, None)
+            n = len(self._subscribers)
+            if n == 0:
+                self._stop_event.set()
+        logger.info("Subscriber %d removed (remaining: %d)", sub_id, n)
+
+    @property
+    def subscriber_count(self) -> int:
+        with self._lock:
+            return len(self._subscribers)
+
+    # ------------------------------------------------------------------
+    # Session binding
+    # ------------------------------------------------------------------
+    def set_session(self, session_id: str) -> None:
+        """Fold detections into ``session_id``'s spatial graph from now on."""
+        with self._lock:
+            self._session_id = session_id
         logger.info("Stream bound to session %s", session_id)
+
+    @property
+    def session_id(self) -> str:
+        with self._lock:
+            return self._session_id
+
+    @property
+    def last_error(self) -> str:
+        """Why the camera could not be opened last time, or ``""``."""
+        return self._last_error
+
+    # ------------------------------------------------------------------
+    # Frame observers
+    # ------------------------------------------------------------------
+    def register_observer(self, fn: FrameObserver) -> Callable[[], None]:
+        """Call ``fn(detections, (h, w), ts)`` on every processed frame.
+
+        ``detections`` are the smoothed detections broadcast to clients. If
+        ``fn`` returns a list of JSON-serialisable dicts they are sent to
+        stream subscribers in that frame's ``events`` field. ``fn`` runs on
+        the detection thread, so it must be fast and must not block.
+        Exceptions are logged and ignored.
+
+        Returns a function that unregisters the observer.
+        """
+        with self._observers_lock:
+            self._observers.append(fn)
+
+        def unregister() -> None:
+            with self._observers_lock:
+                if fn in self._observers:
+                    self._observers.remove(fn)
+
+        return unregister
 
     # ------------------------------------------------------------------
     # Loop control
     # ------------------------------------------------------------------
-    def _start(self) -> None:
-        """Open the camera and launch the detection thread."""
-        self._stop_event.clear()
+    def _start_locked(self) -> None:
+        """Launch a new detection loop. Caller holds ``self._lock``."""
+        previous = self._thread
+        self._stop_event.set()  # make sure a lingering loop winds down
+        stop_event = threading.Event()
+        self._stop_event = stop_event
+        self._smoother = DetectionSmoother()
         self._thread = threading.Thread(
-            target=self._loop, name="camera-detection", daemon=True
+            target=self._run,
+            args=(stop_event, previous),
+            name="camera-detection",
+            daemon=True,
         )
         self._thread.start()
 
-    def _stop(self) -> None:
-        """Signal the loop to stop and wait for it to finish."""
-        self._stop_event.set()
-        if self._thread is not None:
-            self._thread.join(timeout=3.0)
-            self._thread = None
+    def shutdown(self, timeout: float = 3.0) -> None:
+        """Stop the loop and wait for the camera to be released (app shutdown)."""
+        with self._lock:
+            self._stop_event.set()
+            thread = self._thread
+        if thread is not None:
+            thread.join(timeout=timeout)
+            if thread.is_alive():
+                logger.warning("Camera loop did not stop within %.1fs", timeout)
 
-    # ------------------------------------------------------------------
-    # Detection loop
-    # ------------------------------------------------------------------
-    def _loop(self) -> None:
-        """Main capture+detect loop. Runs until ``_stop_event`` is set."""
-        from backend.pipeline import registry
+    @property
+    def is_running(self) -> bool:
+        with self._lock:
+            return (
+                self._thread is not None
+                and self._thread.is_alive()
+                and not self._stop_event.is_set()
+            )
 
-        cap = cv2.VideoCapture(CAMERA_SOURCE_PARSED)
+    def _open_capture(self) -> Any:
+        """Open the configured source, or return ``None`` if it is unavailable."""
+        try:
+            cap = self._capture_factory(self._source)
+        except Exception:
+            logger.exception("VideoCapture(%r) raised", self._source)
+            return None
         if not cap.isOpened():
-            logger.error(
-                "Could not open camera source %r. Stream shutting down.",
-                CAMERA_SOURCE_PARSED,
+            cap.release()
+            return None
+        try:
+            # Keep at most one frame in the driver's buffer so reads are fresh.
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        except Exception:
+            pass
+        return cap
+
+    def _run(self, stop_event: threading.Event, previous: Optional[threading.Thread]) -> None:
+        if previous is not None and previous.is_alive():
+            # The previous loop still holds the camera; most webcams can only
+            # be opened once.
+            previous.join(timeout=5.0)
+
+        cap = self._open_capture()
+        if cap is None:
+            self._last_error = (
+                f"Could not open camera source {self._source!r}. Check CAMERA_SOURCE "
+                "and that the phone camera app is running on the same network."
+            )
+            logger.error(self._last_error)
+            self._broadcast(
+                {"type": "error", "code": "camera_unavailable", "detail": self._last_error}
             )
             return
 
-        logger.info("Camera opened (%r)", CAMERA_SOURCE_PARSED)
-
+        self._last_error = ""
+        logger.info("Camera opened (%r)", self._source)
+        reader = _LatestFrameReader(
+            cap, self._open_capture, stop_event, self._on_camera_state,
+            **self._reader_options,
+        )
+        reader.start()
+        seq = 0
         try:
-            while not self._stop_event.is_set():
-                t_frame_start = time.perf_counter()
-
-                ok, frame = cap.read()
-                if not ok or frame is None:
-                    logger.warning("Empty frame from camera, retrying…")
-                    time.sleep(0.1)
+            while not stop_event.is_set():
+                t_start = time.perf_counter()
+                got = reader.wait_for_frame(seq, timeout=0.5)
+                if got is None:
+                    if reader.closed:
+                        break
                     continue
+                seq, frame = got
+                self.process_frame(frame)
 
-                frame_h, frame_w = frame.shape[:2]
-
-                # --- Run detection ---
-                raw_detections: list[dict] = []
-                detector = registry.detector
-                if detector is not None:
-                    try:
-                        raw_detections = detector.detect(frame)
-                    except Exception:
-                        logger.exception("Detection error on current frame")
-
-                ts = time.time()
-
-                # --- Smooth detections (3-of-5 hit rate + 1.5s cooldown) ---
-                # Smoothed output is what the spatial graph, keyframe index,
-                # snapshot cache and WS broadcast see. The safety monitor
-                # still gets the raw detections because it does its own
-                # motion-energy / brightness signal processing and should
-                # not be lagged by the smoother.
-                detections = self._smoother.smooth(raw_detections, ts)
-
-                # --- Feed spatial graph ---
-                sid = self._session_id
-                sg = registry.spatial_graph
-                if sid and sg is not None and sg.is_active(sid):
-                    try:
-                        sg.add_detections(
-                            sid, detections, (frame_h, frame_w), timestamp=ts
-                        )
-                    except Exception:
-                        logger.exception("Spatial graph ingestion error")
-
-                # --- Capture keyframe (throttled) ---
-                self._maybe_capture_keyframe(frame, sid, detections, ts)
-
-                # --- Feed the safety monitor (cheap; inline) ---
-                sm = registry.safety_monitor
-                if sm is not None:
-                    try:
-                        sm.observe(frame, raw_detections, ts)
-                    except Exception:
-                        logger.exception("Safety monitor observe() error")
-
-                # --- Store latest for screenshots / snapshot endpoint ---
-                self._roll_counter += 1
-                roll = self._roll_counter
-                with self._frame_lock:
-                    self._latest_frame = frame.copy()
-                    self._latest_detections = detections
-
-                # --- Broadcast to subscribers ---
-                payload = {
-                    "timestamp": ts,
-                    "frame_shape": [frame_h, frame_w],
-                    "detections": detections,
-                    "roll": roll,
-                }
-                self._broadcast(payload)
-
-                # --- FPS throttle ---
-                elapsed = time.perf_counter() - t_frame_start
-                if self._fps_interval > elapsed:
-                    time.sleep(self._fps_interval - elapsed)
+                remaining = self._fps_interval - (time.perf_counter() - t_start)
+                if remaining > 0:
+                    stop_event.wait(remaining)
+        except Exception:
+            logger.exception("Detection loop crashed")
+            self._broadcast(
+                {"type": "error", "code": "pipeline_error", "detail": "Detection loop crashed."}
+            )
         finally:
-            cap.release()
+            stop_event.set()
+            reader.join(timeout=3.0)
             logger.info("Camera released")
 
-    def _maybe_capture_keyframe(
-        self,
-        frame: np.ndarray,
-        sid: str,
-        detections: list[dict],
-        ts: float,
+    def _on_camera_state(self, state: str) -> None:
+        self._broadcast({"type": "camera", "state": state})
+
+    # ------------------------------------------------------------------
+    # Per-frame pipeline
+    # ------------------------------------------------------------------
+    def process_frame(self, frame: np.ndarray, ts: float | None = None) -> FrameResult:
+        """Run one frame through the pipeline and broadcast the result."""
+        from backend.pipeline import registry
+
+        ts = time.time() if ts is None else ts
+        frame_h, frame_w = frame.shape[:2]
+
+        raw_detections: list[dict] = []
+        detector = registry.detector
+        if detector is not None:
+            try:
+                raw_detections = detector.detect(frame)
+            except Exception:
+                logger.exception("Detection error on current frame")
+
+        # The graph, keyframes, observers and clients see smoothed detections.
+        # The safety monitor gets raw ones: it does its own signal processing
+        # and must not lag behind the smoother's hit window.
+        detections = self._smoother.smooth(raw_detections, ts)
+
+        sid = self.session_id
+        sg = registry.spatial_graph
+        if sid and sg is not None:
+            try:
+                sg.add_detections(sid, detections, (frame_h, frame_w), timestamp=ts)
+            except KeyError:
+                pass  # session was stopped; keep streaming without recording
+            except Exception:
+                logger.exception("Spatial graph ingestion error")
+
+        self._maybe_submit_keyframe(frame, sid, detections, ts)
+
+        sm = registry.safety_monitor
+        if sm is not None:
+            try:
+                sm.observe(frame, raw_detections, ts)
+            except Exception:
+                logger.exception("Safety monitor observe() error")
+
+        with self._frame_lock:
+            self._latest_frame = frame
+            self._latest_detections = detections
+            self._latest_ts = ts
+            self._roll_counter += 1
+            roll = self._roll_counter
+
+        result = FrameResult(
+            timestamp=ts,
+            frame_shape=(frame_h, frame_w),
+            detections=detections,
+            roll=roll,
+            frame=frame,
+            events=self._run_observers(detections, (frame_h, frame_w), ts),
+        )
+        self._broadcast(result)
+        return result
+
+    def _run_observers(
+        self, detections: list[dict], frame_shape: tuple[int, int], ts: float
+    ) -> list[dict]:
+        with self._observers_lock:
+            observers = list(self._observers)
+        events: list[dict] = []
+        for fn in observers:
+            try:
+                out = fn(detections, frame_shape, ts)
+            except Exception:
+                logger.exception("Frame observer %r failed", fn)
+                continue
+            if out:
+                events.extend(e for e in out if isinstance(e, dict))
+        return events
+
+    def _maybe_submit_keyframe(
+        self, frame: np.ndarray, sid: str, detections: list[dict], ts: float
     ) -> None:
-        """Encode + store a keyframe every KEYFRAME_INTERVAL_S seconds."""
+        """Hand a keyframe to the CLIP worker every KEYFRAME_INTERVAL_S."""
         from backend.pipeline import registry
 
         kfi = registry.keyframe_index
-        if kfi is None:
+        if kfi is None or not sid:
             return
         if ts - self._last_keyframe_ts < KEYFRAME_INTERVAL_S:
             return
         self._last_keyframe_ts = ts
 
-        # spatial graph manifest lookup for the location name
         sg = registry.spatial_graph
-        loc = ""
-        if sg is not None and sid:
-            manifest = sg.get_manifest(sid)
-            if manifest:
-                loc = manifest.get("location_name", "")
-
-        obj_classes = [d["class"] for d in detections]
+        location = sg.get_location_name(sid) if sg is not None else ""
         try:
-            kfi.add_keyframe(
+            kfi.submit_keyframe(
                 cv2.cvtColor(frame, cv2.COLOR_BGR2RGB),
                 session_id=sid,
-                location_name=loc,
-                objects=obj_classes,
+                location_name=location,
+                objects=[d["class"] for d in detections],
                 timestamp=ts,
             )
         except Exception:
-            logger.debug("Keyframe capture failed", exc_info=True)
+            logger.debug("Keyframe submission failed", exc_info=True)
 
-    def _broadcast(self, payload: dict) -> None:
-        """Push payload to every subscriber's queue (drop if full)."""
+    def _broadcast(self, item: StreamItem) -> None:
+        """Queue ``item`` for every subscriber, dropping their oldest if full.
+
+        A slow client therefore always sees the most recent frame, and a
+        final error event is never lost.
+        """
         with self._lock:
-            subs = list(self._subscribers.values())
-        for q in subs:
-            try:
-                q.put_nowait(payload)
-            except queue.Full:
-                pass  # drop slow subscribers
+            queues = list(self._subscribers.values())
+        for q in queues:
+            while True:
+                try:
+                    q.put_nowait(item)
+                    break
+                except queue.Full:
+                    try:
+                        q.get_nowait()
+                    except queue.Empty:
+                        pass
 
     # ------------------------------------------------------------------
-    # Utilities for the WebSocket layer
+    # Snapshots
     # ------------------------------------------------------------------
     @staticmethod
     def encode_jpeg(
@@ -275,40 +545,31 @@ class CameraStream:
         detections: list[dict] | None = None,
         quality: int = STREAM_JPEG_QUALITY,
     ) -> bytes:
-        """JPEG-encode a frame, optionally drawing bboxes on it.
-
-        Returns raw JPEG bytes. The WebSocket layer can base64-encode them.
-        """
+        """JPEG-encode a frame with bounding boxes drawn on a copy."""
         out = frame.copy()
-        if detections:
-            for d in detections:
-                x1, y1, x2, y2 = d["bbox"]
-                label = d["class"]
-                conf = d["confidence"]
-                # bounding box
-                cv2.rectangle(out, (x1, y1), (x2, y2), (0, 255, 0), 2)
-                # label background
-                text = f"{label} {conf:.2f}"
-                (tw, th), bl = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
-                cv2.rectangle(out, (x1, y1 - th - bl), (x1 + tw, y1), (0, 255, 0), -1)
-                cv2.putText(
-                    out, text, (x1, y1 - bl),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 1, cv2.LINE_AA,
-                )
+        for d in detections or []:
+            x1, y1, x2, y2 = (int(v) for v in d["bbox"])
+            text = f"{d['class']} {d['confidence']:.2f}"
+            cv2.rectangle(out, (x1, y1), (x2, y2), (0, 255, 0), 2)
+            (tw, th), bl = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+            cv2.rectangle(out, (x1, y1 - th - bl), (x1 + tw, y1), (0, 255, 0), -1)
+            cv2.putText(
+                out, text, (x1, y1 - bl),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 1, cv2.LINE_AA,
+            )
         ok, buf = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, quality])
-        if not ok:
-            return b""
-        return buf.tobytes()
+        return buf.tobytes() if ok else b""
+
+    def latest_frame(self) -> Optional[np.ndarray]:
+        """Copy of the most recent BGR frame, or ``None`` before the first one."""
+        with self._frame_lock:
+            return None if self._latest_frame is None else self._latest_frame.copy()
 
     def get_snapshot(self, include_frame: bool = False) -> dict:
-        """Return the latest frame + detections as a dict.
-
-        If ``include_frame`` is True, also returns a base64-encoded JPEG.
-        """
+        """Latest frame shape + detections, optionally with a base64 JPEG."""
         with self._frame_lock:
             frame = self._latest_frame
             detections = list(self._latest_detections)
-
         if frame is None:
             return {"available": False}
 
@@ -322,25 +583,15 @@ class CameraStream:
             out["frame_b64"] = base64.b64encode(jpeg).decode("ascii")
         return out
 
-    @property
-    def is_running(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
-
-    @property
-    def subscriber_count(self) -> int:
-        with self._lock:
-            return len(self._subscribers)
-
     def get_live_snapshot(self) -> dict | None:
-        """Return the latest detection snapshot for diff comparisons.
+        """Latest detections shaped for the diff engine, or ``None``.
 
-        Returns ``None`` if the camera has not yet produced a frame.
-        Shape:
+        Shape::
+
             {
               "frame_shape": [h, w],
-              "detections": [{"class": str, "confidence": float,
-                              "bbox": [x1, y1, x2, y2],
-                              "centroid": [cx, cy]}, ...],
+              "detections": [{"class", "confidence", "bbox", "centroid",
+                              "frame_w", "frame_h"}, ...],
               "timestamp": float,
               "session_id": str,
             }
@@ -348,11 +599,11 @@ class CameraStream:
         with self._frame_lock:
             frame = self._latest_frame
             detections = list(self._latest_detections)
+            ts = self._latest_ts
         if frame is None:
             return None
-        # Re-shape detections: include centroid for the diff engine.
-        shaped: list[dict] = []
         h, w = frame.shape[:2]
+        shaped: list[dict] = []
         for d in detections:
             x1, y1, x2, y2 = d["bbox"]
             shaped.append({
@@ -366,6 +617,6 @@ class CameraStream:
         return {
             "frame_shape": [h, w],
             "detections": shaped,
-            "timestamp": time.time(),
-            "session_id": self._session_id,
+            "timestamp": ts,
+            "session_id": self.session_id,
         }

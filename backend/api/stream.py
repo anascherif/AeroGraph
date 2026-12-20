@@ -1,29 +1,35 @@
-"""Live stream WebSocket endpoint for AeroGraph.
+"""Live stream endpoints for AeroGraph.
 
-WS /v1/session/{session_id}/stream
-    Subscribes to the live camera + detection loop for the given session.
-    Broadcasts JSON payloads as frames are processed.
+WS  /v1/session/{session_id}/stream    live detections for a recording session
+GET /v1/session/{session_id}/snapshot  latest frame + detections
 
-Query params:
-    include_frame=true   — also send a base64-encoded JPEG preview per frame
+Query params (WebSocket):
+    include_frame=true   also send a base64 JPEG of each processed frame
 """
 
 from __future__ import annotations
 
-import base64
+import asyncio
 import logging
-import json
+import queue
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
-from starlette.websockets import WebSocketState
+from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
+from starlette.concurrency import run_in_threadpool
 
+from backend.config import runtime
 from backend.pipeline import registry
-from backend.pipeline.camera_stream import CameraStream
-from backend.config import STREAM_JPEG_QUALITY, runtime
+from backend.pipeline.camera_stream import FrameResult
 
 logger = logging.getLogger("aerograph.api.stream")
 
 router = APIRouter(prefix="/v1", tags=["stream"])
+
+# Close codes (4000-4999 are application defined).
+WS_SESSION_NOT_FOUND = 4004
+WS_SESSION_NOT_RECORDING = 4009
+WS_SERVER_ERROR = 1011
+
+_POLL_INTERVAL_S = 0.02
 
 
 @router.websocket("/session/{session_id}/stream")
@@ -32,104 +38,114 @@ async def session_stream(
     session_id: str,
     include_frame: bool = Query(default=False),
 ) -> None:
-    """Live detection stream for a capture session.
+    """Stream detections for a recording session.
 
-    On connect: validates the session exists, gets/creates the shared
-    ``CameraStream``, and binds it to the session. Each new detection pass
-    is pushed to the client as a JSON message.
+    The camera is bound to ``session_id`` only if that session exists and is
+    still recording; otherwise the socket is closed with 4004 (unknown) or
+    4009 (stopped). The connection is accepted first so the browser receives
+    the close code instead of a failed handshake.
     """
-    sg = registry.get_spatial_graph()
+    await ws.accept()
 
-    # validate session
-    manifest = sg.get_manifest(session_id)
-    if manifest is None:
-        await ws.close(code=4004, reason=f"Session '{session_id}' not found")
+    sg = registry.spatial_graph
+    if sg is None:
+        await ws.close(code=WS_SERVER_ERROR, reason="Spatial graph not ready")
+        return
+    if not sg.is_active(session_id):
+        if sg.get_manifest(session_id) is None:
+            await ws.close(code=WS_SESSION_NOT_FOUND, reason="Session not found")
+            return
+        await ws.close(
+            code=WS_SESSION_NOT_RECORDING,
+            reason="Session is not recording. Start a new session.",
+        )
         return
 
     cam = registry.get_camera_stream()
     cam.set_session(session_id)
-
     sub_id, sub_queue = cam.subscribe()
     runtime.camera_streaming = True
-
-    await ws.accept()
     logger.info(
         "WS subscriber %d connected for session %s (include_frame=%s)",
         sub_id, session_id, include_frame,
     )
 
-    # Send an initial ack so the client knows the stream is alive
-    await ws.send_json({
-        "type": "status",
-        "session_id": session_id,
-        "streaming": True,
-        "include_frame": include_frame,
-    })
-
+    disconnected = asyncio.Event()
+    watcher = asyncio.create_task(_watch_disconnect(ws, disconnected))
     try:
-        while True:
-            payload = await _async_get(sub_queue)
-            if payload is None:
-                break  # stream closed
-
-            msg = {
-                "type": "frame",
-                "timestamp": payload["timestamp"],
-                "frame_shape": payload["frame_shape"],
-                "detections": payload["detections"],
-                "roll": payload["roll"],
-            }
-
-            if include_frame:
-                # Encode JPEG from the latest stored frame (detections overlaid)
-                snapshot = cam.get_snapshot(include_frame=True)
-                if snapshot.get("available"):
-                    msg["frame_b64"] = snapshot["frame_b64"]
-
-            await ws.send_json(msg)
-
+        await ws.send_json({
+            "type": "status",
+            "session_id": session_id,
+            "streaming": True,
+            "include_frame": include_frame,
+        })
+        while not disconnected.is_set():
+            item = await _next_item(sub_queue, disconnected)
+            if item is None:
+                break
+            if isinstance(item, FrameResult):
+                msg = item.to_message()
+                if include_frame:
+                    msg["frame_b64"] = await run_in_threadpool(item.jpeg_b64)
+                await ws.send_json(msg)
+                continue
+            await ws.send_json(item)
+            if item.get("type") == "error":
+                await ws.close(code=WS_SERVER_ERROR, reason=item.get("code", "error"))
+                break
     except WebSocketDisconnect:
         logger.info("WS subscriber %d disconnected", sub_id)
     except Exception:
         logger.exception("WS loop error for subscriber %d", sub_id)
     finally:
+        watcher.cancel()
         cam.unsubscribe(sub_id)
         runtime.camera_streaming = cam.subscriber_count > 0
         logger.info(
-            "WS subscriber %d cleaned up (remaining: %d)",
-            sub_id, cam.subscriber_count,
+            "WS subscriber %d cleaned up (remaining: %d)", sub_id, cam.subscriber_count
         )
 
 
-# --- Helper ---------------------------------------------------------------
-async def _async_get(q):
-    """Poll a sync queue from async context, yielding to the event loop.
+async def _watch_disconnect(ws: WebSocket, disconnected: asyncio.Event) -> None:
+    """Read (and ignore) client messages until the client goes away.
 
-    Uses a short poll interval so the async WebSocket loop stays responsive
-    to disconnects without blocking on the sync queue for too long.
+    Without a reader, a client that closes while no frames are flowing (for
+    example during a camera reconnect) would never be noticed.
     """
-    import asyncio
-    import queue as _q
+    try:
+        while True:
+            message = await ws.receive()
+            if message.get("type") == "websocket.disconnect":
+                break
+    except Exception:
+        pass
+    finally:
+        disconnected.set()
 
-    while True:
+
+async def _next_item(q: queue.Queue, disconnected: asyncio.Event):
+    """Wait for the next stream item without blocking the event loop."""
+    while not disconnected.is_set():
         try:
             return q.get_nowait()
-        except _q.Empty:
-            await asyncio.sleep(0.02)
+        except queue.Empty:
+            await asyncio.sleep(_POLL_INTERVAL_S)
+    return None
 
 
-# --- REST snapshot endpoint ----------------------------------------------
 @router.get("/session/{session_id}/snapshot")
-async def session_snapshot(
+def session_snapshot(
     session_id: str,
     include_frame: bool = Query(default=True),
 ) -> dict:
-    """One-shot REST snapshot of the latest frame + detections."""
-    if registry.camera_stream is None:
-        return {"available": False, "detail": "Camera stream not active."}
+    """One-shot snapshot of the latest frame + detections.
 
+    Runs in the threadpool because JPEG encoding is CPU-bound.
+    """
     cam = registry.camera_stream
+    if cam is None:
+        return {"available": False, "detail": "Camera stream not active."}
     if not cam.is_running:
-        return {"available": False, "detail": "Detection loop not running."}
-
+        detail = cam.last_error or "Detection loop not running."
+        return {"available": False, "detail": detail}
     return cam.get_snapshot(include_frame=include_frame)
