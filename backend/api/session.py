@@ -1,10 +1,10 @@
 """Session management endpoints for AeroGraph.
 
-POST /session/start               — begin a new capture session
-POST /session/{id}/stop           — finish a session
-GET  /session/{id}/objects        — list deduplicated objects seen
-GET  /session/{id}/scenes         — list raw scenes
-GET  /sessions                    — list every known session
+POST /v1/session/start            begin a new capture session
+POST /v1/session/{id}/stop        finish a session
+GET  /v1/session/{id}/objects     list deduplicated objects seen
+GET  /v1/session/{id}/scenes      list raw scenes
+GET  /v1/sessions                 list every known session, newest first
 """
 
 from __future__ import annotations
@@ -75,7 +75,7 @@ def session_stop(session_id: str) -> SessionStopResponse:
     manifest = sg.stop_session(session_id)
     if manifest is None:
         raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found.")
-    summary = sg._summary(manifest)
+    summary = sg.summary(manifest)
     return SessionStopResponse(
         session_id=summary["session_id"],
         location_name=summary["location_name"],

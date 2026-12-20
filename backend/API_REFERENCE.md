@@ -112,7 +112,7 @@ List deduplicated objects for a session (one entry per physical object, with co-
       "frame_w": 640,
       "frame_h": 480,
       "avg_confidence": 0.92,
-      "co_occurred_with": ["obj_3", "obj_7"]
+      "co_occurred_with": ["bottle", "dining table"]
     }
   ]
 }
@@ -124,7 +124,7 @@ List deduplicated objects for a session (one entry per physical object, with co-
 
 ### `GET /v1/session/{session_id}/scenes`
 
-List raw scenes (3-second windows) with frame-level detections.
+List raw scenes with per-class sightings. A scene closes after 3 s without detections or once it is 5 s long (`AEROGRAPH_SCENE_MAX_DURATION_S`), so `co_occurred_with` only links objects seen within a few seconds of each other.
 
 **Response 200:**
 ```json
@@ -134,34 +134,31 @@ List raw scenes (3-second windows) with frame-level detections.
     {
       "index": 0,
       "start": 1721308800.123,
-      "end": 1721308845.789,
+      "end": 1721308804.9,
       "sightings": {
         "cup": {
-          "first_seen": 1721308800.123,
-          "last_seen": 1721308845.789,
+          "class": "cup",
           "frame_count": 15,
-          "first_bbox": [300, 220, 340, 260],
+          "first_seen": 1721308800.123,
+          "last_seen": 1721308804.9,
           "last_bbox": [305, 225, 345, 265],
-          "first_centroid": [320, 240],
           "last_centroid": [325, 245],
           "avg_confidence": 0.92,
           "frame_w": 640,
           "frame_h": 480
         },
         "bottle": {
-          "first_seen": 1721308810.0,
-          "last_seen": 1721308840.0,
+          "class": "bottle",
           "frame_count": 8,
-          "first_bbox": [400, 180, 450, 250],
+          "first_seen": 1721308801.0,
+          "last_seen": 1721308804.0,
           "last_bbox": [405, 185, 455, 255],
-          "first_centroid": [425, 215],
           "last_centroid": [430, 220],
           "avg_confidence": 0.87,
           "frame_w": 640,
           "frame_h": 480
         }
-      },
-      "persist_counter": 3
+      }
     }
   ]
 }
@@ -173,7 +170,7 @@ List raw scenes (3-second windows) with frame-level detections.
 
 ### `GET /v1/sessions`
 
-List every known session across all locations.
+List every known session across all locations, newest `started_at` first.
 
 **Response 200:**
 ```json
