@@ -15,7 +15,7 @@ import logging
 import threading
 import time
 from contextlib import asynccontextmanager
-from typing import Callable
+from typing import Callable, Optional
 
 import numpy as np
 from fastapi import Depends, FastAPI
@@ -151,11 +151,18 @@ def _latest_frames() -> list[np.ndarray]:
     return [frame] if frame is not None else []
 
 
-def _stt_transcribe(audio_bytes: bytes, mime_type: str = "audio/webm") -> str:
+def _stt_transcribe(
+    audio_bytes: bytes, mime_type: str = "audio/webm", language: Optional[str] = None
+) -> str:
+    """Speech-to-text for safety answers.
+
+    Auto-detects the language by default: someone who has just fallen may
+    answer in their first language.
+    """
     from backend.pipeline.stt_engine import transcribe_audio_bytes
 
     try:
-        return transcribe_audio_bytes(audio_bytes, mime_type=mime_type)
+        return transcribe_audio_bytes(audio_bytes, mime_type=mime_type, language=language)
     except Exception as exc:
         logger.warning("safety: speech-to-text failed: %s", redact_secrets(str(exc)))
         return ""
