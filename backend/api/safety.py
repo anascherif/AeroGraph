@@ -276,12 +276,13 @@ async def voice_audio(audio: UploadFile = File(...)) -> dict:
 async def events(ws: WebSocket) -> None:
     from backend.pipeline import registry
 
+    # Accept first so the browser sees the close code, not a failed handshake.
+    await ws.accept(subprotocol=websocket_subprotocol(ws))
     sm = registry.safety_monitor
     if sm is None:
         await ws.close(code=4005, reason="safety monitor not available")
         return
 
-    await ws.accept(subprotocol=websocket_subprotocol(ws))
     sub_id, sub_q = sm.events.subscribe(maxsize=128)
     try:
         await ws.send_json({"type": "snapshot", "ts": time.time(), "data": sm.status()})
