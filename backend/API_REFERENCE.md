@@ -3,13 +3,33 @@
 **Base URL:** `http://localhost:8000`  
 **Prefix:** All endpoints under `/v1` unless noted.
 
+### Authentication
+
+Set `AEROGRAPH_AUTH_TOKEN` in `.env` whenever the backend is reachable from another device (for example a phone on the same Wi-Fi). When it is set:
+
+- every `/v1` HTTP endpoint requires `Authorization: Bearer <token>` and answers `401` without it;
+- every WebSocket (`/v1/session/{id}/stream`, `/v1/safety/events`) must offer two subprotocols, `aerograph` and `auth.<token>`, for example `new WebSocket(url, ["aerograph", "auth." + token])`. The server accepts with `aerograph`, so the token is never echoed back. A missing or wrong token is accepted and then closed with code **4401**, so the client can tell a bad token from a network error;
+- the token is never read from the URL: a `?token=` query parameter is ignored.
+
+`GET /health` and `GET /` stay open and return no secrets. When the token is empty, nothing is checked; only do that while the backend is reachable from this computer alone.
+
+Clients should always offer the `aerograph` subprotocol, token or not: a browser that offers subprotocols drops a connection the server accepts without one, and the server always picks `aerograph` when it is offered.
+
+### CORS
+
+Browser origins allowed to call the API come from `AEROGRAPH_CORS_ORIGINS` (comma separated, default `http://localhost:3000,http://127.0.0.1:3000`). Add the address you open the dashboard from, such as `http://192.168.1.20:3000`. Credentialed CORS is off: the API uses a bearer token, not cookies.
+
+### Invalid ids
+
+Session ids are generated as `session_<12 hex>`. Any id in a path or body that is not 1-64 letters, digits, `_` or `-` (starting with a letter or digit) is rejected with `400 {"detail": "Invalid session_id."}` before it can reach the file system.
+
 ---
 
 ## 1. Health
 
 ### `GET /health`
 
-Service health check. Returns status of each pipeline component.
+Service health check. Returns the status of each pipeline component. Open without a token; it reports readiness flags only (no paths, names, ids or secrets).
 
 **Response 200:**
 ```json
@@ -18,13 +38,15 @@ Service health check. Returns status of each pipeline component.
   "yolo_loaded": true,
   "chroma_ready": true,
   "clip_loaded": false,
+  "visual_search_status": "still loading, try again in a minute",
   "spatial_graph_ready": true,
   "camera_streaming": false,
   "safety_monitor_ready": true,
   "notifier_bus_ready": true,
   "telegram_enabled": false,
   "whatsapp_enabled": true,
-  "twilio_enabled": false
+  "twilio_enabled": false,
+  "auth_enabled": true
 }
 ```
 
@@ -34,14 +56,16 @@ Service health check. Returns status of each pipeline component.
 | `status` | string | Always `"ok"` if server responds |
 | `yolo_loaded` | bool | YOLO11n detector loaded and ready |
 | `chroma_ready` | bool | ChromaDB directory exists |
-| `clip_loaded` | bool | CLIP RN50 model loaded (lazy — flips to `true` on first query) |
-| `spatial_graph_ready` | bool | SpatialGraph initialised (JSON manifest loaded) |
-| `camera_streaming` | bool | At least one WebSocket subscriber connected to stream |
-| `safety_monitor_ready` | bool | SafetyMonitor initialised and running in `monitoring` state |
+| `clip_loaded` | bool | CLIP + ChromaDB finished loading. They load on a background thread at startup, so the API is usable before this flips to `true` |
+| `visual_search_status` | string | `"ready"`, or why visual search is unavailable: `disabled by AEROGRAPH_VISUAL_SEARCH=0`, `missing packages: torch, open_clip`, `still loading, try again in a minute`, `failed to load, see the server log` |
+| `spatial_graph_ready` | bool | SpatialGraph initialised (session manifests on disk) |
+| `camera_streaming` | bool | The camera loop is running: a session is recording, or a client is watching the stream |
+| `safety_monitor_ready` | bool | SafetyMonitor initialised |
 | `notifier_bus_ready` | bool | NotifierBus (Telegram + WhatsApp + Twilio) constructed on startup |
-| `telegram_enabled` | bool | `TELEGRAM_BOT_TOKEN` env var is set |
-| `whatsapp_enabled` | bool | `WHATSAPP_BRIDGE_URL` points at a reachable Baileys bridge |
+| `telegram_enabled` | bool | `TELEGRAM_BOT_TOKEN` is set |
+| `whatsapp_enabled` | bool | A loopback `WHATSAPP_BRIDGE_URL` and `WHATSAPP_BRIDGE_SECRET` are set. Whether the bridge is running and linked is reported per contact when an alert is sent |
 | `twilio_enabled` | bool | `TWILIO_SID`, `TWILIO_TOKEN`, and `TWILIO_FROM` all set |
+| `auth_enabled` | bool | `AEROGRAPH_AUTH_TOKEN` is set, so `/v1` requires the token |
 
 ---
 
@@ -51,7 +75,7 @@ All endpoints under `/v1/session`.
 
 ### `POST /v1/session/start`
 
-Begin a new capture session at a named location.
+Begin a new capture session at a named location. **The camera starts now** and keeps running while the session records, whether or not a dashboard is connected, so the safety monitor, the obstacle announcer and the spatial memory always see frames. If the camera is not reachable yet (phone app not started), it keeps retrying with backoff until it is, or until the session stops.
 
 **Request:**
 ```json
@@ -69,13 +93,13 @@ Begin a new capture session at a named location.
 }
 ```
 
-**Errors:** 500 if SpatialGraph not initialised.
+**Errors:** 422 if `location_name` is empty or longer than 128 characters; 500 if SpatialGraph is not initialised.
 
 ---
 
 ### `POST /v1/session/{session_id}/stop`
 
-Finish a session. Persists manifest + objects to disk.
+Finish a session. Persists manifest + objects to disk. If another session is still recording, the camera switches to it; otherwise the camera stops once no client is watching the stream.
 
 **Response 200:**
 ```json
@@ -88,7 +112,7 @@ Finish a session. Persists manifest + objects to disk.
 }
 ```
 
-**Errors:** 404 if session not found.
+**Errors:** 400 for an invalid id, 404 if the session is not found.
 
 ---
 
@@ -308,7 +332,9 @@ Diff what the camera sees right now against the most recent stopped session at a
 
 **Response:** Same as `/diff/compare`, plus `"live": true`. `current_session` is a synthetic summary with `"session_id": "live_camera"`. Each change except `missing` carries `where`. A remembered object counts as `missing` only when its last position, re-anchored on objects from the same scene that are visible now, falls inside the frame; otherwise it is listed in `not_in_view`.
 
-**Errors:** 503 if the camera has produced no frame yet, 404 if no previous stopped session exists at that location.
+**Errors:** 400 for an invalid `session_id`, 503 if the camera has produced no frame yet, 404 if no previous stopped session exists at that location.
+
+All three diff endpoints answer 400 for an invalid session id.
 
 ---
 
@@ -324,7 +350,14 @@ Answer a text question from spatial memory, using the LLM (glm-5.1 via NVIDIA NI
   - e.g. `"Your cup is at 2 o'clock, close by, near the laptop."`
   - e.g. `"I haven't seen your remote during this visit. I last saw it here about 10 minutes ago, near the couch."`
 - **LLM path:** other questions. The context lists each object as `cup (personal): 2 o'clock, close by, seen 40 s ago, near laptop`, plus changes since the last visit when `location_name` is given.
-- **Fallback:** if the LLM errors, returns nothing or takes longer than `AEROGRAPH_LLM_TIMEOUT_S` (default 8 s), the answer comes from memory, prefixed with `"I'm offline right now, so this is from memory. "`.
+- **Fallback:** if the LLM errors, returns nothing or takes longer than `AEROGRAPH_LLM_TIMEOUT_S` (default 10 s), the answer comes from memory, prefixed with `"I'm offline right now, so this is from memory. "`.
+
+Every answer says where it came from:
+
+| Field | Values | Meaning |
+|-------|--------|---------|
+| `source` | `"memory"` \| `"llm"` | `memory`: answered from the spatial memory alone, works offline (fast path, fallback, or no session). `llm`: written by the language model from the memory context |
+| `intent` | `"where"` \| `"around"` \| `null` | The fast-path question type, or `null` for everything else |
 
 **Request:**
 ```json
@@ -345,7 +378,9 @@ Answer a text question from spatial memory, using the LLM (glm-5.1 via NVIDIA NI
 **Response 200:**
 ```json
 {
-  "answer": "Your keys are on the kitchen counter, next to the coffee maker.",
+  "answer": "Your keys are at 2 o'clock, close by, near the coffee maker.",
+  "source": "memory",
+  "intent": "where",
   "session_id": "session_f6e5d4c3b2a1",
   "location_name": "kitchen"
 }
@@ -353,7 +388,7 @@ Answer a text question from spatial memory, using the LLM (glm-5.1 via NVIDIA NI
 
 **Notes:**
 - An unavailable LLM (NVIDIA_API_KEY not set, NIM down, or no answer within `AEROGRAPH_LLM_TIMEOUT_S`) does not cause an error: the answer comes from memory instead, and `source` is `"memory"`.
-- Returns 400 if no sessions exist.
+- Returns 400 if no sessions exist or `session_id` is invalid, 503 if the spatial graph is not loaded.
 
 ---
 
@@ -371,7 +406,9 @@ Upload audio → transcribe (Groq Whisper → local faster-whisper fallback) →
 **Response 200:**
 ```json
 {
-  "answer": "Your keys are on the kitchen counter.",
+  "answer": "Your keys are at 2 o'clock, close by.",
+  "source": "memory",
+  "intent": "where",
   "transcription": "where are my keys",
   "session_id": "session_f6e5d4c3b2a1"
 }
@@ -380,12 +417,12 @@ Upload audio → transcribe (Groq Whisper → local faster-whisper fallback) →
 **Errors** (all `{"detail": "..."}`):
 | Status | When |
 |--------|------|
-| 400 | Empty audio, or no session exists |
+| 400 | Empty audio, no session exists, or invalid `session_id` |
 | 413 | Audio larger than 10 MB |
 | 422 | No speech recognised |
-| 503 | Speech-to-text unavailable (no Groq key and no local model) |
+| 503 | Speech-to-text unavailable (no Groq key and no local model). Secrets are removed from the detail |
 
-LLM failures fall back to a memory answer, as for `/v1/query`.
+The upload is read in chunks and refused with 413 as soon as it passes 10 MB, the same limit as `/v1/safety/voice_audio`. LLM failures fall back to a memory answer, as for `/v1/query`. Transcripts and answers are only logged at DEBUG level.
 
 ---
 
@@ -398,7 +435,9 @@ Upload audio → transcribe → answer → speak aloud on the server (non-blocki
 **Response 200:**
 ```json
 {
-  "answer": "Your keys are on the kitchen counter.",
+  "answer": "Your keys are at 2 o'clock, close by.",
+  "source": "memory",
+  "intent": "where",
   "transcription": "where are my keys",
   "session_id": "session_f6e5d4c3b2a1",
   "spoken": true
@@ -445,7 +484,7 @@ Search CLIP keyframe index by text description (e.g., "red mug on table").
 ```
 
 **Notes:**
-- CLIP + ChromaDB load in the background at server start when `torch`, `open_clip` and `chromadb` are installed (disable with `AEROGRAPH_VISUAL_SEARCH=0`). Until then the response is `{"results": [], "total": 0, "error": "Visual search is not available: <reason>."}`, where the reason is e.g. `missing packages: torch, open_clip`, `still loading, try again in a minute` or `failed to load (...)`. The same reason is in `/health` as `visual_search_status`.
+- CLIP + ChromaDB load in the background at server start when `torch`, `open_clip` and `chromadb` are installed (disable with `AEROGRAPH_VISUAL_SEARCH=0`). Until then the response is `{"results": [], "total": 0, "error": "Visual search is not available: <reason>."}`, where the reason is e.g. `missing packages: torch, open_clip`, `still loading, try again in a minute` or `failed to load, see the server log`. The same reason is in `/health` as `visual_search_status`.
 - Returns 503 if the search itself fails.
 - Does not require `session_id`; searches across all locations or filtered by `location_name`.
 
@@ -457,7 +496,7 @@ Endpoints under `/v1/session/{session_id}/`.
 
 ### `WS /v1/session/{session_id}/stream`
 
-WebSocket. Subscribes to the live camera + detection loop and records detections into the session.
+WebSocket. Taps into the live camera + detection loop of a recording session. The camera is already running (it starts with the session); this socket only lets a client watch it. Auth: subprotocols `["aerograph", "auth.<token>"]`, see [Authentication](#authentication).
 
 **Query params:**
 | Param | Type | Default | Description |
@@ -465,7 +504,7 @@ WebSocket. Subscribes to the live camera + detection loop and records detections
 | `include_frame` | boolean | `false` | If true, each frame message includes a base64 JPEG (`frame_b64`) of that exact frame with boxes drawn |
 
 **Connection:**
-- The server accepts, then closes with **4004** if the session does not exist or **4009** if it exists but is no longer recording. Only a recording session can take over the camera, so an old dashboard tab cannot redirect detections into a stopped session.
+- The server accepts (with subprotocol `aerograph` when offered), then closes with **4401** for a missing or wrong token, **4004** if the session does not exist or **4009** if it exists but is no longer recording. Only a recording session can take over the camera, so an old dashboard tab cannot redirect detections into a stopped session.
 - The shared camera is bound to the session; if several recording sessions are streamed, the most recent connection wins.
 - Sends a status ack, then one message per processed frame (up to `AEROGRAPH_STREAM_FPS`, default 8).
 - A slow client skips frames rather than falling behind: it always receives the newest ones.
@@ -492,7 +531,18 @@ Frame (repeated):
     { "class": "cup", "bbox": [300,220,340,260], "centroid": [320,240], "confidence": 0.91 }
   ],
   "roll": 1532,
-  "events": [ { "type": "hazard", "...": "..." } ],
+  "events": [
+    {
+      "type": "announce",
+      "priority": "high",
+      "text": "Chair ahead, within reach",
+      "class": "chair",
+      "distance": "within_reach",
+      "side": "ahead",
+      "clock": 12,
+      "timestamp": 1721308850.123
+    }
+  ],
   "frame_b64": "/9j/4AAQSkZJRgABAQ..."
 }
 ```
@@ -500,7 +550,21 @@ Frame (repeated):
 - `events`: present only when a frame observer produced events for this frame (see below).
 - `frame_b64`: only with `include_frame=true`.
 
-Camera state (sent when an IP camera drops and comes back):
+**Obstacle announcements (`events[].type == "announce"`).** The server's hazard announcer watches every frame and emits at most one alert per frame for obstacles in the user's way (hazard-category objects, furniture you can walk into, people and vehicles):
+
+| Field | Values |
+|-------|--------|
+| `priority` | `"high"` (vehicles, anything within reach, or close by straight ahead) or `"normal"` |
+| `text` | Sentence to read aloud, e.g. `"Someone on your left, close by"` |
+| `class` | Detector class |
+| `distance` | `"within_reach"`, `"close"` (close by) or `"few_steps"` (a few steps away). Objects across the room (`"far"`) are not announced |
+| `side` | `"left"`, `"ahead"` or `"right"` |
+| `clock` | Clock direction, 12 is straight ahead (the frame spans about 10 to 2) |
+| `timestamp` | Frame time, Unix seconds |
+
+An object is announced when it appears or first comes within a few steps, and again only if it comes closer or leaves for a while and returns after an 8 s per-class cooldown. There are at least 2.5 s between any two alerts, and the announcer forgets what it said whenever the camera loop restarts. The dashboard reads the `text` aloud (high priority interrupts). Set `AEROGRAPH_SERVER_SPEECH=1` to also speak high-priority alerts on the computer running the backend; it is off by default so the two do not talk over each other.
+
+Camera state (sent when an IP camera drops and comes back, or when a recording session is waiting for a camera that is not reachable yet):
 ```json
 { "type": "camera", "state": "reconnecting" }
 { "type": "camera", "state": "connected" }
@@ -515,18 +579,19 @@ Error (last message before the server closes with 1011):
   "detail": "Could not open camera source 'http://192.168.1.20:8080/video'. Check CAMERA_SOURCE and that the phone camera app is running on the same network."
 }
 ```
-`code` is `camera_unavailable` or `pipeline_error`.
+`code` is `camera_unavailable` or `pipeline_error`. While a session is recording, a camera that cannot be opened is retried (`camera` / `reconnecting`) instead of ending the stream with `camera_unavailable`.
 
 **Close codes:**
 | Code | Reason |
 |------|--------|
 | 1000 | Normal closure (client disconnected) |
 | 1011 | Camera could not be opened, or the pipeline failed (an `error` message precedes it) |
+| 4401 | Missing or wrong auth token (only when `AEROGRAPH_AUTH_TOKEN` is set) |
 | 4004 | Session not found |
 | 4009 | Session is not recording (stopped, or the server restarted since it started) |
 
 **Notes:**
-- One `CameraStream` is shared by all connections. The camera starts with the first subscriber and stops when the last one leaves.
+- One `CameraStream` is shared by all connections. The camera runs while a session is recording or at least one client is connected, whichever lasts longer. Closing the dashboard never pauses recording or the safety monitor.
 
 #### Frame observers (server-side hook)
 
@@ -549,6 +614,7 @@ unregister = registry.get_camera_stream().register_observer(hazard_observer)
 - Return a list of JSON-serialisable dicts, or `None`. All observers' events for a frame are concatenated into that frame's `events` field.
 - Exceptions are logged and ignored; they never stop the stream.
 - Observers run whether or not anyone is connected, as long as the camera loop is running.
+- `cam.add_start_listener(fn)` calls `fn()` on the detection thread each time a loop starts, before its first frame; use it to reset per-stream state. The obstacle announcer is wired this way in `backend/main.py`.
 
 ---
 
@@ -590,9 +656,10 @@ One-shot snapshot of the latest frame + detections.
 |-------|-------------|--------------|
 | `yolo_loaded` | YOLO ONNX loaded at startup | Model export/load failed |
 | `chroma_ready` | ChromaDB path exists | First run, dir not created |
-| `clip_loaded` | First query triggered CLIP load (lazy) | Not yet loaded (startup) |
-| `spatial_graph_ready` | SpatialGraph initialised | JSON load failed |
-| `camera_streaming` | ≥1 WS subscriber connected | No active subscribers |
+| `clip_loaded` | CLIP + ChromaDB finished loading in the background | Still loading, disabled, or missing packages (see `visual_search_status`) |
+| `spatial_graph_ready` | SpatialGraph initialised | Initialisation failed |
+| `camera_streaming` | Camera loop running (a session is recording or a client is watching) | No session recording and nobody watching |
+| `auth_enabled` | `AEROGRAPH_AUTH_TOKEN` set | Open API (local only) |
 
 ---
 
@@ -603,37 +670,54 @@ One-shot snapshot of the latest frame + detections.
 { "detail": "Session 'session_xxx' not found." }
 ```
 
-**503 Service Unavailable:**
+**401 Unauthorized** (token set, header missing or wrong):
 ```json
-{ "detail": "LLM not available. Check NVIDIA_API_KEY." }
+{ "detail": "Missing or invalid Authorization header. Expected: Bearer <token>" }
 ```
+
+**503 Service Unavailable** (speech-to-text down; the LLM never causes a 503, its failures fall back to memory):
 ```json
-{ "detail": "CLIP model not available" }
+{ "detail": "Speech-to-text is unavailable (GROQ_API_KEY is not set; local model: ...)." }
 ```
 
 **400 Bad Request:**
 ```json
-{ "detail": "No active session. Start one first." }
+{ "detail": "No session yet. Start one first." }
+```
+```json
+{ "detail": "Invalid session_id." }
 ```
 
 **422 Unprocessable Entity:**
 ```json
-{ "detail": "Could not transcribe the audio" }
+{ "detail": "No speech recognised. Please try again." }
 ```
 
 ---
 
 ## 8. Environment Variables (`.env`)
 
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `NVIDIA_API_KEY` | Yes (for LLM) | NVIDIA NIM API key for `glm-5.1` |
-| `GROQ_API_KEY` | Yes (for STT) | Groq API key for Whisper transcription |
-| `CAMERA_SOURCE` | No | Camera index or URL (default `0`) |
+See `.env.example` for every variable with comments. The main ones:
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `NVIDIA_API_KEY` | empty | NVIDIA NIM key (free) for open questions. Without it, answers come from memory |
+| `GROQ_API_KEY` | empty | Groq key (free) for speech-to-text; falls back to local faster-whisper if installed |
+| `CAMERA_SOURCE` | `0` | Camera index or IP camera URL |
+| `AEROGRAPH_AUTH_TOKEN` | empty | Shared API token, see [Authentication](#authentication) |
+| `AEROGRAPH_CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Allowed dashboard origins |
+| `AEROGRAPH_SERVER_SPEECH` | `0` | `1` speaks high-priority obstacle alerts on the backend computer too |
+| `AEROGRAPH_USER_NAME` | empty | Name used in safety alerts to contacts |
+| `AEROGRAPH_VISUAL_SEARCH` | `1` | `0` skips loading CLIP + ChromaDB |
+| `AEROGRAPH_LLM_TIMEOUT_S` | `10` | Seconds to wait for the LLM before answering from memory |
+| `AEROGRAPH_STREAM_FPS` | `8` | Target detection rate |
+| `TELEGRAM_BOT_TOKEN`, `WHATSAPP_BRIDGE_URL`, `WHATSAPP_BRIDGE_SECRET`, `TWILIO_*` | empty | Alert channels, see [Alert fan-out](#alert-fan-out) |
 
 ---
 
 ## 9. Quick curl Examples
+
+With `AEROGRAPH_AUTH_TOKEN` set, add `-H "Authorization: Bearer $AEROGRAPH_AUTH_TOKEN"` to every `/v1` call.
 
 ```bash
 # Health
@@ -664,17 +748,24 @@ curl "http://localhost:8000/v1/session/session_xxx/snapshot?include_frame=true"
 
 ```python
 import asyncio
-import websockets
 import json
+import os
+
+import websockets
 
 async def listen():
     uri = "ws://localhost:8000/v1/session/session_xxx/stream?include_frame=false"
-    async with websockets.connect(uri) as ws:
+    token = os.environ.get("AEROGRAPH_AUTH_TOKEN", "")
+    protocols = ["aerograph"] + ([f"auth.{token}"] if token else [])
+    async with websockets.connect(uri, subprotocols=protocols) as ws:
         print(await ws.recv())  # status ack
         async for msg in ws:
             data = json.loads(msg)
             if data["type"] == "frame":
                 print(f"Frame {data['timestamp']}: {len(data['detections'])} detections")
+                for event in data.get("events", []):
+                    if event["type"] == "announce":
+                        print("Say:", event["text"])
 
 asyncio.run(listen())
 ```
@@ -706,9 +797,9 @@ Once `escalating` has started the alert cannot be cancelled: messages may alread
 
 **Answers.** A clear affirmative ("I'm okay", "yes", "I'm fine", "false alarm", "cancel") cancels. Anything that asks for help or negates being okay ("help", "I'm not okay", "I fell", "I can't get up", "call someone", a bare "no") escalates immediately, even if it also contains "okay" or "stop". Other speech, including an echo of the prompt, is ignored. Speech only counts while a check is pending, so nothing said earlier can cancel a later alert.
 
-**The monitor only sees frames while the camera loop runs**, which today means while at least one client is connected to `WS /v1/session/{id}/stream`.
+**The monitor sees frames whenever the camera loop runs**: while a session is recording (with or without a dashboard open) or while a client watches the stream. With no session recording and nobody watching, it is idle.
 
-**Auth.** When `AEROGRAPH_AUTH_TOKEN` is set every endpoint below requires `Authorization: Bearer <token>`. Browsers cannot set headers on a WebSocket, so `WS /v1/safety/events` accepts the token as a subprotocol: `new WebSocket(url, ["aerograph", "auth." + token])` (the server answers with `aerograph`); a `?token=` query parameter also works but ends up in access logs. Mutating endpoints allow 20 requests per minute per client, except `/cancel`, which is never rate limited.
+**Auth.** When `AEROGRAPH_AUTH_TOKEN` is set every endpoint below requires `Authorization: Bearer <token>`. Browsers cannot set headers on a WebSocket, so `WS /v1/safety/events` takes the token as a subprotocol: `new WebSocket(url, ["aerograph", "auth." + token])` (the server answers with `aerograph`). A missing or wrong token is accepted and closed with 4401; a `?token=` query parameter is not accepted. If the monitor failed to start, the socket is accepted and closed with 4005. Mutating endpoints allow 20 requests per minute per client, except `/cancel`, which is never rate limited.
 
 **Storage.** Contacts live in `data/safety/contacts.json`, incidents (newest 1000) in `data/safety/incidents.json`; both are written atomically with owner-only permissions.
 
@@ -931,7 +1022,7 @@ The message says who (`AEROGRAPH_USER_NAME`, or a neutral phrase), what happened
 const token = localStorage.getItem("aerograph:auth-token")
 const ws = new WebSocket(
   "ws://localhost:8000/v1/safety/events",
-  token ? ["aerograph", `auth.${token}`] : undefined,
+  token ? ["aerograph", `auth.${token}`] : ["aerograph"],
 )
 ws.onmessage = (evt) => {
   const msg = JSON.parse(evt.data)
