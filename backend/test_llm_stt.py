@@ -81,3 +81,53 @@ def test_stt_sends_clean_filename_to_groq(monkeypatch) -> None:
     text = stt_engine.transcribe_audio_bytes(b"x", mime_type="audio/webm;codecs=opus")
     assert text == "hello"
     assert seen["name"] == "audio.webm"
+
+
+def test_transcripts_and_answers_stay_out_of_info_logs(monkeypatch, caplog) -> None:
+    import logging
+    import types
+
+    monkeypatch.setattr(stt_engine, "GROQ_API_KEY", "k")
+    monkeypatch.setattr(stt_engine, "_transcribe_groq", lambda *_a: "my keys are under the bed")
+
+    class _Completions:
+        def create(self, **_kw):
+            message = types.SimpleNamespace(content="Your keys are under the bed.")
+            return types.SimpleNamespace(
+                choices=[types.SimpleNamespace(message=message)],
+                usage=types.SimpleNamespace(total_tokens=12),
+            )
+
+    fake = types.SimpleNamespace(chat=types.SimpleNamespace(completions=_Completions()))
+    monkeypatch.setattr(llm_client, "_get_client", lambda: fake)
+
+    with caplog.at_level(logging.INFO):
+        assert stt_engine.transcribe_audio_bytes(b"x") == "my keys are under the bed"
+        assert llm_client.ask("where are my keys") == "Your keys are under the bed."
+    assert "under the bed" not in caplog.text
+    assert "12 tokens" in caplog.text
+
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG):
+        stt_engine.transcribe_audio_bytes(b"x")
+    assert "under the bed" in caplog.text
+
+
+def test_llm_failure_log_is_redacted(monkeypatch, caplog) -> None:
+    import logging
+    import types
+
+    from backend import config
+
+    monkeypatch.setattr(config, "NVIDIA_API_KEY", "nvapi-very-secret-123")
+
+    class _Completions:
+        def create(self, **_kw):
+            raise ValueError("401 for key nvapi-very-secret-123")
+
+    fake = types.SimpleNamespace(chat=types.SimpleNamespace(completions=_Completions()))
+    monkeypatch.setattr(llm_client, "_get_client", lambda: fake)
+    with caplog.at_level(logging.INFO), pytest.raises(RuntimeError):
+        llm_client.ask("hi")
+    assert "nvapi-very-secret-123" not in caplog.text
+    assert "[redacted]" in caplog.text

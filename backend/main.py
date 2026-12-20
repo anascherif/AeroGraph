@@ -41,7 +41,7 @@ from backend.config import (
     runtime,
 )
 from backend.pipeline import registry
-from backend.security import require_auth
+from backend.security import redact_secrets, require_auth
 
 logger = logging.getLogger("aerograph")
 logging.basicConfig(
@@ -151,8 +151,8 @@ def _stt_transcribe(audio_bytes: bytes, mime_type: str = "audio/webm") -> str:
 
     try:
         return transcribe_audio_bytes(audio_bytes, mime_type=mime_type)
-    except Exception:
-        logger.warning("safety: speech-to-text failed", exc_info=True)
+    except Exception as exc:
+        logger.warning("safety: speech-to-text failed: %s", redact_secrets(str(exc)))
         return ""
 
 

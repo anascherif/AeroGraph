@@ -70,7 +70,7 @@ class _SilentBackend:
     name = "silent"
 
     def speak(self, text: str, should_stop: Callable[[], bool]) -> None:
-        logger.info("TTS (no engine available): %s", text)
+        logger.debug("TTS (no engine available): %s", text)
 
     def save(self, text: str, path: str) -> None:
         raise RuntimeError("No text-to-speech engine is available on this machine.")
@@ -195,7 +195,9 @@ def _create_backend():
             return backend
         except Exception as exc:
             logger.info("TTS engine %s unavailable: %s", factory.name, exc)
-    logger.warning("No TTS engine available; speech will only be logged.")
+    logger.warning(
+        "No TTS engine available; speech is only logged at DEBUG level."
+    )
     return _SilentBackend()
 
 

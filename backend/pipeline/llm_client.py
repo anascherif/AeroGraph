@@ -18,6 +18,7 @@ from backend.config import (
     NVIDIA_BASE_URL,
     NVIDIA_MODEL,
 )
+from backend.security import redact_secrets
 
 logger = logging.getLogger("aerograph.llm")
 
@@ -88,8 +89,8 @@ def ask(
     Raises
     ------
     RuntimeError
-        If the key is missing or the request fails or times out, so the API
-        layer can turn it into a 503.
+        If the key is missing or the request fails or times out; the query
+        engine then answers from memory instead.
     """
     client = _get_client()
     try:
@@ -100,17 +101,15 @@ def ask(
             temperature=temperature,
         )
     except Exception as exc:
-        logger.warning("LLM request failed: %s", exc)
+        logger.warning("LLM request failed: %s", redact_secrets(str(exc)))
         raise RuntimeError("The language model did not answer. Please try again.") from exc
 
     if not resp.choices:
         raise RuntimeError("The language model returned an empty answer. Please try again.")
     text = (resp.choices[0].message.content or "").strip()
     usage = getattr(resp, "usage", None)
-    logger.info(
-        "LLM response (%s tokens): %.100s",
-        getattr(usage, "total_tokens", "?"),
-        text,
-    )
+    # The answer can say where the user is and what is around them.
+    logger.info("LLM answered (%s tokens)", getattr(usage, "total_tokens", "?"))
+    logger.debug("LLM answer: %s", text)
     return text
 
