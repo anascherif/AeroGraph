@@ -1,227 +1,122 @@
 "use client"
 
-import { Activity, AlertTriangle, CircleCheck, Loader2 } from "lucide-react"
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover"
+import { AlertTriangle, CircleCheck, CircleDashed, Server } from "lucide-react"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { useHealth } from "@/lib/aerograph/hooks"
 import type { Health } from "@/lib/aerograph/types"
 import { cn } from "@/lib/utils"
+import { TONE_CLASSES, type Tone } from "./status-pills"
 
-const SERVICE_LABELS: { key: keyof Health; label: string; hint: string }[] = [
-  { key: "yolo_loaded", label: "Detector", hint: "YOLO object detector" },
-  { key: "chroma_ready", label: "Memory", hint: "ChromaDB vector store" },
-  {
-    key: "clip_loaded",
-    label: "Visual search",
-    hint: "CLIP model (lazy-loads on first query, ~2 min)",
-  },
-  {
-    key: "spatial_graph_ready",
-    label: "Spatial graph",
-    hint: "Position/relationship graph",
-  },
-  {
-    key: "camera_streaming",
-    label: "Camera",
-    hint: "Live while a subscriber is connected",
-  },
-]
+interface Item {
+  key: keyof Health
+  label: string
+  hint: string
+  /** Wording when the flag is false. */
+  off: string
+}
 
-const SAFETY_LABELS: { key: keyof Health; label: string; hint: string }[] = [
+const GROUPS: { title: string; items: Item[] }[] = [
   {
-    key: "safety_monitor_ready",
-    label: "Safety monitor",
-    hint: "Body-cam distress detector + escalation state machine",
+    title: "Seeing and remembering",
+    items: [
+      { key: "yolo_loaded", label: "Object detector", hint: "Recognises things in view", off: "Not loaded" },
+      { key: "chroma_ready", label: "Memory store", hint: "Keeps past scenes", off: "Not ready" },
+      {
+        key: "clip_loaded",
+        label: "Scene search",
+        hint: "Loads on the first search, which can take about two minutes",
+        off: "Loads on first use",
+      },
+      { key: "spatial_graph_ready", label: "Spatial map", hint: "Where things are relative to each other", off: "Not ready" },
+      { key: "camera_streaming", label: "Camera", hint: "Runs while a session is open", off: "Off" },
+    ],
   },
   {
-    key: "notifier_bus_ready",
-    label: "Alert bus",
-    hint: "Telegram + WhatsApp + Twilio fan-out",
-  },
-]
-
-const CHANNEL_LABELS: { key: keyof Health; label: string; hint: string }[] = [
-  {
-    key: "telegram_enabled",
-    label: "Telegram",
-    hint: "TELEGRAM_BOT_TOKEN set",
+    title: "Safety",
+    items: [
+      { key: "safety_monitor_ready", label: "Fall and distress monitor", hint: "Watches for falls and calls for help", off: "Unavailable" },
+      { key: "notifier_bus_ready", label: "Alert sender", hint: "Sends alerts to your contacts", off: "Unavailable" },
+    ],
   },
   {
-    key: "whatsapp_enabled",
-    label: "WhatsApp",
-    hint: "Baileys bridge reachable at WHATSAPP_BRIDGE_URL",
-  },
-  {
-    key: "twilio_enabled",
-    label: "Twilio voice",
-    hint: "TWILIO_* env vars set (dry-run if absent)",
+    title: "How contacts are alerted",
+    items: [
+      { key: "telegram_enabled", label: "Telegram", hint: "Message to family on Telegram", off: "Not set up" },
+      { key: "whatsapp_enabled", label: "WhatsApp", hint: "Message to family on WhatsApp", off: "Not set up" },
+      { key: "twilio_enabled", label: "Phone call", hint: "Automated voice call", off: "Not set up" },
+    ],
   },
 ]
 
 export function HealthIndicator() {
   const { health, isLoading, reachable } = useHealth()
 
-  const state = !reachable
-    ? "offline"
-    : isLoading
-      ? "loading"
-      : "online"
+  // Check loading first: before the first response there is no data, which
+  // would otherwise read as "offline" on every page load.
+  const state: "loading" | "online" | "offline" =
+    isLoading && !health ? "loading" : reachable ? "online" : "offline"
+  const tone: Tone = state === "online" ? "ok" : state === "loading" ? "warn" : "bad"
+  const text = state === "online" ? "Online" : state === "loading" ? "Checking…" : "Offline"
 
   return (
     <Popover>
       <PopoverTrigger
-        className="flex items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm font-medium transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-        aria-label={`Backend status: ${state}. Open details.`}
+        className={cn(
+          "inline-flex min-h-9 items-center gap-2 rounded-full border bg-card px-3 text-sm transition-colors hover:bg-accent",
+          TONE_CLASSES[tone].pill,
+        )}
+        aria-label={`Backend ${text}. Show details`}
       >
-        <span className="relative flex size-2.5">
-          {state === "online" && (
-            <span className="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-60" />
-          )}
-          <span
-            className={cn(
-              "relative inline-flex size-2.5 rounded-full",
-              state === "online" && "bg-success",
-              state === "loading" && "bg-warning",
-              state === "offline" && "bg-danger",
-            )}
-          />
-        </span>
-        <span className="hidden sm:inline">
-          {state === "online"
-            ? "Backend online"
-            : state === "loading"
-              ? "Connecting…"
-              : "Backend offline"}
-        </span>
+        <Server className="size-4 shrink-0" aria-hidden />
+        <span className="text-muted-foreground">Backend</span>
+        <span className="font-semibold text-foreground">{text}</span>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-72">
-        <div className="mb-3 flex items-center gap-2">
-          <Activity className="size-4 text-primary" aria-hidden />
-          <h3 className="font-bold">Backend services</h3>
-        </div>
-        {!reachable ? (
-          <div className="flex items-start gap-2 rounded-md bg-danger/15 p-3 text-sm text-danger">
-            <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
+      <PopoverContent align="end" className="w-80" aria-labelledby="health-title">
+        <h2 id="health-title" className="text-base font-bold">
+          Backend status
+        </h2>
+        {state === "offline" ? (
+          <div className="flex items-start gap-2 rounded-lg bg-danger/15 p-3 text-sm text-foreground">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden />
             <p>
-              Cannot reach the backend. Check that the AeroGraph server is
-              running and the API URL is correct.
+              Can&apos;t reach the AeroGraph server. Check that it is running and that the
+              address under Connection settings is right.
             </p>
           </div>
+        ) : state === "loading" ? (
+          <p className="text-sm text-muted-foreground">Checking the server…</p>
         ) : (
-          <>
-            <ul className="flex flex-col gap-1.5" aria-label="Service statuses">
-              {SERVICE_LABELS.map(({ key, label, hint }) => {
-                const ok = Boolean(health?.[key])
-                return (
-                  <li
-                    key={key}
-                    className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm"
-                  >
-                    <span className="flex flex-col">
-                      <span className="font-medium">{label}</span>
-                      <span className="text-xs text-muted-foreground">
-                        {hint}
+          GROUPS.map((group) => (
+            <section key={group.title} aria-label={group.title} className="flex flex-col gap-1">
+              <h3 className="text-sm font-semibold text-muted-foreground">{group.title}</h3>
+              <ul className="flex flex-col">
+                {group.items.map(({ key, label, hint, off }) => {
+                  const ok = Boolean(health?.[key])
+                  return (
+                    <li key={key} className="flex items-start justify-between gap-3 py-1.5">
+                      <span className="flex flex-col">
+                        <span className="font-medium">{label}</span>
+                        <span className="text-sm text-muted-foreground">{hint}</span>
                       </span>
-                    </span>
-                    {isLoading ? (
-                      <Loader2
-                        className="size-4 animate-spin text-muted-foreground"
-                        aria-hidden
-                      />
-                    ) : ok ? (
-                      <span className="flex items-center gap-1 text-xs font-semibold text-success">
-                        <CircleCheck className="size-4" aria-hidden />
-                        <span className="sr-only">Ready</span>
+                      <span
+                        className={cn(
+                          "flex shrink-0 items-center gap-1 text-sm font-semibold",
+                          ok ? "text-success" : "text-muted-foreground",
+                        )}
+                      >
+                        {ok ? (
+                          <CircleCheck className="size-4" aria-hidden />
+                        ) : (
+                          <CircleDashed className="size-4" aria-hidden />
+                        )}
+                        {ok ? "Ready" : off}
                       </span>
-                    ) : (
-                      <span className="text-xs font-semibold text-muted-foreground">
-                        Idle
-                      </span>
-                    )}
-                  </li>
-                )
-              })}
-            </ul>
-
-            <div className="mb-2 mt-3 flex items-center gap-2">
-              <Activity className="size-4 text-primary" aria-hidden />
-              <h3 className="font-bold">Safety</h3>
-            </div>
-            <ul className="mb-3 flex flex-col gap-1.5" aria-label="Safety service statuses">
-              {SAFETY_LABELS.map(({ key, label, hint }) => {
-                const ok = Boolean(health?.[key])
-                return (
-                  <li
-                    key={key}
-                    className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm"
-                  >
-                    <span className="flex flex-col">
-                      <span className="font-medium">{label}</span>
-                      <span className="text-xs text-muted-foreground">
-                        {hint}
-                      </span>
-                    </span>
-                    {isLoading ? (
-                      <Loader2
-                        className="size-4 animate-spin text-muted-foreground"
-                        aria-hidden
-                      />
-                    ) : ok ? (
-                      <span className="flex items-center gap-1 text-xs font-semibold text-success">
-                        <CircleCheck className="size-4" aria-hidden />
-                        <span className="sr-only">Ready</span>
-                      </span>
-                    ) : (
-                      <span className="text-xs font-semibold text-muted-foreground">
-                        Unavailable
-                      </span>
-                    )}
-                  </li>
-                )
-              })}
-            </ul>
-
-            <div className="mb-2 flex items-center gap-2">
-              <Activity className="size-4 text-primary" aria-hidden />
-              <h3 className="font-bold">Alert channels</h3>
-            </div>
-            <ul className="flex flex-col gap-1.5" aria-label="Alert channel statuses">
-              {CHANNEL_LABELS.map(({ key, label, hint }) => {
-                const enabled = Boolean(health?.[key])
-                return (
-                  <li
-                    key={key}
-                    className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm"
-                  >
-                    <span className="flex flex-col">
-                      <span className="font-medium">{label}</span>
-                      <span className="text-xs text-muted-foreground">
-                        {hint}
-                      </span>
-                    </span>
-                    {isLoading ? (
-                      <Loader2
-                        className="size-4 animate-spin text-muted-foreground"
-                        aria-hidden
-                      />
-                    ) : enabled ? (
-                      <span className="flex items-center gap-1 text-xs font-semibold text-success">
-                        <CircleCheck className="size-4" aria-hidden />
-                        <span className="sr-only">Configured</span>
-                      </span>
-                    ) : (
-                      <span className="text-xs font-semibold text-muted-foreground">
-                        Not set
-                      </span>
-                    )}
-                  </li>
-                )
-              })}
-            </ul>
-          </>
+                    </li>
+                  )
+                })}
+              </ul>
+            </section>
+          ))
         )}
       </PopoverContent>
     </Popover>
