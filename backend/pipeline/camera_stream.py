@@ -13,12 +13,14 @@ Threads
   detections, feeds the spatial graph, keyframe index, safety monitor and
   frame observers, then broadcasts a :class:`FrameResult` to subscribers.
 
-The loop runs while a session is recording (see :meth:`start_recording`)
-or while at least one WebSocket client is subscribed, whichever is longer.
+The loop runs while a session is recording (see :meth:`start_recording`).
 Recording does not depend on a dashboard being open: the safety monitor and
-the spatial memory keep seeing frames with nobody watching. Starting and
-stopping never block the caller: a new loop waits for the previous one to
-release the camera before opening it again.
+the spatial memory keep seeing frames with nobody watching. A dashboard's
+stream subscribes to one recording session (:meth:`subscribe_to_session`)
+and is ended with a ``session_stopped`` error when that session stops, so
+it can never keep the camera on by itself. Starting and stopping never block
+the caller: a new loop waits for the previous one to release the camera
+before opening it again.
 """
 
 from __future__ import annotations
@@ -112,6 +114,16 @@ class FrameResult:
 # An "error" event is always the last item a subscriber receives.
 StreamItem = Union[FrameResult, dict]
 
+SESSION_STOPPED_CODE = "session_stopped"
+
+
+def _session_stopped_event() -> dict[str, str]:
+    return {
+        "type": "error",
+        "code": SESSION_STOPPED_CODE,
+        "detail": "This session was stopped.",
+    }
+
 
 class SubscriberQueue(queue.Queue):
     """Bounded queue that always accepts the newest item.
@@ -121,14 +133,22 @@ class SubscriberQueue(queue.Queue):
     when the queue holds nothing else. Events attached to a dropped frame
     (obstacle announcements) are carried over to the next frame the client
     does receive, so they are never lost.
+
+    An ``error`` event ends the queue: it is never dropped and everything
+    offered after it is ignored, so it is always the last item read.
     """
 
     def __init__(self, maxsize: int = SUBSCRIBER_QUEUE_SIZE) -> None:
         super().__init__(maxsize=maxsize)
         self._carried: list[dict] = []
+        self._ended = False
 
     def offer(self, item: StreamItem) -> None:
         with self.mutex:
+            if self._ended:
+                return
+            if isinstance(item, dict) and item.get("type") == "error":
+                self._ended = True
             items = self.queue
             while self.maxsize > 0 and len(items) >= self.maxsize:
                 self._drop_oldest_locked()
@@ -306,6 +326,8 @@ class CameraStream:
         # Guards subscribers, the loop thread and its stop event.
         self._lock = threading.Lock()
         self._subscribers: dict[int, SubscriberQueue] = {}
+        # Session each subscriber watches; "" for a raw tap.
+        self._subscriber_sessions: dict[int, str] = {}
         self._sub_counter = 0
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
@@ -335,28 +357,66 @@ class CameraStream:
     # Subscribers
     # ------------------------------------------------------------------
     def subscribe(self) -> tuple[int, SubscriberQueue]:
-        """Register a subscriber and start the loop if it is not running.
+        """Register a raw tap on the camera and start the loop if needed.
+
+        The camera runs for as long as a raw tap is registered, whether or
+        not a session records (tools and tests use this). Dashboards use
+        :meth:`subscribe_to_session` instead.
 
         Read :attr:`camera_state` *after* subscribing: later changes arrive
         on the queue as ``{"type": "camera", "state": ...}`` events.
         """
         with self._lock:
-            sub_id = self._sub_counter
-            self._sub_counter += 1
-            q = SubscriberQueue(maxsize=SUBSCRIBER_QUEUE_SIZE)
-            self._subscribers[sub_id] = q
-            n = len(self._subscribers)
+            sub_id, q, n = self._add_subscriber_locked("")
             self._ensure_running_locked()
         logger.info("Subscriber %d added (total: %d)", sub_id, n)
         return sub_id, q
 
+    def subscribe_to_session(
+        self, session_id: str
+    ) -> Optional[tuple[int, SubscriberQueue]]:
+        """Watch the camera on behalf of recording session ``session_id``.
+
+        Returns ``None`` if that session is not recording. Otherwise binds
+        the camera to it (detections fold into its memory from now on) and
+        returns ``(sub_id, queue)``. When the session stops, the queue gets
+        a final ``session_stopped`` error and the subscriber is dropped, so
+        it never keeps the camera on after recording ends.
+
+        The check, the binding and the registration happen under the stream
+        lock, and the session API stops the graph session before calling
+        :meth:`stop_recording`, so a stop racing this call either refuses it
+        or ends it; it can never leave a subscriber on a stopped session.
+        """
+        with self._lock:
+            if not self._is_active_session(session_id):
+                return None
+            self._session_id = session_id
+            self._recording = True
+            sub_id, q, n = self._add_subscriber_locked(session_id)
+            self._ensure_running_locked()
+        logger.info(
+            "Subscriber %d added for session %s (total: %d)", sub_id, session_id, n
+        )
+        return sub_id, q
+
+    def _add_subscriber_locked(self, session_id: str) -> tuple[int, SubscriberQueue, int]:
+        sub_id = self._sub_counter
+        self._sub_counter += 1
+        q = SubscriberQueue(maxsize=SUBSCRIBER_QUEUE_SIZE)
+        self._subscribers[sub_id] = q
+        self._subscriber_sessions[sub_id] = session_id
+        return sub_id, q, len(self._subscribers)
+
     def unsubscribe(self, sub_id: int) -> None:
         """Remove a subscriber; stop the loop if nothing else needs it.
 
-        Does not wait for the camera to be released.
+        Does not wait for the camera to be released. Removing a subscriber
+        that was already dropped (its session stopped) is harmless.
         """
         with self._lock:
             self._subscribers.pop(sub_id, None)
+            self._subscriber_sessions.pop(sub_id, None)
             n = len(self._subscribers)
             self._stop_if_idle_locked()
         logger.info("Subscriber %d removed (remaining: %d)", sub_id, n)
@@ -367,23 +427,8 @@ class CameraStream:
             return len(self._subscribers)
 
     # ------------------------------------------------------------------
-    # Session binding
+    # Recording
     # ------------------------------------------------------------------
-    def set_session(self, session_id: str) -> bool:
-        """Fold detections into ``session_id``'s spatial graph from now on.
-
-        Refuses (returns ``False``) a session that is not recording. The
-        check and the binding happen under the stream lock, and the session
-        API stops the graph session before unbinding the camera, so a
-        concurrent stop can never leave the camera bound to a stopped session.
-        """
-        with self._lock:
-            if not self._is_active_session(session_id):
-                return False
-            self._session_id = session_id
-        logger.info("Stream bound to session %s", session_id)
-        return True
-
     def start_recording(self, session_id: str) -> bool:
         """Record ``session_id`` and keep the camera running until stopped.
 
@@ -404,21 +449,35 @@ class CameraStream:
         ``next_session_id`` is another session that is still recording, or
         ``""`` if none is. With one, the camera switches to it if it was
         bound to ``session_id``. Without one, recording ends and the camera
-        stops once no subscriber is left, whichever session it was bound to.
+        stops unless a raw tap (:meth:`subscribe`) still needs it.
+
+        Subscribers watching ``session_id`` (or, when nothing records any
+        more, any session) get a final ``session_stopped`` error and are
+        dropped at once, so they cannot keep the camera running.
         """
         with self._lock:
+            ended = [
+                sub_id
+                for sub_id, sid in self._subscriber_sessions.items()
+                if sid and (sid == session_id or not next_session_id)
+            ]
+            dropped = [self._subscribers.pop(sub_id) for sub_id in ended]
+            for sub_id in ended:
+                del self._subscriber_sessions[sub_id]
             if next_session_id:
-                if self._session_id != session_id:
-                    return
-                self._session_id = next_session_id
+                if self._session_id == session_id:
+                    self._session_id = next_session_id
             else:
                 self._session_id = ""
                 self._recording = False
                 self._stop_if_idle_locked()
+        for q in dropped:
+            q.offer(_session_stopped_event())
         logger.info(
-            "Stopped recording %s%s",
+            "Stopped recording %s%s (%d stream client(s) ended)",
             session_id,
             f"; now recording {next_session_id}" if next_session_id else "",
+            len(dropped),
         )
 
     @property
@@ -509,7 +568,10 @@ class CameraStream:
             self._start_locked()
 
     def _stop_if_idle_locked(self) -> None:
-        if not self._subscribers and not self._recording:
+        # Session subscribers never count: they only exist while their
+        # session records, and must not outlive it.
+        raw_taps = any(not sid for sid in self._subscriber_sessions.values())
+        if not self._recording and not raw_taps:
             self._stop_event.set()
 
     def _start_locked(self) -> None:
@@ -605,6 +667,7 @@ class CameraStream:
 
         self._last_error = ""
         logger.info("Camera opened (%r)", self._source)
+
         def on_reader_state(state: str) -> None:
             # A reader winding down must not overwrite a newer loop's state.
             if not stop_event.is_set():

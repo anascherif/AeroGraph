@@ -222,11 +222,14 @@ def test_stopped_session_does_not_break_the_loop(tmp_path) -> None:
     sid = sg.start_session("room")["session_id"]
 
     cam = CameraStream(capture_factory=lambda _src: FakeCapture(), fps=0)
-    assert cam.set_session(sid)
-    sg.stop_session(sid)  # stopped while the camera is still bound to it
-    result = cam.process_frame(np.zeros((48, 64, 3), dtype=np.uint8))
-    assert result.frame_shape == (48, 64)
-    assert cam.get_live_snapshot()["session_id"] == sid
+    try:
+        assert cam.start_recording(sid)
+        sg.stop_session(sid)  # stopped while the camera is still bound to it
+        result = cam.process_frame(np.zeros((48, 64, 3), dtype=np.uint8))
+        assert result.frame_shape == (48, 64)
+        assert cam.get_live_snapshot()["session_id"] == sid
+    finally:
+        cam.shutdown()
 
 
 def test_stopped_session_cannot_be_bound_or_recorded(tmp_path) -> None:
@@ -238,13 +241,14 @@ def test_stopped_session_cannot_be_bound_or_recorded(tmp_path) -> None:
     sg.stop_session(sid)
 
     cam = CameraStream(capture_factory=lambda _src: FakeCapture(), fps=0)
-    assert not cam.set_session(sid)
+    assert cam.subscribe_to_session(sid) is None
     assert not cam.start_recording(sid)
+    assert cam.subscriber_count == 0
     assert cam.session_id == "" and not cam.recording and not cam.is_running
 
 
 def test_stop_race_never_leaves_recording_on(tmp_path) -> None:
-    """A stream client binding while the session stops cannot keep recording on."""
+    """A stream client joining while the session stops cannot keep it on."""
     from backend.pipeline.spatial_graph import SpatialGraph
 
     sg = SpatialGraph(sessions_dir=tmp_path)
@@ -255,10 +259,11 @@ def test_stop_race_never_leaves_recording_on(tmp_path) -> None:
             sid = sg.start_session("room")["session_id"]
             assert cam.start_recording(sid)
             barrier = threading.Barrier(2)
+            joined: list = []
 
             def bind() -> None:
                 barrier.wait()
-                cam.set_session(sid)
+                joined.append(cam.subscribe_to_session(sid))
 
             def stop() -> None:
                 barrier.wait()
@@ -272,6 +277,12 @@ def test_stop_race_never_leaves_recording_on(tmp_path) -> None:
             for t in threads:
                 t.join()
             assert not cam.recording and cam.session_id == ""
+            # Refused outright, or joined and then ended by the stop.
+            assert cam.subscriber_count == 0
+            if joined[0] is not None:
+                _, q = joined[0]
+                end = _next_of(q, lambda i: isinstance(i, dict) and i["type"] == "error")
+                assert end["code"] == "session_stopped"
     finally:
         cam.shutdown()
 
@@ -449,7 +460,7 @@ def test_recording_runs_the_camera_with_no_subscribers(tmp_path, monkeypatch) ->
     assert FakeCapture.open_now == 0
 
 
-def test_stop_recording_keeps_streaming_for_subscribers() -> None:
+def test_stop_recording_keeps_streaming_for_raw_taps() -> None:
     cam = CameraStream(capture_factory=lambda _src: FakeCapture(), fps=0)
     try:
         cam.start_recording("session_a")
@@ -535,3 +546,89 @@ def test_shutdown_stops_a_recording_camera() -> None:
     cam.shutdown()
     assert not cam.is_running and not cam.recording
     assert FakeCapture.open_now == 0
+
+
+# ---------------------------------------------------------------------------
+# Stopping a session ends the streams watching it
+# ---------------------------------------------------------------------------
+def _drain_until_error(q: queue.Queue, timeout: float = 3.0) -> dict:
+    return _next_of(q, lambda i: isinstance(i, dict) and i.get("type") == "error", timeout)
+
+
+def test_stopping_a_session_ends_its_streams_and_stops_the_camera() -> None:
+    cam = CameraStream(capture_factory=lambda _src: FakeCapture(), fps=0)
+    try:
+        assert cam.start_recording("session_a")
+        sub, q = cam.subscribe_to_session("session_a")
+        _next_of(q, lambda i: isinstance(i, FrameResult))
+
+        # The WebSocket handler has not unsubscribed yet: the camera must
+        # stop anyway, and the client is told why.
+        cam.stop_recording("session_a")
+        assert cam.subscriber_count == 0
+        assert _wait_until(lambda: not cam.is_running)
+        assert not cam.frames_flowing
+        end = _drain_until_error(q)
+        assert end == {
+            "type": "error",
+            "code": "session_stopped",
+            "detail": "This session was stopped.",
+        }
+        # Nothing follows the final error.
+        cam._broadcast({"type": "camera", "state": "connected"})
+        assert q.empty()
+        cam.unsubscribe(sub)  # the handler's own clean-up is harmless
+    finally:
+        cam.shutdown()
+    assert FakeCapture.open_now == 0
+
+
+def test_stopping_one_session_keeps_streams_of_another() -> None:
+    cam = CameraStream(capture_factory=lambda _src: FakeCapture(), fps=0)
+    try:
+        cam.start_recording("session_a")
+        cam.start_recording("session_b")
+        _, qa = cam.subscribe_to_session("session_a")
+        sub_b, qb = cam.subscribe_to_session("session_b")
+
+        cam.stop_recording("session_a", next_session_id="session_b")
+        assert _drain_until_error(qa)["code"] == "session_stopped"
+        assert cam.subscriber_count == 1 and cam.session_id == "session_b"
+        while not qb.empty():
+            qb.get_nowait()
+        assert isinstance(_next_of(qb, lambda i: True), (FrameResult, dict))
+        assert cam.is_running
+
+        cam.stop_recording("session_b")
+        assert _drain_until_error(qb)["code"] == "session_stopped"
+        assert _wait_until(lambda: not cam.is_running)
+        cam.unsubscribe(sub_b)
+    finally:
+        cam.shutdown()
+
+
+def test_stopping_a_session_ends_streams_even_without_a_camera() -> None:
+    cam = CameraStream(capture_factory=lambda _src: FakeCapture(opened=False), fps=0,
+                       reopen_backoff_s=(0.01, 0.02))
+    try:
+        assert cam.start_recording("session_a")
+        _, q = cam.subscribe_to_session("session_a")
+        assert _wait_until(lambda: cam.camera_state == "reconnecting")
+        cam.stop_recording("session_a")
+        assert _drain_until_error(q)["code"] == "session_stopped"
+        assert _wait_until(lambda: not cam.is_running)
+    finally:
+        cam.shutdown()
+
+
+def test_an_error_is_never_dropped_from_a_full_queue() -> None:
+    q = SubscriberQueue(maxsize=2)
+    for state in ("a", "b"):
+        q.offer({"type": "camera", "state": state})
+    q.offer({"type": "error", "code": "session_stopped", "detail": ""})
+    q.offer({"type": "camera", "state": "late"})
+    q.offer(FrameResult(timestamp=0.0, frame_shape=(4, 4), detections=[], roll=0,
+                        frame=np.zeros((4, 4, 3), dtype=np.uint8)))
+    items = [q.get_nowait(), q.get_nowait()]
+    assert items[-1]["type"] == "error"
+    assert q.empty()

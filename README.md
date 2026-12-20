@@ -105,6 +105,8 @@ cp .env.example .env
 uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
+**Camera source.** `CAMERA_SOURCE` takes a webcam index (`0`), a phone IP camera URL (for example `http://192.168.1.20:8080/video` from an IP Webcam app on the same Wi-Fi). The camera runs exactly while a session records; stopping the session (from any device) ends every live view watching it and turns the camera off.
+
 API docs at `http://localhost:8000/docs` (hidden once a token is set); full reference in `backend/API_REFERENCE.md`. `GET /health` shows what loaded (detector, visual search, safety channels).
 
 **Security: set an access token.** Without `AEROGRAPH_AUTH_TOKEN` the API trusts anyone who can reach it, and the server logs a warning at startup. That is not only other devices: other programs and other user accounts on the same computer can reach `localhost` too, and could read the wearer's location and camera or interfere with safety alerts. Writes and WebSockets coming from other websites in your browser are refused either way. Set a token before relying on the safety monitor:
@@ -169,7 +171,7 @@ All endpoints are versioned under `/v1`. Full schema at `/docs` and in `backend/
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/v1/session/start` | POST | Start a session; the camera starts recording |
-| `/v1/session/{id}/stop` | POST | Stop a session; the camera stops when idle |
+| `/v1/session/{id}/stop` | POST | Stop a session; its live streams end and the camera stops unless another session records |
 | `/v1/sessions` | GET | All sessions, newest first |
 | `/v1/session/{id}/objects` / `scenes` | GET | What a session remembers |
 | `/v1/session/{id}/stream` | WS | Live detections and obstacle alerts (`events`) |

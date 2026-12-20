@@ -114,7 +114,7 @@ Begin a new capture session at a named location. **The camera starts now** and k
 
 ### `POST /v1/session/{session_id}/stop`
 
-Finish a session. Persists manifest + objects to disk. If another session is still recording, the camera switches to it; otherwise the camera stops once no client is watching the stream. Stopping a session that already stopped returns it unchanged (the first `stopped_at` is kept).
+Finish a session. Persists manifest + objects to disk. Every live stream watching this session, from any client, receives a `session_stopped` error and is closed with **4009**. If another session is still recording, the camera switches to it; otherwise the camera stops, even if dashboards are still open. Stopping a session that already stopped returns it unchanged (the first `stopped_at` is kept).
 
 Sessions are saved when a scene closes and every few seconds while recording. Sessions still recording when the server shuts down are stopped and saved; sessions a killed server left recording are closed at the next start, with `stopped_at` set to the end of their last scene.
 
@@ -527,6 +527,7 @@ WebSocket. Taps into the live camera + detection loop of a recording session. Th
 **Connection:**
 - The server accepts (with subprotocol `aerograph` when offered), then closes with **4401** for a missing or wrong token, **4004** if the session does not exist or **4009** if it exists but is no longer recording. Only a recording session can take over the camera, so an old dashboard tab cannot redirect detections into a stopped session.
 - The shared camera is bound to the session; if several recording sessions are streamed, the most recent connection wins.
+- When the session is stopped (by this client or any other), the socket receives a `session_stopped` error and is closed with **4009**. A stream never keeps the camera on after recording ends.
 - Sends a status ack, then one message per processed frame (up to `AEROGRAPH_STREAM_FPS`, default 8).
 - A slow client skips frames rather than falling behind: it always receives the newest ones. Obstacle alerts (`events`) of skipped frames are moved to the next frame it receives, so none is lost.
 
@@ -592,29 +593,34 @@ Camera state (sent when frames start arriving, when an IP camera drops and comes
 { "type": "camera", "state": "reconnecting" }
 { "type": "camera", "state": "connected" }
 ```
-After `CAMERA_MAX_READ_FAILURES` empty reads (default 20) the capture is reopened with backoff from 0.5 s up to 8 s.
+After `CAMERA_MAX_READ_FAILURES` empty reads (default 20) the capture is reopened with backoff from 0.5 s up to 8 s. A camera that is not reachable is retried the same way for as long as the session records, so a missing camera shows as `reconnecting`, not as an error.
 
-Error (last message before the server closes with 1011):
+Error (always the last message; the server then closes the socket):
 ```json
 {
   "type": "error",
-  "code": "camera_unavailable",
-  "detail": "Could not open camera source 'http://192.168.1.20:8080/video'. Check CAMERA_SOURCE and that the phone camera app is running on the same network."
+  "code": "session_stopped",
+  "detail": "This session was stopped."
 }
 ```
-`code` is `camera_unavailable` or `pipeline_error`. While a session is recording, a camera that cannot be opened is retried (`camera` / `reconnecting`) instead of ending the stream with `camera_unavailable`, and a frame that fails to process is skipped; if the detection loop itself fails it restarts.
+| `code` | Close code | When |
+|--------|------------|------|
+| `session_stopped` | 4009 | The session was stopped, by this client or another one |
+| `pipeline_error` | 1011 | The detection loop failed and could not restart |
+
+A frame that fails to process is skipped, and a detection loop that fails while the session records restarts by itself.
 
 **Close codes:**
 | Code | Reason |
 |------|--------|
 | 1000 | Normal closure (client disconnected) |
-| 1011 | Camera could not be opened, or the pipeline failed (an `error` message precedes it) |
+| 1011 | The pipeline failed (a `pipeline_error` message precedes it) |
 | 4401 | Missing or wrong auth token (only when `AEROGRAPH_AUTH_TOKEN` is set) |
 | 4004 | Session not found |
-| 4009 | Session is not recording (stopped, or the server restarted since it started) |
+| 4009 | Session is not recording: stopped before the client connected (or the server restarted since it started), or stopped while connected (a `session_stopped` message precedes it) |
 
 **Notes:**
-- One `CameraStream` is shared by all connections. The camera runs while a session is recording or at least one client is connected, whichever lasts longer. Closing the dashboard never pauses recording or the safety monitor.
+- One `CameraStream` is shared by all connections. The camera runs exactly while a session is recording: opening or closing the dashboard never starts, pauses or extends recording or the safety monitor.
 
 #### Frame observers (server-side hook)
 

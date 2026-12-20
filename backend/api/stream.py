@@ -21,7 +21,7 @@ from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from starlette.concurrency import run_in_threadpool
 
 from backend.pipeline import registry
-from backend.pipeline.camera_stream import FrameResult
+from backend.pipeline.camera_stream import SESSION_STOPPED_CODE, FrameResult
 from backend.security import websocket_subprotocol
 
 logger = logging.getLogger("aerograph.api.stream")
@@ -51,7 +51,10 @@ async def session_stream(
 
     The first message is ``{"type": "status", ..., "camera": state}`` with
     the camera state (``starting``, ``connected`` or ``reconnecting``);
-    changes follow as ``{"type": "camera", "state": ...}``.
+    changes follow as ``{"type": "camera", "state": ...}``. When the session
+    is stopped (from any client) the socket gets
+    ``{"type": "error", "code": "session_stopped", ...}`` and is closed
+    with 4009.
     """
     await ws.accept(subprotocol=websocket_subprotocol(ws))
 
@@ -61,9 +64,11 @@ async def session_stream(
         return
 
     cam = registry.get_camera_stream()
-    # set_session checks that the session is still recording and binds it
-    # in one step, so a stop racing this request cannot be undone here.
-    if not cam.set_session(session_id):
+    # Checks that the session still records, binds the camera to it and
+    # registers the subscriber in one step: a stop racing this request either
+    # refuses it here or ends it with a session_stopped error below.
+    subscription = cam.subscribe_to_session(session_id)
+    if subscription is None:
         if sg.get_manifest(session_id) is None:
             await ws.close(code=WS_SESSION_NOT_FOUND, reason="Session not found")
             return
@@ -73,7 +78,7 @@ async def session_stream(
         )
         return
 
-    sub_id, sub_queue = cam.subscribe()
+    sub_id, sub_queue = subscription
     logger.info(
         "WS subscriber %d connected for session %s (include_frame=%s)",
         sub_id, session_id, include_frame,
@@ -102,7 +107,13 @@ async def session_stream(
                 continue
             await ws.send_json(item)
             if item.get("type") == "error":
-                await ws.close(code=WS_SERVER_ERROR, reason=item.get("code", "error"))
+                # The error is the last item on the queue; end the socket.
+                code = (
+                    WS_SESSION_NOT_RECORDING
+                    if item.get("code") == SESSION_STOPPED_CODE
+                    else WS_SERVER_ERROR
+                )
+                await ws.close(code=code, reason=item.get("code", "error"))
                 break
     except WebSocketDisconnect:
         logger.info("WS subscriber %d disconnected", sub_id)
