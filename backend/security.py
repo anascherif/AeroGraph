@@ -29,7 +29,8 @@ from pathlib import Path
 from typing import Iterable, Optional
 from urllib.parse import urlsplit
 
-from fastapi import HTTPException, Request, UploadFile, WebSocket
+from fastapi import HTTPException, Request, UploadFile, WebSocket, WebSocketException
+from starlette.requests import HTTPConnection
 
 from backend import config
 
@@ -68,12 +69,21 @@ def bearer_token(authorization: str) -> Optional[str]:
     return value.strip()
 
 
-async def require_auth(request: Request) -> None:
-    """FastAPI dependency: enforce the shared token when one is configured."""
+async def require_auth(conn: HTTPConnection) -> None:
+    """FastAPI dependency: enforce the shared token when one is configured.
+
+    Works for HTTP routes (``Authorization: Bearer``) and, when attached at
+    router level, for WebSocket routes too (subprotocol or ``token`` query
+    parameter, see ``websocket_authorized``).
+    """
     expected = configured_token()
     if not expected:
         return
-    supplied = bearer_token(request.headers.get("Authorization", ""))
+    if conn.scope.get("type") == "websocket":
+        if not websocket_authorized(conn):  # type: ignore[arg-type]
+            raise WebSocketException(code=4001, reason="unauthorized")
+        return
+    supplied = bearer_token(conn.headers.get("Authorization", ""))
     if supplied is None:
         raise HTTPException(
             status_code=401,
@@ -88,7 +98,7 @@ async def require_auth(request: Request) -> None:
         )
 
 
-def _offered_subprotocols(ws: WebSocket) -> list[str]:
+def _offered_subprotocols(ws: HTTPConnection) -> list[str]:
     raw = ws.headers.get("sec-websocket-protocol", "")
     return [p.strip() for p in raw.split(",") if p.strip()]
 
@@ -98,7 +108,7 @@ def websocket_subprotocol(ws: WebSocket) -> Optional[str]:
     return WS_SUBPROTOCOL if WS_SUBPROTOCOL in _offered_subprotocols(ws) else None
 
 
-def websocket_authorized(ws: WebSocket) -> bool:
+def websocket_authorized(ws: HTTPConnection) -> bool:
     """True if the WebSocket handshake carries a valid token (or none is needed).
 
     The token may arrive as an ``auth.<token>`` subprotocol (preferred) or,
