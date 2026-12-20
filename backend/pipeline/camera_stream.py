@@ -21,6 +21,9 @@ and is ended with a ``session_stopped`` error when that session stops, so
 it can never keep the camera on by itself. Starting and stopping never block
 the caller: a new loop waits for the previous one to release the camera
 before opening it again.
+
+A source that is a path to a video file (a demo or test recording) is played
+in a loop at its own frame rate instead of being "reconnected" at its end.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ from __future__ import annotations
 import base64
 import dataclasses
 import logging
+import os
 import queue
 import threading
 import time
@@ -68,6 +72,26 @@ _MAX_CARRIED_EVENTS = 32
 
 # Seconds between full tracebacks for repeated per-frame errors.
 _FRAME_ERROR_LOG_INTERVAL_S = 30.0
+
+# Playback rate for a video file that does not report a usable frame rate.
+_FILE_FALLBACK_FPS = 15.0
+_FILE_MAX_FPS = 120.0
+
+
+def is_file_source(source: int | str) -> bool:
+    """True if ``source`` is a path to an existing video file (not a URL or index)."""
+    return isinstance(source, str) and "://" not in source and os.path.isfile(source)
+
+
+def file_playback_fps(cap: Any) -> float:
+    """Native frame rate of an opened video file, or a sane fallback."""
+    try:
+        fps = float(cap.get(cv2.CAP_PROP_FPS))
+    except Exception:
+        return _FILE_FALLBACK_FPS
+    if not (0.0 < fps <= _FILE_MAX_FPS):  # also rejects NaN
+        return _FILE_FALLBACK_FPS
+    return fps
 
 
 @dataclass
@@ -203,7 +227,12 @@ def _reopen_with_backoff(
 
 
 class _LatestFrameReader(threading.Thread):
-    """Reads frames continuously and keeps only the newest one."""
+    """Reads frames continuously and keeps only the newest one.
+
+    With ``loop_fps`` set the capture is a video file: it is read at that
+    rate (a file would otherwise decode as fast as the CPU allows) and
+    rewound at its end instead of being treated as a dropped camera.
+    """
 
     def __init__(
         self,
@@ -215,6 +244,7 @@ class _LatestFrameReader(threading.Thread):
         max_failures: int = CAMERA_MAX_READ_FAILURES,
         backoff_min_s: float = CAMERA_REOPEN_BACKOFF_MIN_S,
         backoff_max_s: float = CAMERA_REOPEN_BACKOFF_MAX_S,
+        loop_fps: Optional[float] = None,
     ) -> None:
         super().__init__(name="camera-reader", daemon=True)
         self._cap = cap
@@ -224,6 +254,8 @@ class _LatestFrameReader(threading.Thread):
         self._max_failures = max(1, max_failures)
         self._backoff_min_s = backoff_min_s
         self._backoff_max_s = backoff_max_s
+        self._frame_interval = 1.0 / loop_fps if loop_fps else 0.0
+        self._loop = loop_fps is not None
 
         self._cond = threading.Condition()
         self._frame: Optional[np.ndarray] = None
@@ -249,11 +281,16 @@ class _LatestFrameReader(threading.Thread):
         # capture opens: an IP camera can accept the connection and still
         # send nothing.
         flowing = False
+        # Frames read since the file was last rewound: rewinding a file that
+        # yields nothing at all would spin forever, so that counts as failing.
+        frames_this_pass = 0
+        next_due = time.monotonic()
         try:
             while not self._stop_event.is_set():
                 ok, frame = cap.read()
                 if ok and frame is not None:
                     failures = 0
+                    frames_this_pass += 1
                     if not flowing:
                         flowing = True
                         self._on_state(CAMERA_CONNECTED)
@@ -261,6 +298,20 @@ class _LatestFrameReader(threading.Thread):
                         self._frame = frame
                         self._seq += 1
                         self._cond.notify_all()
+                    if self._frame_interval:
+                        next_due = self._pace(next_due)
+                    continue
+
+                if self._loop and frames_this_pass:
+                    frames_this_pass = 0
+                    cap = self._rewind(cap)
+                    if cap is None:
+                        # The file went away: retry like a dropped camera.
+                        self._on_state(CAMERA_RECONNECTING)
+                        flowing = False
+                        cap = self._reconnect()
+                        if cap is None:
+                            return  # stopped while waiting to reconnect
                     continue
 
                 failures += 1
@@ -284,6 +335,26 @@ class _LatestFrameReader(threading.Thread):
             with self._cond:
                 self.closed = True
                 self._cond.notify_all()
+
+    def _pace(self, next_due: float) -> float:
+        """Wait until the next file frame is due; return when the one after is."""
+        next_due += self._frame_interval
+        now = time.monotonic()
+        if next_due < now - self._frame_interval:
+            next_due = now  # fell behind (slow disk, suspend): do not race to catch up
+        else:
+            self._stop_event.wait(max(0.0, next_due - now))
+        return next_due
+
+    def _rewind(self, cap: Any) -> Any:
+        """Seek a video file back to its first frame, reopening it if seeking fails."""
+        try:
+            if cap.set(cv2.CAP_PROP_POS_FRAMES, 0):
+                return cap
+        except Exception:
+            pass
+        cap.release()
+        return None if self._stop_event.is_set() else self._reopen()
 
     def _reconnect(self) -> Any:
         cap = _reopen_with_backoff(
@@ -673,9 +744,12 @@ class CameraStream:
             if not stop_event.is_set():
                 self._on_camera_state(state)
 
+        loop_fps = file_playback_fps(cap) if is_file_source(self._source) else None
+        if loop_fps is not None:
+            logger.info("Playing video file %r in a loop at %.1f fps", self._source, loop_fps)
         reader = _LatestFrameReader(
             cap, self._open_capture, stop_event, on_reader_state,
-            **self._reader_options,
+            loop_fps=loop_fps, **self._reader_options,
         )
         reader.start()
         seq = 0

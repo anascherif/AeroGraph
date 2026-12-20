@@ -105,7 +105,7 @@ cp .env.example .env
 uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-**Camera source.** `CAMERA_SOURCE` takes a webcam index (`0`), a phone IP camera URL (for example `http://192.168.1.20:8080/video` from an IP Webcam app on the same Wi-Fi). The camera runs exactly while a session records; stopping the session (from any device) ends every live view watching it and turns the camera off.
+**Camera source.** `CAMERA_SOURCE` takes a webcam index (`0`), a phone IP camera URL (for example `http://192.168.1.20:8080/video` from an IP Webcam app on the same Wi-Fi), or a path to a video file. A video file is for demos and testing without a phone: it plays in a loop at its own frame rate, so a recorded walk-through can stand in for a live camera. The camera runs exactly while a session records; stopping the session (from any device) ends every live view watching it and turns the camera off.
 
 API docs at `http://localhost:8000/docs` (hidden once a token is set); full reference in `backend/API_REFERENCE.md`. `GET /health` shows what loaded (detector, visual search, safety channels).
 

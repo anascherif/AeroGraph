@@ -593,7 +593,7 @@ Camera state (sent when frames start arriving, when an IP camera drops and comes
 { "type": "camera", "state": "reconnecting" }
 { "type": "camera", "state": "connected" }
 ```
-After `CAMERA_MAX_READ_FAILURES` empty reads (default 20) the capture is reopened with backoff from 0.5 s up to 8 s. A camera that is not reachable is retried the same way for as long as the session records, so a missing camera shows as `reconnecting`, not as an error.
+After `CAMERA_MAX_READ_FAILURES` empty reads (default 20) the capture is reopened with backoff from 0.5 s up to 8 s. A camera that is not reachable is retried the same way for as long as the session records, so a missing camera shows as `reconnecting`, not as an error. A video file source is played in a loop at its own frame rate and never reports `reconnecting` at its end.
 
 Error (always the last message; the server then closes the socket):
 ```json

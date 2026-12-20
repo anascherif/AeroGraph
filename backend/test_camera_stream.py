@@ -632,3 +632,125 @@ def test_an_error_is_never_dropped_from_a_full_queue() -> None:
     items = [q.get_nowait(), q.get_nowait()]
     assert items[-1]["type"] == "error"
     assert q.empty()
+
+
+# ---------------------------------------------------------------------------
+# Video file sources loop instead of reconnecting
+# ---------------------------------------------------------------------------
+class FakeFileCapture(FakeCapture):
+    """A short video file: ``length`` frames, then end of file until rewound."""
+
+    def __init__(self, length: int = 5, fps: float = 200.0) -> None:
+        super().__init__()
+        self.length = length
+        self.fps = fps
+        self.pos = 0
+        self.rewinds = 0
+        self.reads = 0
+
+    def get(self, prop) -> float:
+        return self.fps if prop == cv2.CAP_PROP_FPS else 0.0
+
+    def set(self, prop, value) -> bool:
+        if prop == cv2.CAP_PROP_POS_FRAMES:
+            self.pos = int(value)
+            self.rewinds += 1
+        return True
+
+    def read(self):
+        self.reads += 1
+        if self.pos >= self.length:
+            return False, None
+        self.pos += 1
+        return True, np.full((48, 64, 3), self.pos, dtype=np.uint8)
+
+
+def test_video_file_source_loops_without_reconnecting(tmp_path) -> None:
+    video = tmp_path / "demo.mp4"
+    video.write_bytes(b"not decoded by the fake")
+    captures: list[FakeFileCapture] = []
+
+    def factory(src):
+        assert src == str(video)
+        cap = FakeFileCapture(length=5, fps=200.0)
+        captures.append(cap)
+        return cap
+
+    cam = CameraStream(str(video), capture_factory=factory, fps=0, max_read_failures=2,
+                       reopen_backoff_s=(0.01, 0.02))
+    sub, q = cam.subscribe()
+    try:
+        assert _wait_until(lambda: captures and captures[0].rewinds >= 3)
+        states = []
+        while not q.empty():
+            item = q.get_nowait()
+            if isinstance(item, dict):
+                states.append(item.get("state"))
+        assert "reconnecting" not in states
+        assert len(captures) == 1  # rewound in place, never reopened
+        assert cam.camera_state == "connected"
+    finally:
+        cam.unsubscribe(sub)
+        cam.shutdown()
+
+
+def test_video_file_is_played_at_its_own_frame_rate(tmp_path) -> None:
+    video = tmp_path / "demo.mp4"
+    video.write_bytes(b"x")
+    cap = FakeFileCapture(length=1000, fps=20.0)
+    cam = CameraStream(str(video), capture_factory=lambda _s: cap, fps=0)
+    sub, _ = cam.subscribe()
+    try:
+        assert _wait_until(lambda: cap.reads > 0)
+        start = cap.reads
+        time.sleep(0.5)
+        # About 10 frames in 0.5 s at 20 fps, not hundreds.
+        assert 5 <= cap.reads - start <= 16
+    finally:
+        cam.unsubscribe(sub)
+        cam.shutdown()
+
+
+def test_file_source_detection_and_fallback_fps(tmp_path) -> None:
+    from backend.pipeline.camera_stream import file_playback_fps, is_file_source
+
+    video = tmp_path / "clip.avi"
+    video.write_bytes(b"x")
+    assert is_file_source(str(video))
+    assert not is_file_source(0)
+    assert not is_file_source("http://192.168.1.20:8080/video")
+    assert not is_file_source(str(tmp_path / "missing.avi"))
+    assert not is_file_source(str(tmp_path))  # a directory is not a video
+
+    class NoFps:
+        def __init__(self, fps):
+            self.fps = fps
+
+        def get(self, _prop):
+            return self.fps
+
+    assert file_playback_fps(NoFps(25.0)) == 25.0
+    assert file_playback_fps(NoFps(0.0)) == 15.0
+    assert file_playback_fps(NoFps(float("nan"))) == 15.0
+    assert file_playback_fps(NoFps(10_000.0)) == 15.0
+
+
+def test_an_empty_video_file_is_retried_like_a_dropped_camera(tmp_path) -> None:
+    video = tmp_path / "empty.mp4"
+    video.write_bytes(b"x")
+    captures: list[FakeFileCapture] = []
+
+    def factory(_src):
+        cap = FakeFileCapture(length=0)
+        captures.append(cap)
+        return cap
+
+    cam = CameraStream(str(video), capture_factory=factory, fps=0, max_read_failures=3,
+                       reopen_backoff_s=(0.01, 0.02))
+    sub, q = cam.subscribe()
+    try:
+        _next_of(q, lambda i: isinstance(i, dict) and i.get("state") == "reconnecting")
+        assert _wait_until(lambda: len(captures) >= 2)
+    finally:
+        cam.unsubscribe(sub)
+        cam.shutdown()
