@@ -154,7 +154,7 @@ export interface VisualSearchResult {
     location_name: string
     objects: string // comma-joined, NOT an array
   }
-  distance: number
+  distance: number | null
 }
 
 export interface VisualSearchResponse {

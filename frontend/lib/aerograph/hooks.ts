@@ -53,16 +53,21 @@ export function useRefreshSessions() {
   )
 }
 
-export function useSessionObjects(sessionId: string | null) {
+/** Pass `live` for a session still recording, so new data keeps arriving. */
+export function useSessionObjects(sessionId: string | null, live = false) {
   const { key } = useApiConfig()
-  return useSWR(sessionId ? ["objects", key, sessionId] : null, () =>
-    getSessionObjects(sessionId as string),
+  return useSWR(
+    sessionId ? ["objects", key, sessionId] : null,
+    () => getSessionObjects(sessionId as string),
+    { refreshInterval: live ? 5000 : 0 },
   )
 }
 
-export function useSessionScenes(sessionId: string | null) {
+export function useSessionScenes(sessionId: string | null, live = false) {
   const { key } = useApiConfig()
-  return useSWR(sessionId ? ["scenes", key, sessionId] : null, () =>
-    getSessionScenes(sessionId as string),
+  return useSWR(
+    sessionId ? ["scenes", key, sessionId] : null,
+    () => getSessionScenes(sessionId as string),
+    { refreshInterval: live ? 5000 : 0 },
   )
 }

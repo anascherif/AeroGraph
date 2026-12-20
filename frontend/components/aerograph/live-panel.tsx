@@ -1,192 +1,362 @@
 "use client"
 
-import { CameraOff, Radar, Video, WifiOff } from "lucide-react"
-import { useMemo, useState } from "react"
-import { Badge } from "@/components/ui/badge"
+import { CameraOff, KeyRound, Radar, RefreshCw, WifiOff, X } from "lucide-react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
-import { ScrollArea } from "@/components/ui/scroll-area"
 import { Switch } from "@/components/ui/switch"
+import { useAnnounce } from "@/lib/aerograph/announcer"
+import {
+  countNoun,
+  describePosition,
+  type Side,
+  sideOf,
+  joinList,
+} from "@/lib/aerograph/format"
+import { useLiveFrame, useLiveStatus } from "@/lib/aerograph/live-stream"
 import { useSession } from "@/lib/aerograph/session-context"
-import { useStream } from "@/lib/aerograph/use-stream"
-import { formatConfidence } from "@/lib/aerograph/format"
+import type { Detection } from "@/lib/aerograph/types"
 import { cn } from "@/lib/utils"
-import { DetectionCanvas } from "./detection-canvas"
+import { colorForClass, DetectionCanvas } from "./detection-canvas"
 import { EmptyState } from "./empty-state"
+import { STREAM_TEXT, STREAM_TONE, TONE_CLASSES } from "./status-pills"
 
-export function LivePanel() {
-  const { active } = useSession()
-  const [showCamera, setShowCamera] = useState(false)
-  const { state, frame, fps } = useStream(
-    active?.sessionId ?? null,
-    showCamera,
-    Boolean(active),
+// Matches the backend's default capture size until the first frame arrives.
+const DEFAULT_FRAME: [number, number] = [480, 640]
+const ANNOUNCE_KEY = "aerograph:announce-live"
+
+interface ObjectGroup {
+  name: string
+  count: number
+  /** Position of the most confident instance. */
+  where: string
+  side: Side
+}
+
+function groupDetections(detections: Detection[], frame: [number, number]): ObjectGroup[] {
+  const [fh, fw] = frame
+  const best = new Map<string, { d: Detection; count: number }>()
+  for (const d of detections) {
+    const cur = best.get(d.class)
+    if (!cur) best.set(d.class, { d, count: 1 })
+    else {
+      cur.count += 1
+      if (d.confidence > cur.d.confidence) cur.d = d
+    }
+  }
+  const order: Record<Side, number> = { left: 0, ahead: 1, right: 2 }
+  return [...best.entries()]
+    .map(([name, { d, count }]) => ({
+      name,
+      count,
+      where: describePosition(d.bbox, fw, fh),
+      side: sideOf(d.bbox, fw),
+    }))
+    .sort((a, b) => order[a.side] - order[b.side] || b.count - a.count)
+}
+
+function describeScene(groups: ObjectGroup[]): string {
+  if (groups.length === 0) return "Nothing recognised in view."
+  return `In view: ${joinList(groups.map((g) => `${countNoun(g.name, g.count)} ${g.where}`))}.`
+}
+
+const WINDOW_MS = 1500
+const ANNOUNCE_EVERY_MS = 3000
+
+/**
+ * Announces objects that came into or left view, at most every few seconds.
+ * An object counts as present when it was detected in at least half of the
+ * frames of the last 1.5 s, so a single missed detection is not reported
+ * as "gone" and then "new" again.
+ */
+function useChangeAnnouncements(
+  detections: Detection[],
+  frame: [number, number],
+  hasFrame: boolean,
+  enabled: boolean,
+) {
+  const announce = useAnnounce()
+  const history = useRef<{ t: number; classes: Set<string> }[]>([])
+  const announced = useRef<Set<string> | null>(null)
+  const latest = useRef({ detections, frame })
+
+  useEffect(() => {
+    latest.current = { detections, frame }
+    if (!hasFrame) {
+      history.current = []
+      return
+    }
+    const now = performance.now()
+    history.current.push({ t: now, classes: new Set(detections.map((d) => d.class)) })
+    while (history.current.length && now - history.current[0].t > WINDOW_MS) {
+      history.current.shift()
+    }
+  }, [detections, frame, hasFrame])
+
+  useEffect(() => {
+    if (!enabled) {
+      announced.current = null
+      return
+    }
+    const id = setInterval(() => {
+      const h = history.current
+      if (h.length === 0) return
+      const seen = new Map<string, number>()
+      for (const entry of h) for (const c of entry.classes) seen.set(c, (seen.get(c) ?? 0) + 1)
+      const stable = new Set([...seen].filter(([, n]) => n * 2 >= h.length).map(([c]) => c))
+
+      const groups = groupDetections(latest.current.detections, latest.current.frame)
+      const previous = announced.current
+      announced.current = stable
+      if (previous === null) {
+        // First report after opening the tab: a summary rather than a diff.
+        if (stable.size) announce(describeScene(groups.filter((g) => stable.has(g.name))))
+        return
+      }
+      const added = groups.filter((g) => stable.has(g.name) && !previous.has(g.name))
+      const gone = [...previous].filter((c) => !stable.has(c))
+      const parts: string[] = []
+      if (added.length)
+        parts.push(`New: ${joinList(added.map((g) => `${countNoun(g.name, g.count)} ${g.where}`))}.`)
+      if (gone.length) parts.push(`Gone: ${joinList(gone)}.`)
+      if (parts.length) announce(parts.join(" "))
+    }, ANNOUNCE_EVERY_MS)
+    return () => clearInterval(id)
+  }, [enabled, announce])
+}
+
+export function LivePanel({ visible }: { visible: boolean }) {
+  const { active, setActive } = useSession()
+  const { state, retryInSeconds, retry, showCamera, setShowCamera } = useLiveStatus()
+  const { frame, fps } = useLiveFrame()
+  const [announceChanges, setAnnounceChanges] = useState(true)
+
+  useEffect(() => {
+    try {
+      setAnnounceChanges(window.localStorage.getItem(ANNOUNCE_KEY) !== "0")
+    } catch {
+      // keep the default
+    }
+  }, [])
+
+  const updateAnnounce = (on: boolean) => {
+    setAnnounceChanges(on)
+    try {
+      window.localStorage.setItem(ANNOUNCE_KEY, on ? "1" : "0")
+    } catch {
+      // not persisted
+    }
+  }
+
+  const detections = useMemo(() => frame?.detections ?? [], [frame])
+  const frameShape = frame?.frame_shape ?? DEFAULT_FRAME
+  const groups = useMemo(() => groupDetections(detections, frameShape), [detections, frameShape])
+
+  useChangeAnnouncements(
+    detections,
+    frameShape,
+    state === "open" && frame != null,
+    visible && announceChanges && state === "open",
   )
-
-  const detections = frame?.detections ?? []
-  const frameShape: [number, number] = frame?.frame_shape ?? [720, 1280]
-
-  const counts = useMemo(() => {
-    const map = new Map<string, number>()
-    for (const d of detections) map.set(d.class, (map.get(d.class) ?? 0) + 1)
-    return [...map.entries()].sort((a, b) => b[1] - a[1])
-  }, [detections])
 
   if (!active) {
     return (
       <EmptyState
         icon={Radar}
-        title="No active session"
-        description="Start a walking session above to begin live object detection. The camera starts automatically when you connect."
+        title="No session running"
+        description="Start a walking session above. The camera turns on and what it sees appears here."
+        action={
+          <Button onClick={() => document.getElementById("location-name")?.focus()}>
+            Name your location
+          </Button>
+        }
       />
     )
   }
 
-  const connLabel: Record<string, string> = {
-    idle: "Idle",
-    connecting: "Connecting…",
-    open: "Live",
-    closed: "Disconnected",
-    not_found: "Session not found",
-    error: "Connection error",
-  }
+  const tone = STREAM_TONE[state]
+  const [fh, fw] = frameShape
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
-      <div className="flex flex-col gap-3">
+    <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
+      <section aria-labelledby="live-view-title" className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Badge
-              variant="outline"
+          <h3 id="live-view-title" className="sr-only">
+            Camera view
+          </h3>
+          <div className="flex items-center gap-3">
+            <span
               className={cn(
-                "gap-1.5 border-transparent px-2.5 py-1 text-sm",
-                state === "open" && "bg-success/15 text-success",
-                (state === "connecting" || state === "idle") &&
-                  "bg-warning/15 text-warning",
-                (state === "closed" ||
-                  state === "not_found" ||
-                  state === "error") &&
-                  "bg-danger/15 text-danger",
+                "inline-flex min-h-9 items-center gap-2 rounded-full border bg-card px-3 text-sm font-semibold",
+                TONE_CLASSES[tone].pill,
               )}
             >
               <span
                 className={cn(
-                  "size-2 rounded-full",
-                  state === "open" && "animate-pulse bg-success",
-                  (state === "connecting" || state === "idle") && "bg-warning",
-                  (state === "closed" ||
-                    state === "not_found" ||
-                    state === "error") &&
-                    "bg-danger",
+                  "size-2.5 rounded-full",
+                  TONE_CLASSES[tone].dot,
+                  state === "open" && "animate-pulse motion-reduce:animate-none",
                 )}
                 aria-hidden
               />
-              {connLabel[state]}
-            </Badge>
+              {STREAM_TEXT[state]}
+              {state === "reconnecting" && retryInSeconds != null && (
+                <span className="font-normal text-muted-foreground">in {retryInSeconds}s</span>
+              )}
+            </span>
             {state === "open" && (
-              <span className="font-mono text-sm text-muted-foreground tabular-nums">
-                {fps} fps · frame #{frame?.roll ?? 0}
+              <span className="text-sm text-muted-foreground tabular-nums">
+                {fps} updates a second
               </span>
             )}
           </div>
-          <div className="flex items-center gap-2">
-            <Switch
-              id="show-camera"
-              checked={showCamera}
-              onCheckedChange={setShowCamera}
-            />
-            <Label htmlFor="show-camera" className="cursor-pointer text-sm">
-              {showCamera ? (
-                <span className="flex items-center gap-1.5">
-                  <Video className="size-4" aria-hidden /> Camera feed
-                </span>
-              ) : (
-                <span className="flex items-center gap-1.5">
-                  <Radar className="size-4" aria-hidden /> Radar view
-                </span>
-              )}
+          <div className="flex items-center gap-3">
+            <Switch id="show-camera" checked={showCamera} onCheckedChange={setShowCamera} />
+            <Label htmlFor="show-camera" className="cursor-pointer text-base">
+              Show camera image
             </Label>
           </div>
         </div>
 
-        <div className="relative aspect-video overflow-hidden rounded-xl border border-border bg-[oklch(0.13_0.012_248)]">
-          {state === "not_found" || state === "error" ? (
-            <div className="flex size-full flex-col items-center justify-center gap-2 text-danger">
-              <WifiOff className="size-8" aria-hidden />
-              <p className="font-semibold">
-                {state === "not_found"
-                  ? "Session not found on backend"
-                  : "Stream connection failed"}
-              </p>
-            </div>
+        <div
+          className="relative mx-auto min-h-72 w-full max-h-[70vh] overflow-hidden rounded-2xl border border-border bg-[oklch(0.13_0.012_248)]"
+          style={{ aspectRatio: `${fw} / ${fh}` }}
+        >
+          {state === "not_found" || state === "unauthorized" ? (
+            <StreamProblem
+              icon={state === "unauthorized" ? KeyRound : WifiOff}
+              title={
+                state === "unauthorized"
+                  ? "The server refused the access token"
+                  : "The server no longer has this session"
+              }
+              description={
+                state === "unauthorized"
+                  ? "Check the access token under Connection settings, then try again."
+                  : "It may have restarted, or the session was ended from another device."
+              }
+            >
+              <Button variant="outline" onClick={retry}>
+                <RefreshCw aria-hidden /> Try again
+              </Button>
+              {state === "not_found" && (
+                <Button variant="destructive" onClick={() => setActive(null)}>
+                  <X aria-hidden /> Forget this session
+                </Button>
+              )}
+            </StreamProblem>
+          ) : state === "reconnecting" ? (
+            <StreamProblem
+              icon={WifiOff}
+              title="Lost the connection to the camera"
+              description="Retrying automatically. Check that the server is running."
+            >
+              <Button variant="outline" onClick={retry}>
+                <RefreshCw aria-hidden /> Retry now
+              </Button>
+            </StreamProblem>
           ) : showCamera ? (
             frame?.frame_b64 ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={`data:image/jpeg;base64,${frame.frame_b64}`}
-                alt={`Live camera frame with ${detections.length} detected objects`}
+                alt={describeScene(groups)}
                 className="size-full object-contain"
               />
             ) : (
               <div className="flex size-full flex-col items-center justify-center gap-2 text-muted-foreground">
                 <CameraOff className="size-8" aria-hidden />
-                <p>Waiting for camera frames…</p>
+                <p>Waiting for the camera image…</p>
               </div>
             )
           ) : (
-            <DetectionCanvas detections={detections} frameShape={frameShape} />
+            <DetectionCanvas
+              detections={detections}
+              frameShape={frameShape}
+              label={`Map of detected objects. ${describeScene(groups)}`}
+            />
           )}
-          <div className="pointer-events-none absolute left-3 top-3 rounded-md bg-background/70 px-2 py-1 font-mono text-xs text-muted-foreground backdrop-blur">
-            {frameShape[1]}×{frameShape[0]}
-          </div>
         </div>
-      </div>
-
-      <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
-        <div className="flex items-center justify-between">
-          <h3 className="font-bold">Detected now</h3>
-          <Badge variant="secondary">{detections.length}</Badge>
-        </div>
-        <p className="sr-only" aria-live="polite">
-          {counts.length
-            ? `Detecting ${counts.map(([c, n]) => `${n} ${c}`).join(", ")}`
-            : "No objects detected"}
+        <p className="text-sm text-muted-foreground">
+          Dashed lines split the view into left, ahead and right.
         </p>
-        {counts.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted-foreground">
-            No objects in view.
+      </section>
+
+      <section
+        aria-labelledby="in-view-title"
+        className="flex h-fit flex-col gap-4 rounded-2xl border border-border bg-card p-5"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <h3 id="in-view-title" className="text-lg font-bold">
+            In view now
+          </h3>
+          <span className="text-sm text-muted-foreground">
+            {groups.length === 0 ? "Nothing" : `${groups.length} kind${groups.length === 1 ? "" : "s"}`}
+          </span>
+        </div>
+
+        {groups.length === 0 ? (
+          <p className="py-6 text-center text-base text-muted-foreground">
+            {state === "open" ? "Nothing recognised right now." : "Waiting for the camera…"}
           </p>
         ) : (
-          <ScrollArea className="h-[360px] pr-3">
-            <ul className="flex flex-col gap-1.5">
-              {counts.map(([cls, n]) => (
-                <li
-                  key={cls}
-                  className="flex items-center justify-between rounded-md bg-secondary/60 px-3 py-2"
-                >
-                  <span className="font-medium capitalize">{cls}</span>
-                  <Badge variant="outline">×{n}</Badge>
-                </li>
-              ))}
-            </ul>
-            <div className="mt-3 border-t border-border pt-3">
-              <h4 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                Confidence
-              </h4>
-              <ul className="flex flex-col gap-1">
-                {detections.slice(0, 12).map((d, i) => (
-                  <li
-                    key={`${d.class}-${i}`}
-                    className="flex items-center justify-between font-mono text-xs text-muted-foreground"
-                  >
-                    <span className="capitalize">{d.class}</span>
-                    <span>{formatConfidence(d.confidence)}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </ScrollArea>
+          <ul className="flex max-h-[26rem] flex-col gap-2 overflow-y-auto">
+            {groups.map((g) => (
+              <li
+                key={g.name}
+                className="flex items-center gap-3 rounded-xl bg-secondary/60 px-3 py-2.5"
+              >
+                <span
+                  className="size-3 shrink-0 rounded-full"
+                  style={{ backgroundColor: colorForClass(g.name) }}
+                  aria-hidden
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block font-semibold capitalize">
+                    {g.count > 1 ? countNoun(g.name, g.count) : g.name}
+                  </span>
+                  <span className="block text-sm text-muted-foreground">{g.where}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
         )}
-      </div>
+
+        <div className="flex items-start justify-between gap-3 border-t border-border pt-4">
+          <Label htmlFor="announce-changes" className="block cursor-pointer text-base">
+            Announce changes
+            <span className="mt-1 block text-sm font-normal text-muted-foreground">
+              Screen readers hear what appears or leaves, every few seconds.
+            </span>
+          </Label>
+          <Switch
+            id="announce-changes"
+            checked={announceChanges}
+            onCheckedChange={updateAnnounce}
+          />
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function StreamProblem({
+  icon: Icon,
+  title,
+  description,
+  children,
+}: {
+  icon: typeof WifiOff
+  title: string
+  description: string
+  children: React.ReactNode
+}) {
+  return (
+    <div className="flex size-full flex-col items-center justify-center gap-3 p-6 text-center">
+      <Icon className="size-9 text-danger" aria-hidden />
+      <p className="text-lg font-bold">{title}</p>
+      <p className="max-w-sm text-muted-foreground">{description}</p>
+      <div className="flex flex-wrap justify-center gap-2">{children}</div>
     </div>
   )
 }
