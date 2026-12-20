@@ -3,23 +3,19 @@
 import { useCallback, useEffect, useId, useState, type FormEvent } from "react"
 import {
   CircleCheck,
+  History,
   Loader2,
   Plus,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Trash2,
+  UserPlus,
   Zap,
 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card"
+import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -31,6 +27,7 @@ import {
   getSafetyContacts,
   getSafetyIncidents,
 } from "@/lib/aerograph/client"
+import { useAnnounce } from "@/lib/aerograph/announcer"
 import { formatDateTime, relativeTime } from "@/lib/aerograph/format"
 import { useHealth } from "@/lib/aerograph/hooks"
 import {
@@ -46,10 +43,26 @@ import {
   type SafetyContextValue,
 } from "@/lib/aerograph/safety-provider"
 import type { SafetyChannel, SafetyContact } from "@/lib/aerograph/types"
+import { EmptyState } from "./empty-state"
 
 function errorMessage(e: unknown): string {
   if (e instanceof ApiError || e instanceof Error) return e.message
   return String(e)
+}
+
+/** Card title as an h3, under the panel's h2. */
+function CardHeading({ children, className }: { children: React.ReactNode; className?: string }) {
+  return <h3 className={cn("text-lg font-bold leading-snug", className)}>{children}</h3>
+}
+
+function Spinner({ label }: { label: string }) {
+  return (
+    <Loader2
+      className="mx-auto size-6 animate-spin text-muted-foreground motion-reduce:animate-none"
+      role="img"
+      aria-label={label}
+    />
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -102,11 +115,17 @@ const TONE_CLASS = {
 function StatusTab() {
   const safety = useSafety()
   const { health } = useHealth()
-  const { state, status, live, reachable, deadline } = safety
+  const { state, status, live, reachable, deadline, connection } = safety
   const seconds = useCountdown(deadline)
   const copy = STATE_COPY[state]
   const [busy, setBusy] = useState<"" | "test" | "okay">("")
   const [message, setMessage] = useState("")
+  const announce = useAnnounce()
+
+  const report = (text: string) => {
+    setMessage(text)
+    announce(text)
+  }
 
   const run = async (kind: "test" | "okay") => {
     setBusy(kind)
@@ -117,10 +136,10 @@ function StatusTab() {
         setMessage("Test started. Answer within the countdown to cancel it.")
       } else {
         const cancelled = await safety.sayOkay()
-        setMessage(cancelled ? "Alert cancelled." : "There was nothing to cancel.")
+        report(cancelled ? "Alert cancelled." : "There was nothing to cancel.")
       }
     } catch (e) {
-      setMessage(errorMessage(e))
+      report(errorMessage(e))
     } finally {
       setBusy("")
     }
@@ -130,23 +149,30 @@ function StatusTab() {
     <div className="grid gap-4 lg:grid-cols-2">
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center justify-between gap-2">
-            <span>Safety monitor</span>
+          <div className="flex items-center justify-between gap-2">
+            <CardHeading>Safety monitor</CardHeading>
             <span
               className={cn(
-                "text-xs font-normal",
+                "text-sm",
                 live ? "text-success" : reachable ? "text-muted-foreground" : "text-danger",
               )}
             >
-              {live ? "Live" : reachable ? "Updating every 2 s" : "Offline"}
+              {live
+                ? "Live"
+                : connection === "unauthorized"
+                  ? "Access denied"
+                  : reachable
+                    ? "Updating every 2 s"
+                    : "Offline"}
             </span>
-          </CardTitle>
+          </div>
           <CardDescription>
             Detects a likely fall from the body camera and checks in before alerting family.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div aria-live="polite">
+          {/* Not a live region: the safety banner announces checks. */}
+          <div>
             <p className={cn("text-2xl font-bold", TONE_CLASS[copy.tone])}>
               {state === "monitoring" ? (
                 <ShieldCheck className="mr-2 inline size-6 align-[-4px]" aria-hidden />
@@ -197,7 +223,7 @@ function StatusTab() {
       <div className="space-y-4">
         <Card>
           <CardHeader>
-            <CardTitle>Try it</CardTitle>
+            <CardHeading>Try it</CardHeading>
             <CardDescription>
               Runs the real check without waiting for a fall. If nobody answers, contacts get a
               message clearly marked as a test.
@@ -210,7 +236,7 @@ function StatusTab() {
               className="w-full"
             >
               {busy === "test" ? (
-                <Loader2 className="size-4 animate-spin" aria-hidden />
+                <Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />
               ) : (
                 <Zap className="size-4" aria-hidden />
               )}
@@ -225,7 +251,7 @@ function StatusTab() {
               <CircleCheck className="size-4" aria-hidden />
               I'm okay
             </Button>
-            <p aria-live="polite" className="min-h-5 text-sm text-muted-foreground">
+            <p className="min-h-5 text-sm text-muted-foreground">
               {message}
             </p>
           </CardContent>
@@ -258,7 +284,7 @@ function ChannelsCard() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Alert channels</CardTitle>
+        <CardHeading>Alert channels</CardHeading>
         <CardDescription>
           An alert only counts as sent when at least one message is delivered.
         </CardDescription>
@@ -413,18 +439,22 @@ function ContactsTab() {
     <div className="grid gap-4 lg:grid-cols-2">
       <Card>
         <CardHeader>
-          <CardTitle>Emergency contacts</CardTitle>
+          <CardHeading>Emergency contacts</CardHeading>
           <CardDescription>
             These people are messaged if you do not answer a safety check, or ask for help.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
           {loading ? (
-            <Loader2 className="mx-auto size-6 animate-spin text-muted-foreground" aria-label="Loading contacts" />
-          ) : contacts.length === 0 ? (
-            <p className="rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-sm">
-              No contacts yet. Until you add one, an alert cannot reach anybody.
-            </p>
+            <Spinner label="Loading contacts" />
+          ) : contacts.length === 0 && !listError ? (
+            <EmptyState
+              icon={UserPlus}
+              title="No contacts yet"
+              level={4}
+              compact
+              description="Until you add one, an alert cannot reach anybody."
+            />
           ) : (
             <ul className="space-y-2">
               {contacts.map((c) => (
@@ -487,7 +517,7 @@ function ContactsTab() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Add a contact</CardTitle>
+          <CardHeading>Add a contact</CardHeading>
           <CardDescription>Choose how to reach them, then fill in what that needs.</CardDescription>
         </CardHeader>
         <CardContent>
@@ -557,7 +587,7 @@ function ContactsTab() {
             </p>
             <Button type="submit" disabled={saving}>
               {saving ? (
-                <Loader2 className="size-4 animate-spin" aria-hidden />
+                <Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />
               ) : (
                 <Plus className="size-4" aria-hidden />
               )}
@@ -592,7 +622,8 @@ function IncidentsTab() {
     setError("")
     try {
       const data = await getSafetyIncidents(50)
-      setIncidents([...(data.incidents as unknown as SafetyIncidentRecord[])].reverse())
+      // The server lists oldest first.
+      setIncidents([...data.incidents].reverse())
     } catch (e) {
       setError(errorMessage(e))
     } finally {
@@ -608,22 +639,43 @@ function IncidentsTab() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center justify-between">
-          <span>Incident log</span>
+        <div className="flex items-center justify-between gap-2">
+          <CardHeading>Incident log</CardHeading>
           <Button variant="ghost" size="sm" onClick={() => void load()} disabled={loading}>
-            <RefreshCw className={cn("size-4", loading && "animate-spin")} aria-hidden />
+            <RefreshCw
+              className={cn("size-4", loading && "animate-spin motion-reduce:animate-none")}
+              aria-hidden
+            />
             Refresh
           </Button>
-        </CardTitle>
+        </div>
         <CardDescription>Every safety check, newest first, and how it ended.</CardDescription>
       </CardHeader>
       <CardContent>
         {error ? (
-          <p role="alert" className="text-sm text-danger">{error}</p>
+          <EmptyState
+            icon={ShieldAlert}
+            tone="error"
+            title="Couldn't load the incident log"
+            level={4}
+            compact
+            description={error}
+            action={
+              <Button variant="outline" onClick={() => void load()}>
+                <RefreshCw aria-hidden /> Try again
+              </Button>
+            }
+          />
         ) : loading && incidents.length === 0 ? (
-          <Loader2 className="mx-auto size-6 animate-spin text-muted-foreground" aria-label="Loading incidents" />
+          <Spinner label="Loading incidents" />
         ) : incidents.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No safety checks yet.</p>
+          <EmptyState
+            icon={History}
+            title="No safety checks yet"
+            level={4}
+            compact
+            description="Every check, real or test, is listed here with how it ended."
+          />
         ) : (
           <ul className="space-y-2">
             {incidents.map((inc) => {
