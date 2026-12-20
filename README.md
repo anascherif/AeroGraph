@@ -33,7 +33,7 @@ Built for the [Assistive Innovation Challenge 2026](https://devpost.com).
 
 - **Recording does not need the dashboard.** The camera starts with a session and keeps running until it stops, so memory, obstacle alerts and the safety monitor work with the dashboard closed.
 - **CPU only, zero budget.** YOLO11n (ONNX) for detection, CLIP + ChromaDB for visual search, all local. The only network services are free tiers: NVIDIA NIM for the language model and Groq for speech-to-text. Without either key the app still runs, answering from memory and transcribing with local faster-whisper if it is installed.
-- **Locked down when shared.** One token (`AEROGRAPH_AUTH_TOKEN`) protects every endpoint and WebSocket, ids are validated before they touch the disk, uploads are size-capped, CORS is limited to the dashboard's origins, and logs keep out transcripts, answers, tokens and phone numbers.
+- **Locked down when shared.** One token (`AEROGRAPH_AUTH_TOKEN`) protects every endpoint and WebSocket, writes and WebSockets from other websites are refused, ids are validated before they touch the disk, oversized bodies are refused before they are read, CORS is limited to the dashboard's origins, and logs keep out transcripts, answers, tokens and phone numbers.
 
 ---
 
@@ -105,12 +105,15 @@ cp .env.example .env
 uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-API docs at `http://localhost:8000/docs`; full reference in `backend/API_REFERENCE.md`. `GET /health` shows what loaded (detector, visual search, safety channels).
+API docs at `http://localhost:8000/docs` (hidden once a token is set); full reference in `backend/API_REFERENCE.md`. `GET /health` shows what loaded (detector, visual search, safety channels).
 
-**Using it from a phone or another computer.** Start uvicorn with `--host 0.0.0.0`, then in `.env`:
+**Security: set an access token.** Without `AEROGRAPH_AUTH_TOKEN` the API trusts anyone who can reach it, and the server logs a warning at startup. That is not only other devices: other programs and other user accounts on the same computer can reach `localhost` too, and could read the wearer's location and camera or interfere with safety alerts. Writes and WebSockets coming from other websites in your browser are refused either way. Set a token before relying on the safety monitor:
 
-1. Set `AEROGRAPH_AUTH_TOKEN` (generate one with `python -c "import secrets; print(secrets.token_hex(24))"`) and paste the same token in the dashboard's API settings.
-2. Add the dashboard's address to `AEROGRAPH_CORS_ORIGINS`, e.g. `http://192.168.1.20:3000`.
+1. Generate one: `python -c "import secrets; print(secrets.token_hex(24))"`.
+2. Put it in `.env` as `AEROGRAPH_AUTH_TOKEN=<token>` and restart the backend.
+3. Paste the same token in the dashboard's Connection settings.
+
+**Using it from a phone or another computer.** Start uvicorn with `--host 0.0.0.0`, set the token as above, and add the dashboard's address to `AEROGRAPH_CORS_ORIGINS`, e.g. `http://192.168.1.20:3000`. Only listed origins may send writes or open WebSockets.
 
 ### 2. Frontend (companion dashboard)
 
@@ -149,7 +152,8 @@ Set `TWILIO_SID`, `TWILIO_TOKEN` and `TWILIO_FROM`. Without them the channel is 
 | Variable | Default | What it does |
 |----------|---------|--------------|
 | `AEROGRAPH_AUTH_TOKEN` | empty | Token for every `/v1` endpoint and WebSocket |
-| `AEROGRAPH_CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Dashboard origins allowed to call the API |
+| `AEROGRAPH_CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Dashboard origins allowed to call the API, send writes and open WebSockets |
+| `AEROGRAPH_MAX_BODY_BYTES` | `12582912` (12 MB) | Largest request body accepted; bigger ones are refused before they are read |
 | `AEROGRAPH_SERVER_SPEECH` | `0` | `1` also speaks urgent obstacle alerts on the backend computer |
 | `AEROGRAPH_USER_NAME` | empty | Name used in alerts to contacts |
 | `AEROGRAPH_VISUAL_SEARCH` | `1` | `0` skips CLIP + ChromaDB to save RAM |
@@ -199,7 +203,9 @@ MONITORING ──(candidate fires)──► CONFIRMING ──(no answer in 30s, 
                                        └──────── "I'm okay" (voice or button) ──────────────────┘
 ```
 
-Once escalation has started it cannot be cancelled: messages may already be on their way. An alert only counts as sent when at least one message was actually delivered.
+**Answers.** Cancelling a real alert by mistake is the worst outcome, so only a clear "I'm okay" with nothing that negates or hedges it cancels ("I don't think I'm okay", "I'm far from okay" and "yeah no" escalate; "good morning" or "I'm sort of okay" keep waiting). Words of distress escalate at once, while "I'm okay, no need to call" still cancels. English, French and Tunisian Arabic answers are understood.
+
+Once escalation has started it cannot be cancelled: messages may already be on their way. Every contact and channel is sent in parallel with its own time limit, and an alert only counts as sent when at least one message was actually delivered; a send that ran out of time is recorded as possibly delivered, not as failed. The wearer always hears how it ended. If they then say they're okay, they hear that help is on the way and, when a text channel reached someone, can say "tell my contacts I'm okay" (or press the dashboard button) to send those contacts a short update.
 
 The confirmation worker runs in a daemon thread and is wrapped in a try/finally watchdog so an unhandled exception recovers to COOLDOWN — the monitor never wedges in CONFIRMING.
 

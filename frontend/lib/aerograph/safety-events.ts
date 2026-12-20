@@ -29,6 +29,18 @@ export interface ChannelCounts {
   sent: number
   failed: number
   skipped: number
+  /** Ran out of time; the message may still have arrived. */
+  timed_out?: number
+}
+
+/** After an alert went out: can the "they're okay" update be sent? */
+export interface SafetyFollowUp {
+  incident_id: string
+  /** The alert itself is still being sent. */
+  pending: boolean
+  /** An update can be sent (now, or as soon as the alert finishes). */
+  available: boolean
+  sent: boolean
 }
 
 /** GET /v1/safety/status and the WebSocket snapshot. */
@@ -49,6 +61,8 @@ export interface SafetyStatusSnapshot {
   brightness_baseline: number
   current_incident_id: string | null
   is_test: boolean
+  /** Present for 30 minutes after an alert went out. */
+  follow_up?: SafetyFollowUp | null
   /** Only when the monitor failed to start (state "disabled"). */
   detail?: string
 }
@@ -64,6 +78,7 @@ export interface SafetyIncidentRecord {
   is_test?: boolean
   note?: string
   channels?: Record<string, ChannelCounts>
+  follow_up?: { sent_at: number; delivered: number }
 }
 
 interface EventBase {
@@ -107,6 +122,7 @@ export type SafetyEvent =
       incident_id: string
       outcome: SafetyOutcome
       delivered: number
+      timed_out?: number
       channels: Record<string, ChannelCounts>
     })
   | (EventBase & {
@@ -114,6 +130,13 @@ export type SafetyEvent =
       incident_id: string
       outcome: SafetyOutcome
       heard_text: string
+    })
+  | (EventBase & { type: "follow_up_offered"; incident_id: string; available: boolean })
+  | (EventBase & {
+      type: "all_clear"
+      incident_id: string
+      delivered: number
+      channels: Record<string, ChannelCounts>
     })
   | (EventBase & { type: "ping" })
 
@@ -127,6 +150,8 @@ const EVENT_TYPES = new Set<SafetyEvent["type"]>([
   "escalating",
   "escalated",
   "cancelled",
+  "follow_up_offered",
+  "all_clear",
   "ping",
 ])
 
@@ -176,9 +201,22 @@ export function outcomeTone(outcome: string): "good" | "bad" | "neutral" {
 
 const BACKOFF_START_MS = 1000
 const BACKOFF_MAX_MS = 30000
+/** The server closes with this when the safety monitor is not running. */
+const WS_MONITOR_UNAVAILABLE = 4005
+/** The server refused this page's origin (AEROGRAPH_CORS_ORIGINS). */
+const WS_ORIGIN_REFUSED = 4403
 
-/** "unauthorized": the server refused the token; no retry until it changes. */
-export type SafetyConnection = "connecting" | "open" | "closed" | "unauthorized"
+/**
+ * "unauthorized": the server refused the token or this page's origin.
+ * "unavailable": the safety monitor is not running on the server.
+ * Neither is retried until the connection settings change.
+ */
+export type SafetyConnection =
+  | "connecting"
+  | "open"
+  | "closed"
+  | "unauthorized"
+  | "unavailable"
 
 export interface UseSafetyEventsResult {
   connection: SafetyConnection
@@ -190,8 +228,11 @@ export interface UseSafetyEventsResult {
  *
  * Reconnects back off exponentially (1 s doubling to 30 s, with jitter),
  * retry at once when the tab becomes visible or the network returns, and
- * start over when the backend URL or access token changes. A refused token
- * stops the retries until the token changes.
+ * start over when the backend URL or access token changes. The backoff only
+ * resets once the server has sent a message, so a server that accepts and
+ * then closes at once is not hammered. A refused token or origin, or a
+ * server without a safety monitor, stops the retries until the settings
+ * change.
  */
 export function useSafetyEvents(
   onEvent?: (evt: SafetyEvent) => void,
@@ -232,22 +273,30 @@ export function useSafetyEvents(
         return
       }
       ws = socket
-      socket.onopen = () => {
-        if (ws !== socket) return
-        attempt = 0
-        setConnection("open")
-      }
+      let heard = false
       socket.onmessage = (msg) => {
         if (ws !== socket || typeof msg.data !== "string") return
+        if (!heard) {
+          // A rejected socket is accepted and closed straight away, so only
+          // a first message proves the connection works.
+          heard = true
+          attempt = 0
+          setConnection("open")
+        }
         const evt = parseSafetyEvent(msg.data)
         if (evt && evt.type !== "ping") onEventRef.current?.(evt)
       }
       socket.onclose = (event) => {
         if (ws !== socket) return
         ws = null
-        if (WS_AUTH_CLOSE_CODES.has(event.code)) {
+        if (WS_AUTH_CLOSE_CODES.has(event.code) || event.code === WS_ORIGIN_REFUSED) {
           refused = true
           setConnection("unauthorized")
+          return
+        }
+        if (event.code === WS_MONITOR_UNAVAILABLE) {
+          refused = true
+          setConnection("unavailable")
           return
         }
         setConnection("closed")

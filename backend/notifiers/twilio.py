@@ -48,12 +48,26 @@ class TwilioNotifier:
 
     name = "twilio"
 
+    def follow_up_ready(self) -> bool:
+        return False
+
     async def send(
         self,
         contacts: list[Contact],
         payload: AlertPayload,
     ) -> list[SendResult]:
         targets = filter_contacts_for_channel(contacts, "call")
+
+        if payload.is_follow_up:
+            # A second phone call to say "never mind" would alarm more than
+            # it reassures; text channels carry the update.
+            return [
+                SendResult(
+                    notifier=self.name, contact_id=c.id, success=False,
+                    skipped=True, detail="no follow-up calls",
+                )
+                for c in targets
+            ]
 
         if not _is_configured():
             if targets:
