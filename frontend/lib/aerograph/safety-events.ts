@@ -63,6 +63,8 @@ export interface SafetyStatusSnapshot {
   is_test: boolean
   /** Present for 30 minutes after an alert went out. */
   follow_up?: SafetyFollowUp | null
+  /** Whether the backend's own speaker says the safety prompts. */
+  server_speech?: boolean
   /** Only when the monitor failed to start (state "disabled"). */
   detail?: string
 }
@@ -138,7 +140,25 @@ export type SafetyEvent =
       delivered: number
       channels: Record<string, ChannelCounts>
     })
+  | (EventBase & {
+      /** Something the monitor says, published whether or not the server speaks it. */
+      type: "speech"
+      incident_id: string | null
+      kind: SafetySpeechKind
+      text: string
+      /** True when the backend's own speaker says it too. */
+      server_spoken: boolean
+    })
   | (EventBase & { type: "ping" })
+
+export type SafetySpeechKind =
+  | "prompt"
+  | "reprompt"
+  | "cancelled"
+  | "alerting"
+  | "outcome"
+  | "offer"
+  | "follow_up"
 
 const EVENT_TYPES = new Set<SafetyEvent["type"]>([
   "snapshot",
@@ -152,6 +172,7 @@ const EVENT_TYPES = new Set<SafetyEvent["type"]>([
   "cancelled",
   "follow_up_offered",
   "all_clear",
+  "speech",
   "ping",
 ])
 

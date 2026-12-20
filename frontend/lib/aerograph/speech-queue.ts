@@ -9,7 +9,8 @@
 //   stale by the time it ends); queued answers and hazard alerts wait.
 // - While held (the microphone is recording), nothing is spoken. Safety
 //   prompts, hazard alerts and answers wait and play after the release;
-//   normal-priority chatter is dropped because it would be stale.
+//   normal-priority chatter is dropped because it would be stale. A safety
+//   prompt or hazard alert cut short by the hold is said again afterwards.
 
 export type SpeechLevel = "safety" | "hazard" | "answer" | "normal"
 
@@ -128,17 +129,32 @@ export class SpeechQueue {
   }
 
   /**
+   * Remove speech of exactly `level`, queued or in progress, and leave
+   * every other level alone. Used when a safety check ends: its prompt is
+   * no longer true, but obstacle alerts waiting behind it still are.
+   */
+  drop(level: SpeechLevel): void {
+    this.queue = this.queue.filter((q) => q.level !== level)
+    if (this.current?.level === level) {
+      this.interrupt()
+      this.next()
+    } else {
+      this.emit()
+    }
+  }
+
+  /**
    * Keep quiet until the returned release function is called (it is safe
    * to call more than once). Speech in progress is cut so the microphone
-   * does not record it; a hazard alert that was cut is said again after
-   * the release, anything else is dropped.
+   * does not record it; a safety prompt or hazard alert that was cut is
+   * said again after the release, anything else is dropped.
    */
   hold(): () => void {
     this.holds++
     if (this.current) {
       const cut = this.current
       this.interrupt()
-      if (cut.level === "hazard") this.queue.unshift(cut)
+      if (cut.level === "safety" || cut.level === "hazard") this.requeueFirst(cut)
     }
     this.queue = this.queue.filter((q) => q.level !== "normal")
     this.emit()
@@ -178,6 +194,15 @@ export class SpeechQueue {
     return () => {
       this.listeners.delete(listener)
     }
+  }
+
+  /** Put `item` back at the head of its level, ahead of newer items. */
+  private requeueFirst(item: Item) {
+    if (this.queue.some((q) => q.text === item.text && q.level === item.level)) return
+    const rank = levelRank(item.level)
+    const at = this.queue.findIndex((q) => levelRank(q.level) <= rank)
+    if (at === -1) this.queue.push(item)
+    else this.queue.splice(at, 0, item)
   }
 
   private enqueue(item: Item) {

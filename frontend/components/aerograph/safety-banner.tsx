@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
 import { useAnnounce } from "@/lib/aerograph/announcer"
-import { useRecorder } from "@/lib/aerograph/use-recorder"
+import { useOptionalVoice } from "@/lib/aerograph/voice-context"
 import {
   SafetyProvider,
   useCountdown,
@@ -22,8 +22,10 @@ import {
  * large "I'm okay" button. The button does not take focus by itself: a Space
  * or Enter meant for push-to-talk must never cancel a real alert. It is the
  * first control after the skip link and answers to Alt+O from anywhere.
- * Screen readers hear the question once, from the spoken prompt or, when the
- * page does not speak, from the assertive announcer. Afterwards the banner
+ * Screen readers hear the question once, from the spoken prompt or, when it
+ * is not said aloud here, from the assertive announcer. "Answer by voice"
+ * uses the page's one recorder (the same as push-to-talk), so only one
+ * recording can answer the check. Afterwards the banner
  * reports whether contacts were alerted and, when possible, offers to tell
  * them the wearer is okay.
  *
@@ -111,8 +113,7 @@ function useRestoreFocus(container: React.RefObject<HTMLElement | null>) {
 }
 
 function ConfirmingBanner() {
-  const { deadline, isTest, sayOkay, answerByVoice, lastHeard, incidentId, speaksPrompts } =
-    useSafety()
+  const { deadline, isTest, sayOkay, lastHeard, incidentId, speaksPrompts } = useSafety()
   const seconds = useCountdown(deadline)
   const rootRef = useRef<HTMLDivElement>(null)
   const promptId = useId()
@@ -120,48 +121,42 @@ function ConfirmingBanner() {
   const [sending, setSending] = useState(false)
   const [error, setError] = useState("")
   const [reminder, setReminder] = useState("")
-  const recorder = useRecorder()
-  const [voiceNote, setVoiceNote] = useState("")
+  const voice = useOptionalVoice()
+  // Set while a recording started from this button is running, so that it
+  // stops on its own after a few seconds; push-to-talk keeps its own limit.
+  const [answering, setAnswering] = useState(false)
+  const isRecording = voice?.isRecording ?? false
+  const recordingSeconds = voice?.recordingSeconds ?? 0
+  const finishVoice = voice?.finishVoice
 
-  const finishRecording = async () => {
-    const blob = await recorder.stop()
-    if (!blob) return
-    setVoiceNote("Listening to your answer…")
-    try {
-      const result = await answerByVoice(blob)
-      setVoiceNote(
-        result.classification === "unclear"
-          ? `Heard “${result.transcription || "nothing"}”. Please say “I'm okay” or press the button.`
-          : "",
-      )
-    } catch (e) {
-      setVoiceNote(e instanceof Error ? e.message : "Could not send your answer.")
+  const toggleRecording = () => {
+    if (!voice) return
+    if (isRecording) {
+      setAnswering(false)
+      void voice.finishVoice()
+    } else {
+      setAnswering(true)
+      void voice.startVoice()
     }
   }
 
-  const toggleRecording = async () => {
-    setVoiceNote("")
-    if (recorder.isRecording) {
-      await finishRecording()
+  // A short answer is all the check needs.
+  const sawRecording = useRef(false)
+  useEffect(() => {
+    if (!answering) {
+      sawRecording.current = false
       return
     }
-    try {
-      await recorder.start()
-    } catch {
-      setVoiceNote("Microphone not available. Press “I'm okay” instead.")
+    if (isRecording) {
+      sawRecording.current = true
+      if (recordingSeconds >= MAX_ANSWER_RECORDING_S) {
+        setAnswering(false)
+        void finishVoice?.()
+      }
+    } else if (sawRecording.current) {
+      setAnswering(false) // ended another way (Space, Esc, the button)
     }
-  }
-
-  // Stop on its own after a few seconds; a short answer is all we need.
-  useEffect(() => {
-    if (recorder.isRecording && recorder.seconds >= MAX_ANSWER_RECORDING_S) {
-      void finishRecording()
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [recorder.isRecording, recorder.seconds])
-
-  // Release the microphone if the check ends while recording.
-  useEffect(() => () => recorder.cancel(), [recorder.cancel])
+  }, [answering, isRecording, recordingSeconds, finishVoice])
 
   useRestoreFocus(rootRef)
 
@@ -254,11 +249,6 @@ function ConfirmingBanner() {
                 {error}
               </p>
             )}
-            {voiceNote && (
-              <p role="status" className="text-sm">
-                {voiceNote}
-              </p>
-            )}
           </div>
         </div>
         <div className="flex flex-col gap-2 lg:items-end">
@@ -276,19 +266,19 @@ function ConfirmingBanner() {
             )}
             I'm okay
           </Button>
-          {recorder.supported && (
+          {voice?.voiceSupported && (
             <Button
               variant="outline"
               onClick={toggleRecording}
-              aria-pressed={recorder.isRecording}
+              aria-pressed={isRecording}
               className="h-11 w-full lg:w-auto"
             >
-              {recorder.isRecording ? (
+              {isRecording ? (
                 <Square className="size-4" aria-hidden />
               ) : (
                 <Mic className="size-4" aria-hidden />
               )}
-              {recorder.isRecording ? "Stop and send answer" : "Answer by voice"}
+              {isRecording ? "Stop and send answer" : "Answer by voice"}
             </Button>
           )}
         </div>

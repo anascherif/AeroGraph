@@ -105,7 +105,11 @@ function unreachableError(base: string = getApiBase()): ApiError {
 // Requests that change something send a JSON body (which a page on another
 // site can't send without a CORS preflight) or a multipart upload. Either
 // way the server refuses changes from origins it doesn't list.
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+/**
+ * Fetch `path` from the backend with the access token, and turn any failure
+ * into an ApiError with a readable message.
+ */
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const base = getApiBase()
   let res: Response
   try {
@@ -256,10 +260,19 @@ export const deleteSafetyContact = (id: string) =>
 export interface VoiceAnswerResult {
   transcription: string
   classification: AnswerClassification
+  /** False when the words were about neither the check nor the alert. */
+  handled: boolean
   state: SafetyMonitorState
 }
 
-/** Send a recorded answer to "Are you okay?"; the server transcribes it. */
+/** POST a JSON body to the safety API. */
+export const postSafety = <T>(path: string, body: Record<string, unknown>) =>
+  request<T>(`/v1/safety/${path}`, { method: "POST", body: JSON.stringify(body) })
+
+/**
+ * Send recorded words to the safety monitor: the answer to "Are you okay?",
+ * or "tell my contacts I'm okay" after an alert. The server transcribes them.
+ */
 export const answerSafetyByVoice = (audio: Blob) => {
   const form = new FormData()
   form.append("audio", audio, audioFilename(audio.type))

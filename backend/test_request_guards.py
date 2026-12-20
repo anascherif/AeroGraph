@@ -205,3 +205,51 @@ def test_all_clear_endpoint(api) -> None:  # noqa: F811
     assert last_incident(store)["follow_up"]["delivered"] == 1
     assert client.post("/v1/safety/all_clear", json={}).status_code == 409
 
+
+
+# ---------------------------------------------------------------------------
+# DNS rebinding: "same origin" only counts at a host that cannot be rebound
+# ---------------------------------------------------------------------------
+def test_own_origin_at_a_rebindable_host_is_refused(guarded: TestClient, monkeypatch) -> None:
+    monkeypatch.delenv("AEROGRAPH_ALLOWED_HOSTS", raising=False)
+    headers = {"Origin": "http://evil.example:8000", "Host": "evil.example:8000"}
+    assert guarded.post("/thing", headers=headers).status_code == 403
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with guarded.websocket_connect("/ws", headers=headers) as ws:
+            ws.receive_json()
+    assert exc.value.code == security.WS_ORIGIN_REFUSED
+
+
+@pytest.mark.parametrize("host", ["192.168.1.20:8000", "10.0.0.5:8000", "[::1]:8000",
+                                  "localhost:8000", "app.localhost:8000"])
+def test_own_origin_at_a_literal_ip_or_localhost_passes(guarded: TestClient, host: str) -> None:
+    headers = {"Origin": f"http://{host}", "Host": host}
+    assert guarded.post("/thing", headers=headers).status_code == 200
+
+
+def test_allowed_hosts_extend_the_own_origin_rule(guarded: TestClient, monkeypatch) -> None:
+    monkeypatch.setenv("AEROGRAPH_ALLOWED_HOSTS", "laptop.local, other.lan:8000")
+    for host in ("laptop.local:8000", "other.lan:8000"):
+        headers = {"Origin": f"http://{host}", "Host": host}
+        assert guarded.post("/thing", headers=headers).status_code == 200
+    headers = {"Origin": "http://evil.example:8000", "Host": "evil.example:8000"}
+    assert guarded.post("/thing", headers=headers).status_code == 403
+
+
+def test_host_is_trusted() -> None:
+    assert security.host_is_trusted("127.0.0.1:8000")
+    assert security.host_is_trusted("[fe80::1]")
+    assert not security.host_is_trusted("127.0.0.1.evil.example")
+    assert not security.host_is_trusted("")
+
+
+# ---------------------------------------------------------------------------
+# Who says the safety prompts
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(("raw", "expected"), [("", True), ("1", True), ("off", False),
+                                               ("false", False), ("0", False)])
+def test_health_reports_safety_server_speech(app_env, monkeypatch, raw, expected) -> None:  # noqa: F811
+    main, _ = app_env
+    monkeypatch.setenv("AEROGRAPH_SAFETY_SERVER_SPEECH", raw)
+    with TestClient(main.app) as client:
+        assert client.get("/health").json()["safety_server_speech"] is expected

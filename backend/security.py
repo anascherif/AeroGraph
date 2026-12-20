@@ -333,6 +333,13 @@ def check_outbound_url(url: str, *, require_loopback: bool = False) -> str:
 # are refused when they come from a page on another origin. Browsers always
 # send ``Origin`` with those; native clients, curl and the phone app send none
 # and are allowed.
+#
+# A page is also allowed when its origin is this server's own address, but
+# only when that address cannot be re-pointed by DNS: a loopback name, a
+# literal IP address (as used for a phone on the LAN) or a host listed in
+# AEROGRAPH_ALLOWED_HOSTS. Otherwise a page at http://evil.example:8000 whose
+# DNS name is switched to 127.0.0.1 after it loads (DNS rebinding) would
+# count as "same origin".
 WS_ORIGIN_REFUSED = 4403
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _DOCS_PATHS = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"})
@@ -362,15 +369,45 @@ def _header(scope: dict, name: bytes) -> Optional[str]:
     return None
 
 
+def allowed_hosts() -> set[str]:
+    """AEROGRAPH_ALLOWED_HOSTS (comma separated host names), read at call time."""
+    raw = os.getenv("AEROGRAPH_ALLOWED_HOSTS", "")
+    return {_hostname(h) for h in raw.split(",") if h.strip()}
+
+
+def _hostname(host: str) -> str:
+    """The name part of a Host header value: no port, no IPv6 brackets."""
+    host = host.strip().lower()
+    if host.startswith("["):
+        return host[1:host.find("]")] if "]" in host else host[1:]
+    return host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+
+
+def host_is_trusted(host: str) -> bool:
+    """True for a Host that DNS rebinding cannot fake: localhost, a literal
+    IP address, or a name listed in AEROGRAPH_ALLOWED_HOSTS."""
+    name = _hostname(host)
+    if not name:
+        return False
+    if name == "localhost" or name.endswith(".localhost"):
+        return True
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return name in allowed_hosts()
+
+
 def origin_allowed(origin: str, scope: dict, allowed: Iterable[str]) -> bool:
-    """True if ``origin`` is configured, or is this server's own address."""
+    """True if ``origin`` is configured, or is this server's own address at a
+    host name that cannot be rebound (see host_is_trusted)."""
     origin = _normalise_origin(origin)
     if not origin or origin == "null":
         return False
     if origin in {_normalise_origin(o) for o in allowed}:
         return True
     host = _header(scope, b"host")
-    if not host:
+    if not host or not host_is_trusted(host):
         return False
     scheme = scope.get("scheme", "http")
     scheme = {"ws": "http", "wss": "https"}.get(scheme, scheme)
