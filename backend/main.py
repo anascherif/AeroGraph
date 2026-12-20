@@ -1,9 +1,10 @@
 """FastAPI application entrypoint for AeroGraph.
 
 Startup wires the pipeline singletons in :mod:`backend.pipeline.registry`:
-spatial graph, YOLO detector, CLIP keyframe index (loaded in the background)
-and the safety subsystem. Every component is optional: if one fails to load
-the API still starts and ``/health`` reports what is missing.
+spatial graph, YOLO detector, CLIP keyframe index (loaded in the background),
+the safety subsystem and the live obstacle announcer. Every component is
+optional: if one fails to load the API still starts and ``/health`` reports
+what is missing.
 """
 
 from __future__ import annotations
@@ -14,9 +15,10 @@ import logging
 import threading
 import time
 from contextlib import asynccontextmanager
+from typing import Callable
 
 import numpy as np
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 
@@ -28,15 +30,18 @@ from backend.api.stream import router as stream_router
 from backend.config import (
     AEROGRAPH_AUTH_TOKEN,
     CHROMA_PATH,
+    CORS_ORIGINS,
     DETECTION_CLASSES,
     DETECTION_CONFIDENCE,
     MODELS_DIR,
+    SERVER_SPEECH,
     SESSIONS_DIR,
     VISUAL_SEARCH_ENABLED,
     ensure_dirs,
     runtime,
 )
 from backend.pipeline import registry
+from backend.security import require_auth
 
 logger = logging.getLogger("aerograph")
 logging.basicConfig(
@@ -105,9 +110,10 @@ def _start_keyframe_index_loader() -> None:
         t0 = time.perf_counter()
         try:
             registry.keyframe_index = KeyframeIndex(chroma_path=CHROMA_PATH)
-        except Exception as exc:
+        except Exception:
             logger.exception("Failed to load CLIP keyframe index.")
-            registry.keyframe_index_status = f"failed to load ({exc})"
+            # /health is public, so the details stay in the server log.
+            registry.keyframe_index_status = "failed to load, see the server log"
             return
         registry.keyframe_index_status = ""
         runtime.clip_loaded = True
@@ -162,13 +168,8 @@ def _tts_speak(text: str) -> None:
 
 def _init_safety() -> None:
     try:
-        from backend.config import (
-            SAFETY_DIR,
-            TELEGRAM_BOT_TOKEN,
-            TWILIO_FROM,
-            TWILIO_SID,
-            TWILIO_TOKEN,
-        )
+        from backend.config import SAFETY_DIR
+        from backend.notifiers import channel_config
         from backend.notifiers.notifier_bus import NotifierBus
         from backend.pipeline.safety_monitor import SafetyMonitor
         from backend.pipeline.safety_store import SafetyStore
@@ -179,11 +180,12 @@ def _init_safety() -> None:
         bus = NotifierBus()
         registry.notifier_bus = bus
         runtime.notifier_bus_ready = True
-        runtime.telegram_enabled = bool(TELEGRAM_BOT_TOKEN)
-        runtime.twilio_enabled = bool(TWILIO_SID and TWILIO_TOKEN and TWILIO_FROM)
-        # The WhatsApp bridge reports per contact at escalation time; pinging
-        # it here would slow startup.
-        runtime.whatsapp_enabled = True
+        # Configuration only: whether the WhatsApp bridge is actually running
+        # and linked is reported per contact when an alert is sent.
+        channels = channel_config()
+        runtime.telegram_enabled = channels["telegram"]
+        runtime.whatsapp_enabled = channels["whatsapp"]
+        runtime.twilio_enabled = channels["twilio"]
 
         registry.safety_monitor = SafetyMonitor(
             store=store,
@@ -193,13 +195,54 @@ def _init_safety() -> None:
             get_keyframes=_latest_frames,
             active_location=_active_location,
             active_session_id=_active_session_id,
-            user_name="user",
         )
         runtime.safety_monitor_ready = True
         logger.info("Safety monitor ready (state=monitoring)")
     except Exception:
         logger.exception("Failed to init safety subsystem; safety API will be degraded.")
         runtime.safety_monitor_ready = False
+
+
+def _attach_hazard_announcer(cam) -> Callable[[], None]:
+    """Announce obstacles in the user's way on every frame of ``cam``.
+
+    Alerts go to stream clients in each frame's ``events`` field; the
+    dashboard reads them aloud. With AEROGRAPH_SERVER_SPEECH=1 urgent ones
+    are also spoken on this computer. The announcer forgets what it said
+    whenever the camera loop restarts. Returns a function that detaches it.
+    """
+    from backend.pipeline.hazard_announcer import HazardAnnouncer
+
+    announcer = HazardAnnouncer()
+
+    def observe(
+        detections: list[dict], frame_shape: tuple[int, int], ts: float
+    ) -> list[dict]:
+        frame_h, frame_w = frame_shape
+        events = announcer.update(detections, frame_w, frame_h, ts)
+        if SERVER_SPEECH:
+            for event in events:
+                if event.get("priority") == "high":
+                    _speak_now(event["text"])
+        return events
+
+    unregister = cam.register_observer(observe)
+    remove_listener = cam.add_start_listener(announcer.reset)
+
+    def detach() -> None:
+        unregister()
+        remove_listener()
+
+    return detach
+
+
+def _speak_now(text: str) -> None:
+    from backend.pipeline.tts_engine import speak_async
+
+    try:
+        speak_async(text, priority=True)
+    except Exception:
+        logger.exception("TTS failed for an obstacle alert")
 
 
 # ---------------------------------------------------------------------------
@@ -219,12 +262,15 @@ async def lifespan(_app: FastAPI):
     if registry.safety_monitor is not None:
         # The monitor's confirmation worker schedules notifier coroutines here.
         registry.safety_monitor.set_event_loop(asyncio.get_running_loop())
+    # Creating the stream does not open the camera; that happens when a
+    # session starts recording or a client subscribes.
+    cam = registry.get_camera_stream()
+    detach_announcer = _attach_hazard_announcer(cam)
 
     yield
 
-    cam = registry.camera_stream
-    if cam is not None:
-        await run_in_threadpool(cam.shutdown)
+    detach_announcer()
+    await run_in_threadpool(cam.shutdown)
 
 
 app = FastAPI(
@@ -234,31 +280,32 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Explicit local origins only: the dashboard runs on :3000, and a wildcard
-# would let any page the user visits drive the API.
+# Explicit origins only (AEROGRAPH_CORS_ORIGINS): a wildcard would let any
+# page the user visits drive the API. Auth is a bearer token, not a cookie,
+# so credentialed CORS is not needed.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://localhost:8765",
-        "http://127.0.0.1:8765",
-    ],
-    allow_credentials=True,
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-app.include_router(session_router)
-app.include_router(diff_router)
-app.include_router(query_router)
-app.include_router(stream_router)
-app.include_router(safety_router)
+# Every /v1 route requires the shared token when AEROGRAPH_AUTH_TOKEN is set;
+# WebSockets present it as an "auth.<token>" subprotocol.
+_protected = [Depends(require_auth)]
+app.include_router(session_router, dependencies=_protected)
+app.include_router(diff_router, dependencies=_protected)
+app.include_router(query_router, dependencies=_protected)
+app.include_router(stream_router, dependencies=_protected)
+app.include_router(safety_router)  # protects itself, including its WebSocket
 
 
 @app.get("/health")
 def health() -> dict[str, object]:
-    """Service health check."""
+    """Service health check. Open without a token, so it reports only
+    readiness flags: no paths, ids, names or secrets."""
+    cam = registry.camera_stream
     return {
         "status": "ok",
         "yolo_loaded": runtime.yolo_loaded,
@@ -266,7 +313,7 @@ def health() -> dict[str, object]:
         "clip_loaded": runtime.clip_loaded,
         "visual_search_status": registry.keyframe_index_status or "ready",
         "spatial_graph_ready": runtime.spatial_graph_ready,
-        "camera_streaming": runtime.camera_streaming,
+        "camera_streaming": cam is not None and cam.is_running,
         "safety_monitor_ready": runtime.safety_monitor_ready,
         "notifier_bus_ready": runtime.notifier_bus_ready,
         "telegram_enabled": runtime.telegram_enabled,
