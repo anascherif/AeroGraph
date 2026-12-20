@@ -56,8 +56,8 @@ export function SearchPanel() {
       announce(n ? `${n} moment${n === 1 ? "" : "s"} found.` : "No matching moments.")
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : "Search failed."
+      // The error panel below is an alert, so screen readers hear it once.
       setError(msg)
-      announce(msg, { assertive: true })
     } finally {
       setBusy(false)
     }

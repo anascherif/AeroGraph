@@ -73,7 +73,7 @@ export function HealthIndicator() {
     <Popover>
       <PopoverTrigger
         className={cn(
-          "inline-flex min-h-9 items-center gap-2 rounded-full border bg-card px-3 text-sm transition-colors hover:bg-accent",
+          "inline-flex min-h-11 items-center gap-2 rounded-full border bg-card px-3 text-sm transition-colors hover:bg-accent",
           TONE_CLASSES[tone].pill,
         )}
         aria-label={`Backend ${text}. Show details`}

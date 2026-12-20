@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useId, useState, type FormEvent } from "react"
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react"
 import {
   CircleCheck,
   History,
@@ -363,6 +363,12 @@ function ContactsTab() {
   const [loading, setLoading] = useState(true)
   const [listError, setListError] = useState("")
   const [confirmingDelete, setConfirmingDelete] = useState<string | null>(null)
+  const announce = useAnnounce()
+  const listRef = useRef<HTMLDivElement>(null)
+  // Where keyboard focus goes once the list re-renders: the remove button of
+  // a contact, or the name field when the last contact is gone. Without
+  // this, focus falls back to the page body when the pressed button unmounts.
+  const focusNext = useRef<{ contactId: string } | "name-field" | null>(null)
 
   const [name, setName] = useState("")
   const [phone, setPhone] = useState("")
@@ -424,16 +430,40 @@ function ContactsTab() {
     }
   }
 
-  const onDelete = async (id: string) => {
+  const onDelete = async (contact: SafetyContact) => {
+    const index = contacts.findIndex((c) => c.id === contact.id)
     try {
-      await deleteSafetyContact(id)
-      setContacts((prev) => prev.filter((c) => c.id !== id))
+      await deleteSafetyContact(contact.id)
+      const rest = contacts.filter((c) => c.id !== contact.id)
+      setContacts(rest)
+      const neighbour = rest[Math.min(index, rest.length - 1)]
+      focusNext.current = neighbour ? { contactId: neighbour.id } : "name-field"
+      announce(`Removed ${contact.name}.`)
     } catch (e) {
       setListError(errorMessage(e))
+      focusNext.current = { contactId: contact.id }
     } finally {
       setConfirmingDelete(null)
     }
   }
+
+  const keep = (id: string) => {
+    focusNext.current = { contactId: id }
+    setConfirmingDelete(null)
+  }
+
+  useEffect(() => {
+    const target = focusNext.current
+    if (!target || confirmingDelete) return
+    focusNext.current = null
+    if (target === "name-field") {
+      document.getElementById(`${formId}-name`)?.focus()
+    } else {
+      listRef.current
+        ?.querySelector<HTMLElement>(`[data-remove-contact="${CSS.escape(target.contactId)}"]`)
+        ?.focus()
+    }
+  }, [contacts, confirmingDelete, formId])
 
   return (
     <div className="grid gap-4 lg:grid-cols-2">
@@ -444,7 +474,7 @@ function ContactsTab() {
             These people are messaged if you do not answer a safety check, or ask for help.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-3">
+        <CardContent ref={listRef} className="space-y-3">
           {loading ? (
             <Spinner label="Loading contacts" />
           ) : contacts.length === 0 && !listError ? (
@@ -480,12 +510,12 @@ function ContactsTab() {
                         <Button
                           variant="destructive"
                           size="sm"
-                          onClick={() => onDelete(c.id)}
+                          onClick={() => void onDelete(c)}
                           autoFocus
                         >
                           Remove {c.name}
                         </Button>
-                        <Button variant="ghost" size="sm" onClick={() => setConfirmingDelete(null)}>
+                        <Button variant="ghost" size="sm" onClick={() => keep(c.id)}>
                           Keep
                         </Button>
                       </div>
@@ -495,6 +525,7 @@ function ContactsTab() {
                         size="icon"
                         onClick={() => setConfirmingDelete(c.id)}
                         aria-label={`Remove ${c.name}`}
+                        data-remove-contact={c.id}
                       >
                         <Trash2 className="size-4 text-danger" aria-hidden />
                       </Button>
@@ -726,19 +757,20 @@ function IncidentsTab() {
 // ---------------------------------------------------------------------------
 function SafetyTabs() {
   return (
+    // Panels stay mounted so a half-typed contact survives switching tabs.
     <Tabs defaultValue="status">
       <TabsList>
         <TabsTrigger value="status">Status</TabsTrigger>
         <TabsTrigger value="contacts">Contacts</TabsTrigger>
         <TabsTrigger value="incidents">Incidents</TabsTrigger>
       </TabsList>
-      <TabsContent value="status" className="mt-4">
+      <TabsContent value="status" keepMounted className="mt-4">
         <StatusTab />
       </TabsContent>
-      <TabsContent value="contacts" className="mt-4">
+      <TabsContent value="contacts" keepMounted className="mt-4">
         <ContactsTab />
       </TabsContent>
-      <TabsContent value="incidents" className="mt-4">
+      <TabsContent value="incidents" keepMounted className="mt-4">
         <IncidentsTab />
       </TabsContent>
     </Tabs>

@@ -45,21 +45,21 @@ const TABS: { value: DashboardTab; label: string; icon: typeof Radar }[] = [
   { value: "safety", label: "Safety", icon: ShieldCheck },
 ]
 
-// Provider order matters: the live stream reads the voice settings (to
-// mute obstacle alerts while recording) and the safety state (to keep quiet
-// while "Are you okay?" is asked). SafetyProvider is the only one in the
-// tree, so the banner and the Safety tab share one events socket.
+// Provider order matters: voice reads the safety state (a recording made
+// while "Are you okay?" is pending is the spoken answer), and the live
+// stream reads both. SafetyProvider is the only one in the tree, so the
+// banner and the Safety tab share one events socket.
 export function Dashboard() {
   return (
     <SessionProvider>
       <AnnouncerProvider>
-        <VoiceProvider>
-          <SafetyProvider>
+        <SafetyProvider>
+          <VoiceProvider>
             <LiveStreamProvider>
               <DashboardShell />
             </LiveStreamProvider>
-          </SafetyProvider>
-        </VoiceProvider>
+          </VoiceProvider>
+        </SafetyProvider>
       </AnnouncerProvider>
     </SessionProvider>
   )

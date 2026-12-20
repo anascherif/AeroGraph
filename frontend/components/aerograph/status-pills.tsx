@@ -35,7 +35,7 @@ export function StatusPill({
   return (
     <span
       className={cn(
-        "inline-flex min-h-9 items-center gap-2 rounded-full border bg-card px-3 text-sm",
+        "inline-flex min-h-11 items-center gap-2 rounded-full border bg-card px-3 text-sm",
         TONE_CLASSES[tone].pill,
         className,
       )}
@@ -92,6 +92,7 @@ export const STREAM_TEXT: Record<StreamState, string> = {
   not_found: "Session missing",
   not_recording: "Session ended",
   unauthorized: "Access denied",
+  forbidden_origin: "Address not allowed",
 }
 
 export const STREAM_TONE: Record<StreamState, Tone> = {
@@ -103,18 +104,27 @@ export const STREAM_TONE: Record<StreamState, Tone> = {
   not_found: "bad",
   not_recording: "bad",
   unauthorized: "bad",
+  forbidden_origin: "bad",
 }
 
 export function CameraStatus() {
   const { state, camera } = useLiveStatus()
-  // The socket can be open while the server re-opens a dropped phone camera.
-  const cameraDropped = state === "open" && camera === "reconnecting"
+  // The socket can be open while the server is still opening the camera or
+  // re-opening a dropped phone camera.
+  const waiting =
+    state === "open" && (camera === "reconnecting" || camera === "starting") ? camera : null
   return (
     <StatusPill
-      tone={cameraDropped ? "warn" : STREAM_TONE[state]}
-      icon={state === "open" && !cameraDropped ? Camera : CameraOff}
+      tone={waiting ? "warn" : STREAM_TONE[state]}
+      icon={state === "open" && !waiting ? Camera : CameraOff}
       label="Camera"
-      value={cameraDropped ? "Phone camera reconnecting…" : STREAM_TEXT[state]}
+      value={
+        waiting === "reconnecting"
+          ? "Phone camera reconnecting…"
+          : waiting === "starting"
+            ? "Camera starting…"
+            : STREAM_TEXT[state]
+      }
     />
   )
 }

@@ -123,7 +123,12 @@ export function SessionsPanel() {
         </ul>
       </section>
 
-      <section aria-labelledby="session-detail-title" className="min-w-0">
+      {/* The heading only exists once a session is chosen. */}
+      <section
+        aria-labelledby={selected ? "session-detail-title" : undefined}
+        aria-label={selected ? undefined : "Session details"}
+        className="min-w-0"
+      >
         {!selected ? (
           <EmptyState
             icon={History}

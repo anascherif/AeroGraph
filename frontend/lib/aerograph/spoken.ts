@@ -3,7 +3,7 @@
 // Spoken output helpers shared by live alerts and the diff summary.
 
 import type { DiffResponse } from "./types"
-import { speak, ttsAvailable } from "./tts"
+import { type SpeakResult, speak } from "./tts"
 
 export type SpeechPriority = "high" | "normal"
 
@@ -23,24 +23,11 @@ export function spokenText(diff: DiffResponse, maxItems = 3): string {
   return notes.length > 0 ? notes.join(" ") : "Nothing has changed since last time."
 }
 
-/** Read text aloud. High priority interrupts whatever is being said;
- *  normal priority waits its turn. Returns false if nothing was spoken. */
-export function speakText(text: string, priority: SpeechPriority = "normal"): boolean {
-  const line = text.trim()
-  if (!line || !ttsAvailable()) return false
-  if (priority === "high") {
-    speak(line)
-    return true
-  }
-  const utter = new SpeechSynthesisUtterance(line)
-  utter.rate = 1
-  window.speechSynthesis.speak(utter)
-  return true
-}
-
-/** True while the browser is speaking or has speech queued. */
-export function isSpeechBusy(): boolean {
-  if (!ttsAvailable()) return false
-  const synth = window.speechSynthesis
-  return synth.speaking || synth.pending
+/**
+ * Read an obstacle alert aloud through the shared speech queue. High
+ * priority is a hazard: it interrupts answers and waits only for a safety
+ * prompt. Normal priority is said only when nothing else is.
+ */
+export function speakText(text: string, priority: SpeechPriority = "normal"): SpeakResult {
+  return speak(text, { level: priority === "high" ? "hazard" : "normal" })
 }
