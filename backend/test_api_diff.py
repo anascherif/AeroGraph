@@ -53,8 +53,13 @@ def diff_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         # Forget backend modules that were imported against the stub, so a
         # later import sees the real environment again.
         for name in set(sys.modules) - before:
-            if name.startswith("backend."):
-                sys.modules.pop(name, None)
+            if not name.startswith("backend."):
+                continue
+            module = sys.modules.pop(name, None)
+            parent_name, _, attr = name.rpartition(".")
+            parent = sys.modules.get(parent_name)
+            if parent is not None and getattr(parent, attr, None) is module:
+                delattr(parent, attr)
 
 
 def _feed(sg: SpatialGraph, sid: str, dets: list[dict], t0: float) -> None:
