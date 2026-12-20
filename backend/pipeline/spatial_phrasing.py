@@ -439,7 +439,7 @@ def seconds_label(age: float) -> str:
     """Compact age for LLM context lines: '40 s', '5 min', '2 h', '3 d'."""
     age = max(0.0, age)
     if age < 60:
-        return f"{int(age)} s"
+        return f"{round(age)} s"
     if age < 3600:
         return f"{int(age // 60)} min"
     if age < 86400:
