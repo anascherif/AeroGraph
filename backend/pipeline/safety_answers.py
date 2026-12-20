@@ -148,6 +148,7 @@ _HEDGE_RE = re.compile(
 _ECHO_RE = re.compile(
     r"\bare you okay\b|\bsay i'?m okay\b|\bpress the\b|\bdidn'?t catch that\b|"
     r"\bglad you'?re alright\b|\bhelp is (?:already )?on the way\b|"
+    r"\byour emergency contacts\b|\bif i don'?t hear from you\b|"
     r"\btell my contacts\b.*\bbutton\b"
 )
 

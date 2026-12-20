@@ -112,6 +112,8 @@ CASES: list[tuple[str, Response]] = [
     ("Are you okay? Say I'm okay, or press the I'm okay button.", UNCLEAR),
     ("Sorry, I didn't catch that. Say I'm okay, or say help.", UNCLEAR),
     ("Okay, I've cancelled the alert. I'm glad you're alright.", UNCLEAR),
+    ("If I don't hear from you, I will alert your emergency contacts.", UNCLEAR),
+    ("I'm alerting your emergency contacts now.", UNCLEAR),
     # --- French -----------------------------------------------------------
     ("ça va", OK),
     ("oui ça va", OK),
