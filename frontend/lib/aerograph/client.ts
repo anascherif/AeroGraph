@@ -1,6 +1,6 @@
 "use client"
 
-import { getApiBase, getAuthToken } from "./config"
+import { getApiBase, getAuthToken, ORIGIN_NOT_ALLOWED_MESSAGE } from "./config"
 import type {
   DiffResponse,
   Health,
@@ -64,6 +64,8 @@ function describeErrorDetail(status: number, detail: unknown): string {
   // The size limit is the only 413 a client can hit, and its own text
   // ("file is too large") does not say what to do about it.
   if (status === 413) return "Recording too long. Try a shorter one."
+  // The server only accepts changes from pages at the addresses it lists.
+  if (status === 403 && detail === "Origin not allowed") return ORIGIN_NOT_ALLOWED_MESSAGE
   if (typeof detail === "string" && detail.trim()) return detail
   if (Array.isArray(detail) && detail.length > 0) {
     const text = (detail as ValidationIssue[]).map(describeIssue).join(". ")
@@ -100,6 +102,9 @@ function unreachableError(base: string = getApiBase()): ApiError {
   return new ApiError(0, `Cannot reach the AeroGraph backend at ${base}. Is it running?`)
 }
 
+// Requests that change something send a JSON body (which a page on another
+// site can't send without a CORS preflight) or a multipart upload. Either
+// way the server refuses changes from origins it doesn't list.
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const base = getApiBase()
   let res: Response
@@ -160,7 +165,10 @@ export const startSession = (location_name: string) =>
   })
 
 export const stopSession = (sessionId: string) =>
-  request<SessionStop>(`/v1/session/${encodeURIComponent(sessionId)}/stop`, { method: "POST" })
+  request<SessionStop>(`/v1/session/${encodeURIComponent(sessionId)}/stop`, {
+    method: "POST",
+    body: "{}",
+  })
 
 export const getSessionObjects = (sessionId: string) =>
   request<ObjectsResponse>(`/v1/session/${encodeURIComponent(sessionId)}/objects`)
@@ -248,12 +256,17 @@ export const deleteSafetyContact = (id: string) =>
 export const testSafetyAlert = () =>
   request<{ triggered: boolean; state: SafetyMonitorState; incident_id?: string }>(
     "/v1/safety/test_alert",
-    { method: "POST" },
+    { method: "POST", body: "{}" },
   )
 
-export const cancelSafetyAlert = () =>
+/**
+ * Answer "I'm okay". With `incidentId`, the server cancels only that check
+ * and answers 409 "That safety check already ended" if it is over.
+ */
+export const cancelSafetyAlert = (incidentId?: string | null) =>
   request<{ cancelled: boolean; state: SafetyMonitorState }>("/v1/safety/cancel", {
     method: "POST",
+    body: JSON.stringify(incidentId ? { incident_id: incidentId } : {}),
   })
 
 export interface VoiceAnswerResult {
