@@ -327,7 +327,7 @@ Answer a text question from spatial memory, using the LLM (glm-5.1 via NVIDIA NI
   - e.g. `"Your cup is at 2 o'clock, close by, near the laptop."`
   - e.g. `"I haven't seen your remote during this visit. I last saw it here about 10 minutes ago, near the couch."`
 - **LLM path:** other questions. The context lists each object as `cup (personal): 2 o'clock, close by, seen 40 s ago, near laptop`, plus changes since the last visit when `location_name` is given.
-- **Fallback:** if the LLM errors, returns nothing or takes longer than `AEROGRAPH_LLM_TIMEOUT_S` (default 8 s), the answer comes from memory, prefixed with `"I can't reach the online assistant right now. "`.
+- **Fallback:** if the LLM errors, returns nothing or takes longer than `AEROGRAPH_LLM_TIMEOUT_S` (default 8 s), the answer comes from memory, prefixed with `"I'm offline right now, so this is from memory. "`.
 
 **Request:**
 ```json

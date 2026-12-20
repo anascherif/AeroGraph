@@ -49,7 +49,7 @@ INTENT_WHERE = "where"
 INTENT_AROUND = "around"
 
 _NO_SESSION = "No active session. Please start a session first."
-_OFFLINE_PREFIX = "I can't reach the online assistant right now. "
+_OFFLINE_PREFIX = "I'm offline right now, so this is from memory. "
 
 # Shared worker so a hung LLM request never blocks the request thread for
 # longer than LLM_TIMEOUT_S. Two workers is plenty for a single user.

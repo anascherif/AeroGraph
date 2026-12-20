@@ -32,9 +32,6 @@ _SPOKEN_NAMES: dict[str, str] = {
     "cell phone": "phone",
     "tv": "TV",
     "potted plant": "plant",
-    "hot dog": "hot dog",
-    "teddy bear": "teddy bear",
-    "person": "person",
 }
 
 _IRREGULAR_PLURALS: dict[str, str] = {

@@ -224,13 +224,13 @@ def test_llm_failure_falls_back_to_memory(sg: SpatialGraph, monkeypatch: pytest.
     res = _engine(sg, T0 + 3).answer_detailed("Is my mug still on the desk?", session_id=sid)
     assert res["source"] == "memory"
     assert res["answer"] == (
-        "I can't reach the online assistant right now. "
+        "I'm offline right now, so this is from memory. "
         "Your cup is at 2 o'clock, close by, near the laptop."
     )
 
     res = _engine(sg, T0 + 3).answer_detailed("Should I go left?", session_id=sid)
     assert res["source"] == "memory"
-    assert res["answer"].startswith("I can't reach the online assistant right now. ")
+    assert res["answer"].startswith("I'm offline right now, so this is from memory. ")
 
 
 def test_llm_timeout_falls_back_to_memory(sg: SpatialGraph, monkeypatch: pytest.MonkeyPatch) -> None:
