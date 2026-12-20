@@ -31,6 +31,7 @@ from backend.config import (
     AEROGRAPH_AUTH_TOKEN,
     CHROMA_PATH,
     CORS_ORIGINS,
+    DATA_DIR,
     DETECTION_CLASSES,
     DETECTION_CONFIDENCE,
     MODELS_DIR,
@@ -57,7 +58,10 @@ def _init_spatial_graph() -> None:
     try:
         from backend.pipeline.spatial_graph import SpatialGraph
 
-        registry.spatial_graph = SpatialGraph(sessions_dir=SESSIONS_DIR)
+        sg = SpatialGraph(sessions_dir=SESSIONS_DIR)
+        # A previous run that was killed left its sessions "recording".
+        sg.close_abandoned_sessions()
+        registry.spatial_graph = sg
         runtime.spatial_graph_ready = True
     except Exception:
         logger.exception("Failed to init SpatialGraph; session API will be degraded.")
@@ -117,6 +121,7 @@ def _start_keyframe_index_loader() -> None:
             return
         registry.keyframe_index_status = ""
         runtime.clip_loaded = True
+        runtime.chroma_ready = True
         logger.info("CLIP + ChromaDB ready in %.2fs", time.perf_counter() - t0)
 
     threading.Thread(target=load, name="clip-loader", daemon=True).start()
@@ -251,8 +256,12 @@ def _speak_now(text: str) -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     ensure_dirs()
-    logger.info("Data dir: %s | models: %s | sessions: %s", CHROMA_PATH, MODELS_DIR, SESSIONS_DIR)
-    runtime.chroma_ready = CHROMA_PATH.exists()
+    logger.info(
+        "Data dir: %s | sessions: %s | models: %s | chroma: %s",
+        DATA_DIR, SESSIONS_DIR, MODELS_DIR, CHROMA_PATH,
+    )
+    # True once the keyframe index has actually opened ChromaDB.
+    runtime.chroma_ready = False
     runtime.auth_enabled = bool(AEROGRAPH_AUTH_TOKEN)
 
     _init_spatial_graph()
@@ -271,6 +280,10 @@ async def lifespan(_app: FastAPI):
 
     detach_announcer()
     await run_in_threadpool(cam.shutdown)
+    if registry.spatial_graph is not None:
+        # Save what the camera saw since the last write, and do not leave
+        # sessions "recording" for the next run.
+        await run_in_threadpool(registry.spatial_graph.stop_all)
 
 
 app = FastAPI(
