@@ -79,7 +79,7 @@ Phone IP camera / webcam
 | Text-to-speech | Browser speech in the dashboard; pyttsx3 / SAPI5 / eSpeak on the server | Locally |
 | Backend | FastAPI | REST + WebSocket, `/v1` prefix |
 | Frontend | Next.js 16 + React 19 + shadcn/ui + SWR | Tailwind v4, TypeScript |
-| WhatsApp bridge | `@whiskeysockets/baileys` | Locally, HTTP on 127.0.0.1:7878 |
+| WhatsApp bridge | `whatsapp-web.js` | Locally, HTTP on 127.0.0.1:7878 |
 | Safety signals | OpenCV (`absdiff`, Farneback optical flow, EMA) | Locally |
 
 ---
@@ -94,9 +94,10 @@ Phone IP camera / webcam
 git clone https://github.com/anascherif/AeroGraph.git
 cd AeroGraph
 
+# CPU builds of torch (for YOLO and CLIP) come from the PyTorch index, so
+# install them first; on macOS see the note in the file.
+pip install -r backend/requirements-visual.txt
 pip install -r backend/requirements.txt
-# CPU build of torch (only needed for visual search):
-#   pip install torch==2.5.1+cpu torchvision==0.20.1+cpu --index-url https://download.pytorch.org/whl/cpu
 
 cp .env.example .env
 # Optional: add NVIDIA_API_KEY and GROQ_API_KEY (both free), set CAMERA_SOURCE.
@@ -243,9 +244,9 @@ AeroGraph/
 │   ├── notifiers/               # Telegram, WhatsApp bridge client, Twilio
 │   ├── test_*.py                # pytest suite (runs without the heavy model packages)
 │   ├── API_REFERENCE.md
-│   └── requirements.txt
+│   └── requirements.txt / requirements-visual.txt
 ├── frontend/                    # Next.js dashboard
-├── notifier-whatsapp/           # Local WhatsApp bridge (Baileys)
+├── notifier-whatsapp/           # Local WhatsApp bridge (whatsapp-web.js)
 ├── .env.example
 └── data/                        # Sessions, ChromaDB, safety data (gitignored)
 ```

@@ -1,0 +1,13 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+# CPU builds of torch for the YOLO loader (ultralytics) and for CLIP visual
+# search. Install this file before requirements.txt:
+#   pip install -r backend/requirements-visual.txt
+#   pip install -r backend/requirements.txt
+# On macOS the PyTorch index has no "+cpu" wheels; use torch==2.5.1 and
+# torchvision==0.20.1 there instead.
+torch==2.5.1+cpu
+torchvision==0.20.1+cpu
+
+# CLIP for keyframe embeddings (visual search)
+open-clip-torch==2.29.0
