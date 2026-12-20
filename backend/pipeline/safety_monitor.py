@@ -553,6 +553,15 @@ class SafetyMonitor:
         "tell my contacts I'm okay" sends it. At any other time speech is
         ignored, so words heard earlier can never cancel a later incident.
         """
+        return self.hear(text)[0]
+
+    def hear(self, text: str) -> tuple[Response, bool]:
+        """Like push_heard_text, and also say whether the words did anything.
+
+        ``handled`` is false when nothing was listening for them, or when,
+        after an alert, they were neither "I'm okay" nor "tell my contacts
+        I'm okay"; the dashboard then treats them as an ordinary question.
+        """
         now = time.time()
         with self._lock:
             state = self._state
@@ -563,12 +572,11 @@ class SafetyMonitor:
         if incident is not None:
             response = classify_response(text)
             self._answer_confirmation(incident, text, response, now)
-        elif fu is not None:
+            return response, True
+        if fu is not None:
             response = classify_response(text, after_alert=True)
-            self._answer_after_alert(fu, text, response, now)
-        else:
-            response = classify_response(text)
-        return response
+            return response, self._answer_after_alert(fu, text, response, now)
+        return classify_response(text), False
 
     def _answer_confirmation(
         self, incident: _Incident, text: str, response: Response, now: float,
@@ -600,7 +608,8 @@ class SafetyMonitor:
 
     def _answer_after_alert(
         self, fu: _FollowUp, text: str, response: Response, now: float,
-    ) -> None:
+    ) -> bool:
+        """Returns True if the words were about the alert."""
         if is_all_clear_request(text):
             self._publish("heard", {
                 "incident_id": fu.incident_id, "text": text[:200],
@@ -611,9 +620,9 @@ class SafetyMonitor:
             except FollowUpUnavailable as e:
                 self._speak(f"{e} Please call your contacts to tell them you're okay.",
                             "follow_up", fu.incident_id)
-            return
+            return True
         if response is not Response.OK:
-            return
+            return False
         self._publish("heard", {
             "incident_id": fu.incident_id, "text": text[:200],
             "classification": response.value,
@@ -621,11 +630,12 @@ class SafetyMonitor:
         with self._lock:
             available = self._follow_up_available_locked(fu)
             if fu.sent or now - self._last_offer < _OFFER_INTERVAL_S:
-                return
+                return True
             self._last_offer = now
         self._publish("follow_up_offered", {"incident_id": fu.incident_id, "available": available})
         self._speak(FOLLOW_UP_OFFER if available else FOLLOW_UP_UNAVAILABLE,
                     "offer", fu.incident_id)
+        return True
 
     def send_all_clear(
         self, incident_id: Optional[str] = None, *, acknowledge: bool = False,
@@ -720,8 +730,8 @@ class SafetyMonitor:
             )
         return {"queued": False, "sent": delivered > 0, "delivered": delivered}
 
-    def handle_audio(self, audio: bytes, mime_type: str = "audio/webm") -> tuple[str, Response]:
-        """Transcribe a spoken answer with the configured STT hook and handle it.
+    def transcribe(self, audio: bytes, mime_type: str = "audio/webm") -> str:
+        """Transcribe a spoken answer with the configured STT hook.
 
         The answer may be in any language the wearer speaks, so the language
         is detected rather than assumed. Raises SpeechToTextUnavailable when
@@ -731,9 +741,13 @@ class SafetyMonitor:
         if self._stt_takes_language:
             kwargs["language"] = None
         try:
-            text = (self._stt_transcribe(audio, **kwargs) or "").strip()
+            return (self._stt_transcribe(audio, **kwargs) or "").strip()
         except Exception as exc:
             raise SpeechToTextUnavailable(str(exc) or "speech-to-text failed") from exc
+
+    def handle_audio(self, audio: bytes, mime_type: str = "audio/webm") -> tuple[str, Response]:
+        """Transcribe a spoken answer and handle it (see push_heard_text)."""
+        text = self.transcribe(audio, mime_type)
         if not text:
             return "", Response.UNCLEAR
         return text, self.push_heard_text(text)

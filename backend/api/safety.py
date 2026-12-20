@@ -275,13 +275,15 @@ def voice_heard(req: VoiceHeardRequest) -> dict:
     While a confirmation is pending, a clear "I'm okay" cancels and "help",
     "I'm not okay" and similar escalate immediately. After an alert went
     out, "tell my contacts I'm okay" sends the follow-up. At other times the
-    words are ignored (``accepted`` is false).
+    words are ignored (``accepted`` is false). ``handled`` says whether the
+    words did anything.
     """
     sm = _monitor()
     accepted = sm.accepts_speech()
-    classification = sm.push_heard_text(req.text)
+    classification, handled = sm.hear(req.text)
     return {
         "accepted": accepted,
+        "handled": handled,
         "classification": classification.value,
         "state": sm.state.value,
     }
@@ -298,18 +300,26 @@ async def voice_audio(audio: UploadFile = File(...)) -> dict:
     if not data:
         raise HTTPException(status_code=400, detail="Empty audio.")
     mime = (audio.content_type or "audio/webm").split(";")[0].strip() or "audio/webm"
-    from backend.pipeline.safety_monitor import SpeechToTextUnavailable
+    from backend.pipeline.safety_monitor import Response, SpeechToTextUnavailable
 
     try:
-        text, classification = await run_in_threadpool(sm.handle_audio, data, mime)
+        text = await run_in_threadpool(sm.transcribe, data, mime)
     except SpeechToTextUnavailable:
         raise HTTPException(
             status_code=503,
             detail="Speech recognition is not available right now. Press \"I'm okay\" instead.",
         )
+    if text:
+        classification, handled = await run_in_threadpool(sm.hear, text)
+    else:
+        classification, handled = Response.UNCLEAR, False
     return {
         "transcription": text,
         "classification": classification.value,
+        # False when the words were about neither the check nor the alert
+        # ("where is my mug?" after an alert): the dashboard then asks them
+        # as an ordinary question.
+        "handled": handled,
         "state": sm.state.value,
     }
 

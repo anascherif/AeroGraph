@@ -835,3 +835,18 @@ def test_api_voice_audio_reaches_the_follow_up_after_an_alert(api, monkeypatch) 
     assert client.post("/v1/safety/voice_audio", files=files).status_code == 409
     r = client.post("/v1/safety/voice_heard", json={"text": "I'm okay"})
     assert r.json()["accepted"] is False
+
+
+def test_api_voice_audio_after_an_alert_says_when_words_were_not_for_it(api, monkeypatch) -> None:
+    client, sm, store = api
+    files = {"audio": ("a.webm", b"\x1a" * 100, "audio/webm")}
+    monkeypatch.setattr(sm._notifier_bus, "follow_up_channels", lambda: {"telegram"},
+                        raising=False)
+    sm.trigger_test_alert()
+    sm.push_heard_text("help")
+    assert wait_for(resolved(store))
+    monkeypatch.setattr(sm, "_stt_transcribe", lambda audio, mime_type="": "where is my mug")
+    r = client.post("/v1/safety/voice_audio", files=files).json()
+    assert r["handled"] is False and r["transcription"] == "where is my mug"
+    monkeypatch.setattr(sm, "_stt_transcribe", lambda audio, mime_type="": "I'm okay")
+    assert client.post("/v1/safety/voice_audio", files=files).json()["handled"] is True
