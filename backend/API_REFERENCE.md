@@ -321,7 +321,13 @@ Endpoints under `/v1/query`. Natural-language questions about the environment.
 
 ### `POST /v1/query`
 
-Answer a text question. Uses spatial graph + LLM (glm-5.1 via NVIDIA NIM).
+Answer a text question from spatial memory, using the LLM (glm-5.1 via NVIDIA NIM) only when needed.
+
+- **Memory fast path (no LLM call):** "where is / where's / where did I leave / have you seen / find <thing>" and "what's around me / what do you see / describe the room". Everyday words map to detector classes (`phone` → `cell phone`, `mug` → `cup`, `sofa` → `couch`, plurals too). Answers use clock positions relative to where the camera faced (12 o'clock is straight ahead, the frame spans about 10 to 2), coarse distances (`within reach`, `close by`, `a few steps away`, `across the room`) and recency (`40 seconds ago`). The live camera view is used when it is under 5 s old and bound to the session; otherwise this visit's memory, then earlier visits (same location first).
+  - e.g. `"Your cup is at 2 o'clock, close by, near the laptop."`
+  - e.g. `"I haven't seen your remote during this visit. I last saw it here about 10 minutes ago, near the couch."`
+- **LLM path:** other questions. The context lists each object as `cup (personal): 2 o'clock, close by, seen 40 s ago, near laptop`, plus changes since the last visit when `location_name` is given.
+- **Fallback:** if the LLM errors, returns nothing or takes longer than `AEROGRAPH_LLM_TIMEOUT_S` (default 8 s), the answer comes from memory, prefixed with `"I can't reach the online assistant right now. "`.
 
 **Request:**
 ```json
@@ -349,7 +355,7 @@ Answer a text question. Uses spatial graph + LLM (glm-5.1 via NVIDIA NIM).
 ```
 
 **Notes:**
-- Returns 503 if LLM unavailable (NVIDIA_API_KEY not set or NIM down).
+- An unavailable LLM (NVIDIA_API_KEY not set or NIM down) no longer causes a 503; the memory fallback answers instead.
 - Returns 400 if no sessions exist.
 
 ---
@@ -374,7 +380,7 @@ Upload audio → transcribe (Groq Whisper → local faster-whisper fallback) →
 }
 ```
 
-**Errors:** 400 empty audio, 422 transcription failed, 503 LLM/STT unavailable.
+**Errors:** 400 empty audio, 422 transcription failed, 503 STT unavailable. LLM failures fall back to a memory answer, as for `/v1/query`.
 
 ---
 
