@@ -14,6 +14,8 @@ Everything here is deliberately boring:
   out of logs and stored incident notes.
 * ``check_outbound_url`` — refuse non-http(s) URLs and flag non-loopback
   targets for bridges that are meant to stay on this machine.
+* ``install_request_guards`` — ASGI middleware that refuses cross-origin
+  writes and WebSockets and oversized request bodies before they are read.
 """
 
 from __future__ import annotations
@@ -21,7 +23,9 @@ from __future__ import annotations
 import collections
 import hmac
 import ipaddress
+import json
 import logging
+import os
 import re
 import threading
 import time
@@ -318,3 +322,189 @@ def check_outbound_url(url: str, *, require_loopback: bool = False) -> str:
     if require_loopback and not is_loopback_url(url):
         raise ValueError("URL must point at localhost / 127.0.0.1")
     return url.rstrip("/")
+
+
+# ---------------------------------------------------------------------------
+# Request guards (ASGI middleware)
+# ---------------------------------------------------------------------------
+# Without a token, the API trusts whoever can reach it. A web page the user
+# happens to visit can still reach a server on localhost, so state-changing
+# requests and every WebSocket (which carry live location and camera frames)
+# are refused when they come from a page on another origin. Browsers always
+# send ``Origin`` with those; native clients, curl and the phone app send none
+# and are allowed.
+WS_ORIGIN_REFUSED = 4403
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+_DOCS_PATHS = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"})
+DEFAULT_MAX_BODY_BYTES = 12 * 1024 * 1024
+
+
+def max_body_bytes() -> int:
+    """AEROGRAPH_MAX_BODY_BYTES, read at call time (default 12 MB)."""
+    raw = os.getenv("AEROGRAPH_MAX_BODY_BYTES", "").strip()
+    try:
+        value = int(raw) if raw else DEFAULT_MAX_BODY_BYTES
+    except ValueError:
+        logger.warning("AEROGRAPH_MAX_BODY_BYTES=%r is not a number; using %d",
+                       raw, DEFAULT_MAX_BODY_BYTES)
+        return DEFAULT_MAX_BODY_BYTES
+    return value if value > 0 else DEFAULT_MAX_BODY_BYTES
+
+
+def _normalise_origin(origin: str) -> str:
+    return origin.strip().rstrip("/").lower()
+
+
+def _header(scope: dict, name: bytes) -> Optional[str]:
+    for key, value in scope.get("headers") or ():
+        if key.lower() == name:
+            return value.decode("latin-1")
+    return None
+
+
+def origin_allowed(origin: str, scope: dict, allowed: Iterable[str]) -> bool:
+    """True if ``origin`` is configured, or is this server's own address."""
+    origin = _normalise_origin(origin)
+    if not origin or origin == "null":
+        return False
+    if origin in {_normalise_origin(o) for o in allowed}:
+        return True
+    host = _header(scope, b"host")
+    if not host:
+        return False
+    scheme = scope.get("scheme", "http")
+    scheme = {"ws": "http", "wss": "https"}.get(scheme, scheme)
+    return origin == _normalise_origin(f"{scheme}://{host}")
+
+
+async def _send_json(send, status: int, detail: str) -> None:
+    body = json.dumps({"detail": detail}).encode("utf-8")
+    await send({
+        "type": "http.response.start",
+        "status": status,
+        "headers": [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(body)).encode("ascii")),
+            (b"connection", b"close"),
+        ],
+    })
+    await send({"type": "http.response.body", "body": body})
+
+
+class OriginGuardMiddleware:
+    """Refuse cross-origin writes and WebSockets, and hide the API docs when
+    a token is set (they map every endpoint, and the browser page cannot
+    send the token anyway)."""
+
+    def __init__(self, app, allowed_origins: Optional[Iterable[str]] = None) -> None:
+        self.app = app
+        self._allowed = list(allowed_origins) if allowed_origins is not None else None
+
+    def _allowed_origins(self) -> list[str]:
+        return self._allowed if self._allowed is not None else list(config.CORS_ORIGINS)
+
+    async def __call__(self, scope, receive, send) -> None:
+        kind = scope.get("type")
+        if kind == "http":
+            if configured_token() and scope.get("path") in _DOCS_PATHS:
+                await _send_json(send, 404, "Not Found")
+                return
+            origin = _header(scope, b"origin")
+            if (
+                origin is not None
+                and scope.get("method", "GET").upper() not in _SAFE_METHODS
+                and not origin_allowed(origin, scope, self._allowed_origins())
+            ):
+                logger.warning("Refused %s %s from origin %r",
+                               scope.get("method"), scope.get("path"), origin)
+                await _send_json(send, 403, "Origin not allowed")
+                return
+        elif kind == "websocket":
+            origin = _header(scope, b"origin")
+            if origin is not None and not origin_allowed(origin, scope, self._allowed_origins()):
+                logger.warning("Refused WebSocket %s from origin %r", scope.get("path"), origin)
+                message = await receive()
+                if message.get("type") == "websocket.connect":
+                    # Accept, then close, so the client sees why.
+                    await send({"type": "websocket.accept"})
+                    await send({"type": "websocket.close", "code": WS_ORIGIN_REFUSED,
+                                "reason": "origin not allowed"})
+                return
+        await self.app(scope, receive, send)
+
+
+class _BodyTooLarge(HTTPException):
+    def __init__(self, limit: int) -> None:
+        super().__init__(status_code=413, detail=_body_too_large(limit))
+
+
+def _body_too_large(limit: int) -> str:
+    size = f"{limit // (1024 * 1024)} MB" if limit >= 1024 * 1024 else f"{limit // 1024} KB"
+    return f"Request body too large (limit {size})."
+
+
+class BodySizeLimitMiddleware:
+    """Reject request bodies over AEROGRAPH_MAX_BODY_BYTES before they are read.
+
+    A declared Content-Length over the limit gets 413 at once. A chunked body
+    is counted as it streams and cut off at the limit, so an upload is never
+    parsed or spooled to disk past it.
+    """
+
+    def __init__(self, app, max_bytes: Optional[int] = None) -> None:
+        self.app = app
+        self._max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        limit = self._max_bytes if self._max_bytes is not None else max_body_bytes()
+        declared = _header(scope, b"content-length")
+        if declared is not None:
+            try:
+                too_big = int(declared) > limit
+            except ValueError:
+                await _send_json(send, 400, "Invalid Content-Length header.")
+                return
+            if too_big:
+                await _send_json(send, 413, _body_too_large(limit))
+                return
+
+        received = 0
+        response_started = False
+
+        async def limited_receive():
+            nonlocal received
+            message = await receive()
+            if message.get("type") == "http.request":
+                received += len(message.get("body", b""))
+                if received > limit:
+                    raise _BodyTooLarge(limit)
+            return message
+
+        async def tracking_send(message):
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, tracking_send)
+        except _BodyTooLarge:
+            if response_started:
+                raise
+            await _send_json(send, 413, _body_too_large(limit))
+
+
+def install_request_guards(app) -> None:
+    """Add the origin and body-size guards (outermost) and warn when the API
+    is open to anyone who can reach it."""
+    app.add_middleware(OriginGuardMiddleware)
+    app.add_middleware(BodySizeLimitMiddleware)
+    if not configured_token():
+        logger.warning(
+            "AEROGRAPH_AUTH_TOKEN is not set: anyone who can reach this server can "
+            "read the wearer's location, camera and safety contacts and control "
+            "alerts. Set AEROGRAPH_AUTH_TOKEN in .env (see README, Security)."
+        )

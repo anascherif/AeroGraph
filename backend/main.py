@@ -41,7 +41,7 @@ from backend.config import (
     runtime,
 )
 from backend.pipeline import registry
-from backend.security import redact_secrets, require_auth
+from backend.security import install_request_guards, redact_secrets, require_auth
 
 logger = logging.getLogger("aerograph")
 logging.basicConfig(
@@ -146,22 +146,27 @@ def _latest_frames() -> list[np.ndarray]:
     return [frame] if frame is not None else []
 
 
-def _stt_transcribe(audio_bytes: bytes, mime_type: str = "audio/webm") -> str:
+def _stt_transcribe(
+    audio_bytes: bytes, mime_type: str = "audio/webm", language: str | None = None,
+) -> str:
+    """Speech-to-text for safety answers. ``language=None`` auto-detects, so
+    "ça va" or "labas" are heard as well as "I'm okay". Raises when no
+    speech-to-text backend is available, which the API reports as 503."""
     from backend.pipeline.stt_engine import transcribe_audio_bytes
 
     try:
-        return transcribe_audio_bytes(audio_bytes, mime_type=mime_type)
+        return transcribe_audio_bytes(audio_bytes, mime_type=mime_type, language=language)
     except Exception as exc:
         logger.warning("safety: speech-to-text failed: %s", redact_secrets(str(exc)))
-        return ""
+        raise
 
 
 def _tts_speak(text: str) -> None:
     from backend.pipeline.tts_engine import speak_async
 
     try:
-        # Safety prompts must be heard now, not after a queued answer.
-        speak_async(text, priority=True)
+        # The "safety" level is never cut off by obstacle alerts or answers.
+        speak_async(text, priority="safety")
     except Exception:
         logger.exception("safety: TTS failed")
 
@@ -290,6 +295,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Outermost: refuse cross-origin writes and WebSockets, oversized bodies
+# before they are read, and the API docs when a token is set.
+install_request_guards(app)
 
 # Every /v1 route requires the shared token when AEROGRAPH_AUTH_TOKEN is set;
 # WebSockets present it as an "auth.<token>" subprotocol.

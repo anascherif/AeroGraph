@@ -9,6 +9,7 @@ Endpoints (all under /v1/safety):
   DELETE /contacts/{contact_id}   remove a contact
   POST   /test_alert              start a confirmation without detection
   POST   /cancel                  "I'm okay" button: cancel a pending confirmation
+  POST   /all_clear               tell alerted contacts the wearer is okay
   POST   /voice_heard             transcribed answer from the wearer
   POST   /voice_audio             recorded answer; transcribed server-side
   WS     /events                  live state changes and alert lifecycle
@@ -16,8 +17,10 @@ Endpoints (all under /v1/safety):
 Auth: when AEROGRAPH_AUTH_TOKEN is set, every endpoint requires it (Bearer
 header, or for the WebSocket an ``auth.<token>`` subprotocol). Status and
 incidents reveal where the wearer is and when, and contacts hold phone
-numbers, so nothing here is public. Mutating endpoints are rate limited per
-client, except /cancel: an "I'm okay" press must never be refused.
+numbers, so nothing here is public. Writes and WebSockets from a web page on
+another origin are refused by the request guards in backend/security.py.
+Mutating endpoints are rate limited per client, except /cancel: an
+"I'm okay" press must never be refused.
 """
 
 from __future__ import annotations
@@ -29,13 +32,14 @@ import time
 from typing import Any, Optional
 
 from fastapi import (
-    APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, WebSocket,
+    APIRouter, Body, Depends, File, HTTPException, Query, Request, UploadFile, WebSocket,
     WebSocketDisconnect,
 )
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.security import (
+    SAFE_ID_PATTERN,
     RateLimiter,
     client_key,
     read_upload_limited,
@@ -164,6 +168,15 @@ class VoiceHeardRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=500)
 
 
+class IncidentRef(BaseModel):
+    """Optional body of /cancel and /all_clear: which check the press is for."""
+    incident_id: Optional[str] = Field(default=None, pattern=SAFE_ID_PATTERN)
+
+
+class EmptyBody(BaseModel):
+    pass
+
+
 # ---------------------------------------------------------------------------
 # Status and incidents
 # ---------------------------------------------------------------------------
@@ -215,7 +228,7 @@ def delete_contact(contact_id: str) -> dict:
 # Alert control
 # ---------------------------------------------------------------------------
 @router.post("/test_alert", dependencies=[Depends(rate_limit)])
-def test_alert() -> dict:
+def test_alert(_body: Optional[EmptyBody] = Body(default=None)) -> dict:
     sm = _monitor()
     if not sm.trigger_test_alert():
         raise HTTPException(
@@ -225,11 +238,34 @@ def test_alert() -> dict:
     return {"triggered": True, "state": sm.state.value, "incident_id": sm.current_incident_id}
 
 
+_ENDED = "That safety check already ended"
+
+
 @router.post("/cancel")
-def cancel() -> dict:
+def cancel(body: Optional[IncidentRef] = Body(default=None)) -> dict:
+    """The "I'm okay" button. With ``incident_id`` the press only counts for
+    that check, so a late press can never cancel the next one."""
     sm = _monitor()
-    cancelled = sm.cancel_external()
+    incident_id = body.incident_id if body else None
+    if incident_id is not None and incident_id != sm.active_incident_id:
+        raise HTTPException(status_code=409, detail=_ENDED)
+    cancelled = sm.cancel_external(incident_id)
     return {"cancelled": cancelled, "state": sm.state.value}
+
+
+@router.post("/all_clear", dependencies=[Depends(rate_limit)])
+def all_clear(body: Optional[IncidentRef] = Body(default=None)) -> dict:
+    """After an alert went out: send the contacts who got it a short "they
+    say they're okay" update. Sending happens in the background; the result
+    arrives as an ``all_clear`` event."""
+    from backend.pipeline.safety_monitor import FollowUpUnavailable
+
+    sm = _monitor()
+    try:
+        result = sm.send_all_clear(body.incident_id if body else None)
+    except FollowUpUnavailable as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return {**result, "state": sm.state.value}
 
 
 @router.post("/voice_heard", dependencies=[Depends(rate_limit)])
@@ -259,7 +295,15 @@ async def voice_audio(audio: UploadFile = File(...)) -> dict:
     if not data:
         raise HTTPException(status_code=400, detail="Empty audio.")
     mime = (audio.content_type or "audio/webm").split(";")[0].strip() or "audio/webm"
-    text, classification = await run_in_threadpool(sm.handle_audio, data, mime)
+    from backend.pipeline.safety_monitor import SpeechToTextUnavailable
+
+    try:
+        text, classification = await run_in_threadpool(sm.handle_audio, data, mime)
+    except SpeechToTextUnavailable:
+        raise HTTPException(
+            status_code=503,
+            detail="Speech recognition is not available right now. Press \"I'm okay\" instead.",
+        )
     return {
         "transcription": text,
         "classification": classification.value,
