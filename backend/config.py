@@ -157,6 +157,13 @@ DETECTION_SMOOTHER_COOLDOWN_S: float = 1.5  # hold for 1.5s after last sighting
 # Seconds between keyframe captures for the CLIP index
 KEYFRAME_INTERVAL_S: float = 3.0
 
+# CLIP visual search loads in the background at startup when torch,
+# open_clip and chromadb are installed. Set to 0 to skip it and save ~300 MB
+# of RAM on small laptops.
+VISUAL_SEARCH_ENABLED: bool = os.getenv("AEROGRAPH_VISUAL_SEARCH", "1").strip().lower() not in (
+    "0", "false", "no", "off",
+)
+
 # Pixels per meter approximation for displacement estimation.
 # Tunable — assumes a roughly 640px-wide frame from a phone camera a few meters
 # away. Adjust during demo calibration.
