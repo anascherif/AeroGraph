@@ -12,10 +12,14 @@ import type {
   SessionStop,
   VisualSearchResponse,
   VoiceQueryResponse,
-  SafetyStatus,
   SafetyContact,
-  SafetyIncident,
 } from "./types"
+import type {
+  AnswerClassification,
+  SafetyIncidentRecord,
+  SafetyMonitorState,
+  SafetyStatusSnapshot,
+} from "./safety-events"
 
 export class ApiError extends Error {
   status: number
@@ -24,6 +28,76 @@ export class ApiError extends Error {
     this.status = status
     this.name = "ApiError"
   }
+}
+
+/** One entry of a FastAPI validation error (`detail` on a 422). */
+interface ValidationIssue {
+  loc?: (string | number)[]
+  msg?: string
+}
+
+const FIELD_NAMES: Record<string, string> = {
+  question: "Question",
+  query_text: "Search text",
+  location_name: "Place",
+  session_id: "Session",
+  name: "Name",
+  phone: "Phone number",
+  telegram_user_id: "Telegram chat id",
+  channels: "Alert channels",
+  audio: "Recording",
+  text: "Text",
+}
+
+function describeIssue(issue: ValidationIssue): string {
+  const field = [...(issue.loc ?? [])]
+    .reverse()
+    .find((part): part is string => typeof part === "string" && part !== "body")
+  const msg = (issue.msg ?? "is not valid").replace(/^Value error,\s*/i, "")
+  if (!field) return msg
+  const label = FIELD_NAMES[field] ?? field.replace(/_/g, " ")
+  return `${label}: ${msg.charAt(0).toLowerCase()}${msg.slice(1)}`
+}
+
+/** Readable text for an error response's `detail`. */
+export function describeErrorDetail(status: number, detail: unknown): string {
+  // The size limit is the only 413 a client can hit, and its own text
+  // ("file is too large") does not say what to do about it.
+  if (status === 413) return "Recording too long. Try a shorter one."
+  if (typeof detail === "string" && detail.trim()) return detail
+  if (Array.isArray(detail) && detail.length > 0) {
+    const text = (detail as ValidationIssue[]).map(describeIssue).join(". ")
+    return text.endsWith(".") ? text : `${text}.`
+  }
+  switch (status) {
+    case 401:
+    case 403:
+      return "Access denied. Check the access token in Connection settings."
+    case 404:
+      return "Not found on the server."
+    case 422:
+      return "The server couldn't use that input."
+    case 429:
+      return "Too many requests. Wait a moment and try again."
+    case 503:
+      return "That part of AeroGraph isn't available right now. Try again in a moment."
+    default:
+      return `The server had a problem (error ${status}).`
+  }
+}
+
+async function errorFromResponse(res: Response): Promise<ApiError> {
+  let detail: unknown = null
+  try {
+    detail = ((await res.json()) as { detail?: unknown })?.detail
+  } catch {
+    // Not JSON (e.g. a proxy error page); fall back to the status text.
+  }
+  return new ApiError(res.status, describeErrorDetail(res.status, detail))
+}
+
+function unreachableError(base: string = getApiBase()): ApiError {
+  return new ApiError(0, `Cannot reach the AeroGraph backend at ${base}. Is it running?`)
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -41,23 +115,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       },
     })
   } catch {
-    throw new ApiError(
-      0,
-      `Cannot reach the AeroGraph backend at ${base}. Is it running?`,
-    )
+    throw unreachableError(base)
   }
-
-  if (!res.ok) {
-    let detail = `Request failed (${res.status})`
-    try {
-      const body = await res.json()
-      if (body?.detail) detail = body.detail
-    } catch {
-      // ignore parse errors
-    }
-    throw new ApiError(res.status, detail)
-  }
-
+  if (!res.ok) throw await errorFromResponse(res)
   return res.json() as Promise<T>
 }
 
@@ -166,7 +226,7 @@ export const visualSearch = (
 
 // ---- Safety ----
 export const getSafetyStatus = () =>
-  request<SafetyStatus>("/v1/safety/status")
+  request<SafetyStatusSnapshot>("/v1/safety/status")
 
 export const getSafetyContacts = () =>
   request<{ contacts: SafetyContact[] }>("/v1/safety/contacts").then(
@@ -186,22 +246,33 @@ export const deleteSafetyContact = (id: string) =>
   )
 
 export const testSafetyAlert = () =>
-  request<{ triggered: boolean; state: string }>("/v1/safety/test_alert", {
-    method: "POST",
-  })
+  request<{ triggered: boolean; state: SafetyMonitorState; incident_id?: string }>(
+    "/v1/safety/test_alert",
+    { method: "POST" },
+  )
 
 export const cancelSafetyAlert = () =>
-  request<{ cancelled: boolean; state: string }>("/v1/safety/cancel", {
+  request<{ cancelled: boolean; state: SafetyMonitorState }>("/v1/safety/cancel", {
     method: "POST",
   })
 
-export const voiceHeard = (text: string) =>
-  request<{ queued: boolean; state: string }>("/v1/safety/voice_heard", {
+export interface VoiceAnswerResult {
+  transcription: string
+  classification: AnswerClassification
+  state: SafetyMonitorState
+}
+
+/** Send a recorded answer to "Are you okay?"; the server transcribes it. */
+export const answerSafetyByVoice = (audio: Blob) => {
+  const form = new FormData()
+  form.append("audio", audio, audioFilename(audio.type))
+  return request<VoiceAnswerResult>("/v1/safety/voice_audio", {
     method: "POST",
-    body: JSON.stringify({ text }),
+    body: form,
   })
+}
 
 export const getSafetyIncidents = (limit = 50) =>
-  request<{ incidents: SafetyIncident[]; total_returned: number }>(
+  request<{ incidents: SafetyIncidentRecord[]; total_returned: number }>(
     `/v1/safety/incidents?limit=${limit}`,
   )
