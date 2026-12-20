@@ -345,6 +345,7 @@ class SafetyMonitor:
             "current_incident_id": incident.incident_id if incident else last_incident_id,
             "is_test": bool(incident and incident.is_test),
             "follow_up": follow_up,
+            "server_speech": self._server_speech,
         }
 
     def _follow_up_view_locked(self, now: float) -> Optional[dict]:

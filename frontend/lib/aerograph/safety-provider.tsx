@@ -15,9 +15,10 @@ import {
   ApiError,
   answerSafetyByVoice,
   getSafetyStatus,
+  postSafety,
   type VoiceAnswerResult,
 } from "./client"
-import { getApiBase, getAuthToken, useApiConfig } from "./config"
+import { getApiBase, useApiConfig } from "./config"
 import {
   useSafetyEvents,
   type AnswerClassification,
@@ -29,46 +30,31 @@ import {
   type SafetyOutcome,
   type SafetyStatusSnapshot,
 } from "./safety-events"
-import { speak, stopSpeaking, useTtsAvailable } from "./tts"
+import { dropSpeech, speak, useTtsAvailable } from "./tts"
 
-const SPOKEN_PROMPT = "Are you okay? Say I'm okay, or press the button."
+/** The backend's prompt, for when a check is known only from polling. */
+const CONFIRMATION_PROMPT =
+  "Are you okay? Say I'm okay, or press the I'm okay button. " +
+  "If I don't hear from you, I will alert your emergency contacts."
+
+function isLoopbackHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, "")
+  return h === "localhost" || h.endsWith(".localhost") || h === "::1" || /^127\./.test(h)
+}
 
 /**
- * POST to a safety endpoint with a JSON body, as the API contract asks
- * (/cancel names the check it is for; /test_alert and /all_clear take a
- * JSON object too).
+ * True when this page and the backend run on the same machine (both
+ * addresses are loopback), so the backend's speaker is heard here.
  */
-async function postSafety<T>(path: string, body: Record<string, unknown>): Promise<T> {
-  const base = getApiBase()
-  const token = getAuthToken()
-  let res: Response
+function sameMachineAsBackend(): boolean {
+  if (typeof window === "undefined") return false
   try {
-    res = await fetch(`${base}${path}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify(body),
-    })
-  } catch {
-    throw new ApiError(0, `Cannot reach the AeroGraph backend at ${base}. Is it running?`)
-  }
-  if (!res.ok) {
-    let detail: unknown = null
-    try {
-      detail = ((await res.json()) as { detail?: unknown })?.detail
-    } catch {
-      // Not JSON (a proxy error page): fall back to a generic message.
-    }
-    throw new ApiError(
-      res.status,
-      typeof detail === "string" && detail.trim()
-        ? detail
-        : `The server had a problem (error ${res.status}).`,
+    return (
+      isLoopbackHost(window.location.hostname) && isLoopbackHost(new URL(getApiBase()).hostname)
     )
+  } catch {
+    return false
   }
-  return res.json() as Promise<T>
 }
 
 interface CancelResult {
@@ -107,8 +93,13 @@ export interface SafetyContextValue {
   lastHeard: { text: string; classification: AnswerClassification } | null
   /** After an alert: whether a "they're okay" update can be sent. */
   followUp: SafetyFollowUp | null
-  /** True when this provider reads the "Are you okay?" prompt aloud itself. */
+  /**
+   * True when the safety prompts are heard aloud where this page is: said
+   * by this page, or by the backend's speaker on the same machine.
+   */
   speaksPrompts: boolean
+  /** After an alert, while "tell my contacts I'm okay" can still be said. */
+  followUpOpen: boolean
   /** The "I'm okay" button: false if there was nothing (any more) to cancel. */
   sayOkay: () => Promise<boolean>
   /** Tell the contacts who got the alert that the wearer is okay. */
@@ -129,7 +120,10 @@ export function SafetyProvider({
   speakPrompts = true,
 }: {
   children: ReactNode
-  /** Read the "Are you okay?" prompt aloud with the browser's speech synthesis. */
+  /**
+   * Say the safety prompts and outcomes with the browser's voice when the
+   * backend's speaker is off or on another machine.
+   */
   speakPrompts?: boolean
 }) {
   const [wsStatus, setWsStatus] = useState<SafetyStatusSnapshot | null>(null)
@@ -138,6 +132,36 @@ export function SafetyProvider({
   const [lastHeard, setLastHeard] =
     useState<SafetyContextValue["lastHeard"]>(null)
   const [refreshTick, setRefreshTick] = useState(0)
+
+  // Whether this page should say what the monitor says: only where the
+  // backend's own speaker is off or out of earshot, so one machine never
+  // hears "Are you okay?" twice. The stable event handler reads it through
+  // a ref.
+  const ttsReady = useTtsAvailable()
+  const { key: configKey } = useApiConfig()
+  const [sameMachine, setSameMachine] = useState(false)
+  useEffect(() => setSameMachine(sameMachineAsBackend()), [configKey])
+  const voice = useRef({ enabled: false, sameMachine: false })
+  useEffect(() => {
+    voice.current = { enabled: speakPrompts && ttsReady, sameMachine }
+  }, [speakPrompts, ttsReady, sameMachine])
+  const promptSaidFor = useRef<string | null>(null)
+
+  const pageShouldSpeak = useCallback((serverSpeaks: boolean | undefined) => {
+    const { enabled, sameMachine } = voice.current
+    // A backend that does not say whether it speaks always did.
+    return enabled && !((serverSpeaks ?? true) && sameMachine)
+  }, [])
+
+  // The prompt is said once per incident, whichever source noticed it first.
+  const sayPrompt = useCallback(
+    (incident: string | null, text: string, serverSpeaks: boolean | undefined) => {
+      if (!incident || promptSaidFor.current === incident) return
+      promptSaidFor.current = incident
+      if (pageShouldSpeak(serverSpeaks)) speak(text, { level: "safety" })
+    },
+    [pageShouldSpeak],
+  )
 
   const handleEvent = useCallback((evt: SafetyEvent) => {
     switch (evt.type) {
@@ -148,6 +172,10 @@ export function SafetyProvider({
             ? Date.now() + evt.data.confirmation_remaining_s * 1000
             : null,
         )
+        // Opened (or reconnected) in the middle of a check.
+        if (evt.data.state === "confirming") {
+          sayPrompt(evt.data.current_incident_id, CONFIRMATION_PROMPT, evt.data.server_speech)
+        }
         break
       case "state":
         setWsStatus((prev) =>
@@ -165,6 +193,10 @@ export function SafetyProvider({
           setActivity(null)
           setLastHeard(null)
         }
+        // The check is over: a prompt still playing or queued (for example
+        // held back while the microphone recorded) is no longer true. Done
+        // here, in event order, so the outcome said right after survives.
+        if (evt.from === "confirming") dropSpeech("safety")
         break
       case "confirming":
         // Use the server's own clock difference so browser/server clock
@@ -214,6 +246,13 @@ export function SafetyProvider({
           heardText: evt.heard_text,
         })
         break
+      case "speech":
+        if (evt.kind === "prompt") {
+          sayPrompt(evt.incident_id, evt.text, evt.server_spoken)
+        } else if (pageShouldSpeak(evt.server_spoken)) {
+          speak(evt.text, { level: "safety" })
+        }
+        break
       case "all_clear":
         setActivity({ kind: "all_clear", incidentId: evt.incident_id, delivered: evt.delivered })
         setWsStatus((prev) =>
@@ -226,11 +265,10 @@ export function SafetyProvider({
         )
         break
     }
-  }, [])
+  }, [pageShouldSpeak, sayPrompt])
 
   const { connection, connected } = useSafetyEvents(handleEvent)
 
-  const { key: configKey } = useApiConfig()
   const { data: polled, error: pollError, mutate } = useSWR(
     ["safety-status", configKey],
     getSafetyStatus,
@@ -254,8 +292,9 @@ export function SafetyProvider({
   const state: SafetyContextValue["state"] = status?.state ?? "unknown"
   const incidentId = status?.current_incident_id ?? null
   const followUp = status?.follow_up ?? null
-  const ttsReady = useTtsAvailable()
-  const speaksPrompts = speakPrompts && ttsReady
+  const followUpOpen = !!followUp && followUp.available && !followUp.sent
+  const serverSpeaks = status?.server_speech ?? true
+  const speaksPrompts = (serverSpeaks && sameMachine) || (speakPrompts && ttsReady)
 
   // The follow-up offer is only in the status, so fetch it as soon as an
   // alert finishes or the wearer says they're okay afterwards.
@@ -273,22 +312,16 @@ export function SafetyProvider({
     }
   }, [connected, polledStatus])
 
-  // Speak the prompt once per incident, whichever source noticed it first.
-  const spokenFor = useRef<string | null>(null)
-  useEffect(() => {
-    if (!speakPrompts || state !== "confirming" || !incidentId) return
-    if (spokenFor.current === incidentId) return
-    spokenFor.current = incidentId
-    speak(SPOKEN_PROMPT, { level: "safety" })
-  }, [speakPrompts, state, incidentId])
-
-  // Once the check is over, drop a prompt that is still queued (for example
-  // one held back while the microphone was recording).
+  // Without the WebSocket there are no speech events: say the prompt when
+  // polling notices a check, and drop it once polling sees the check end.
   const wasConfirming = useRef(false)
   useEffect(() => {
-    if (wasConfirming.current && state !== "confirming") stopSpeaking("safety")
+    if (!connected && state === "confirming") {
+      sayPrompt(incidentId, CONFIRMATION_PROMPT, polledStatus?.server_speech)
+    }
+    if (!connected && wasConfirming.current && state !== "confirming") dropSpeech("safety")
     wasConfirming.current = state === "confirming"
-  }, [state])
+  }, [connected, state, incidentId, polledStatus, sayPrompt])
 
   const sayOkay = useCallback(async () => {
     // Name the check the button was shown for, so a late press can never
@@ -296,10 +329,7 @@ export function SafetyProvider({
     const target = state === "confirming" || state === "escalating" ? incidentId : null
     let result: CancelResult
     try {
-      result = await postSafety<CancelResult>(
-        "/v1/safety/cancel",
-        target ? { incident_id: target } : {},
-      )
+      result = await postSafety<CancelResult>("cancel", target ? { incident_id: target } : {})
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
         void mutate()
@@ -322,7 +352,7 @@ export function SafetyProvider({
   }, [state, incidentId, mutate])
 
   const sendAllClear = useCallback(async () => {
-    await postSafety("/v1/safety/all_clear", followUp ? { incident_id: followUp.incident_id } : {})
+    await postSafety("all_clear", followUp ? { incident_id: followUp.incident_id } : {})
     void mutate()
   }, [followUp, mutate])
 
@@ -336,7 +366,7 @@ export function SafetyProvider({
   )
 
   const triggerTest = useCallback(async () => {
-    await postSafety("/v1/safety/test_alert", {})
+    await postSafety("test_alert", {})
     setActivity(null)
     void mutate()
   }, [mutate])
@@ -356,6 +386,7 @@ export function SafetyProvider({
       activity,
       lastHeard,
       followUp,
+      followUpOpen,
       speaksPrompts,
       sayOkay,
       sendAllClear,
@@ -375,6 +406,7 @@ export function SafetyProvider({
       activity,
       lastHeard,
       followUp,
+      followUpOpen,
       speaksPrompts,
       sayOkay,
       sendAllClear,
