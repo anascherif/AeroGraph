@@ -28,8 +28,10 @@ Two files under ``data/safety/``:
                                   | "error",
                        "is_test": bool,
                        "note": "...",
-                       "channels": {"telegram": {"sent": 1, "failed": 0,
-                                                 "skipped": 0, "details": [...]}},
+                       "channels": {"telegram": {"sent": 1, "failed": 0, "skipped": 0,
+                                                 "timed_out": 0, "details": [...]}},
+                       "follow_up": {"sent_at": float, "delivered": int,
+                                     "channels": {...}},   (only after an update)
                     }, ...]  (only the newest MAX_INCIDENTS are kept)
 
 Thread-safe (a single lock guards all writes). Files are written atomically
@@ -208,6 +210,27 @@ class SafetyStore:
                     self._flush()
                     return
             logger.warning("SafetyStore: incident %s not found for resolve", incident_id)
+
+    def record_follow_up(
+        self,
+        incident_id: str,
+        *,
+        ts: float,
+        delivered: int,
+        channels: Optional[dict[str, Any]] = None,
+    ) -> None:
+        """Record the "they say they're okay" update sent after an alert."""
+        with self._lock:
+            for inc in reversed(self._incidents):
+                if inc.get("incident_id") == incident_id:
+                    inc["follow_up"] = {
+                        "sent_at": ts,
+                        "delivered": delivered,
+                        "channels": channels or {},
+                    }
+                    self._flush()
+                    return
+            logger.warning("SafetyStore: incident %s not found for follow-up", incident_id)
 
     def list_incidents(self, limit: int = 50) -> list[dict[str, Any]]:
         with self._lock:
