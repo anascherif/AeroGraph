@@ -257,7 +257,6 @@ export function LivePanel({ visible }: { visible: boolean }) {
             </StreamProblem>
           ) : showCamera ? (
             frame?.frame_b64 ? (
-              // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={`data:image/jpeg;base64,${frame.frame_b64}`}
                 alt={describeScene(groups)}
