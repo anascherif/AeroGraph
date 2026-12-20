@@ -1,6 +1,16 @@
 "use client"
 
-import { CameraOff, KeyRound, Radar, RefreshCw, WifiOff, X } from "lucide-react"
+import {
+  CameraOff,
+  KeyRound,
+  Play,
+  Radar,
+  RefreshCw,
+  TriangleAlert,
+  VideoOff,
+  WifiOff,
+  X,
+} from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
@@ -9,6 +19,7 @@ import { useAnnounce } from "@/lib/aerograph/announcer"
 import {
   countNoun,
   describePosition,
+  formatTime,
   type Side,
   sideOf,
   joinList,
@@ -16,6 +27,7 @@ import {
 import { useLiveFrame, useLiveStatus } from "@/lib/aerograph/live-stream"
 import { useSession } from "@/lib/aerograph/session-context"
 import type { Detection } from "@/lib/aerograph/types"
+import type { ReceivedAnnouncement } from "@/lib/aerograph/use-announcements"
 import { cn } from "@/lib/utils"
 import { colorForClass, DetectionCanvas } from "./detection-canvas"
 import { EmptyState } from "./empty-state"
@@ -127,7 +139,8 @@ function useChangeAnnouncements(
 
 export function LivePanel({ visible }: { visible: boolean }) {
   const { active, setActive } = useSession()
-  const { state, retryInSeconds, retry, showCamera, setShowCamera } = useLiveStatus()
+  const { state, camera, errorDetail, retryInSeconds, retry, showCamera, setShowCamera, alerts } =
+    useLiveStatus()
   const { frame, fps } = useLiveFrame()
   const [announceChanges, setAnnounceChanges] = useState(true)
 
@@ -222,28 +235,57 @@ export function LivePanel({ visible }: { visible: boolean }) {
           className="relative mx-auto min-h-72 w-full max-h-[70vh] overflow-hidden rounded-2xl border border-border bg-[oklch(0.13_0.012_248)]"
           style={{ aspectRatio: `${fw} / ${fh}` }}
         >
-          {state === "not_found" || state === "unauthorized" ? (
+          {state === "unauthorized" ? (
             <StreamProblem
-              icon={state === "unauthorized" ? KeyRound : WifiOff}
-              title={
-                state === "unauthorized"
-                  ? "The server refused the access token"
-                  : "The server no longer has this session"
-              }
-              description={
-                state === "unauthorized"
-                  ? "Check the access token under Connection settings, then try again."
-                  : "It may have restarted, or the session was ended from another device."
-              }
+              icon={KeyRound}
+              title="Access denied"
+              description="Check the access token in Connection settings, then try again."
             >
               <Button variant="outline" onClick={retry}>
                 <RefreshCw aria-hidden /> Try again
               </Button>
+            </StreamProblem>
+          ) : state === "not_found" || state === "not_recording" ? (
+            <StreamProblem
+              icon={state === "not_found" ? WifiOff : VideoOff}
+              title={
+                state === "not_found"
+                  ? "The server no longer has this session"
+                  : "This session is no longer recording"
+              }
+              description={
+                state === "not_found"
+                  ? "It may have restarted, or the session was ended from another device."
+                  : "It was stopped, or the server restarted since it began. Start a new session to use the camera again."
+              }
+            >
+              <Button
+                onClick={() => {
+                  setActive(null)
+                  // The location field renders once the session is cleared.
+                  setTimeout(() => document.getElementById("location-name")?.focus(), 0)
+                }}
+              >
+                {state === "not_found" ? <X aria-hidden /> : <Play aria-hidden />}
+                {state === "not_found" ? "Forget this session" : "Start a new session"}
+              </Button>
               {state === "not_found" && (
-                <Button variant="destructive" onClick={() => setActive(null)}>
-                  <X aria-hidden /> Forget this session
+                <Button variant="outline" onClick={retry}>
+                  <RefreshCw aria-hidden /> Try again
                 </Button>
               )}
+            </StreamProblem>
+          ) : state === "camera_error" ? (
+            <StreamProblem
+              icon={CameraOff}
+              title="The camera could not be opened"
+              description={`${errorDetail ?? "Check that the phone camera app is running."}${
+                retryInSeconds != null ? ` Trying again in ${retryInSeconds}s.` : ""
+              }`}
+            >
+              <Button variant="outline" onClick={retry}>
+                <RefreshCw aria-hidden /> Retry now
+              </Button>
             </StreamProblem>
           ) : state === "reconnecting" ? (
             <StreamProblem
@@ -277,7 +319,9 @@ export function LivePanel({ visible }: { visible: boolean }) {
           )}
         </div>
         <p className="text-sm text-muted-foreground">
-          Dashed lines split the view into left, ahead and right.
+          {state === "open" && camera === "reconnecting"
+            ? "The phone camera dropped. The server is reconnecting to it."
+            : "Dashed lines split the view into left, ahead and right."}
         </p>
       </section>
 
@@ -321,6 +365,8 @@ export function LivePanel({ visible }: { visible: boolean }) {
           </ul>
         )}
 
+        <AlertList alerts={alerts} />
+
         <div className="flex items-start justify-between gap-3 border-t border-border pt-4">
           <Label htmlFor="announce-changes" className="block cursor-pointer text-base">
             Announce changes
@@ -335,6 +381,44 @@ export function LivePanel({ visible }: { visible: boolean }) {
           />
         </div>
       </section>
+    </div>
+  )
+}
+
+const ALERTS_SHOWN = 3
+
+/** The last few obstacle alerts. They are spoken (or announced) by the
+ *  live stream provider on every tab; this list is only for reading back. */
+function AlertList({ alerts }: { alerts: ReceivedAnnouncement[] }) {
+  return (
+    <div className="flex flex-col gap-2 border-t border-border pt-4">
+      <h4 className="text-base font-bold">Recent alerts</h4>
+      {alerts.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          Obstacles in your way are read aloud here and on every tab.
+        </p>
+      ) : (
+        <ol className="flex flex-col gap-1.5">
+          {alerts.slice(0, ALERTS_SHOWN).map((a) => (
+            <li key={a.id} className="flex items-start gap-2 text-base">
+              <TriangleAlert
+                className={cn(
+                  "mt-0.5 size-4 shrink-0",
+                  a.priority === "high" ? "text-danger" : "text-warning",
+                )}
+                aria-hidden
+              />
+              <span className="min-w-0 flex-1">
+                {a.priority === "high" && <span className="sr-only">Urgent: </span>}
+                {a.text}
+              </span>
+              <span className="shrink-0 text-sm text-muted-foreground tabular-nums">
+                {formatTime(a.receivedAt)}
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
     </div>
   )
 }
