@@ -88,7 +88,9 @@ export const STREAM_TEXT: Record<StreamState, string> = {
   connecting: "Connecting…",
   open: "Live",
   reconnecting: "Reconnecting…",
+  camera_error: "Camera unavailable",
   not_found: "Session missing",
+  not_recording: "Session ended",
   unauthorized: "Access denied",
 }
 
@@ -97,18 +99,22 @@ export const STREAM_TONE: Record<StreamState, Tone> = {
   connecting: "warn",
   open: "ok",
   reconnecting: "warn",
+  camera_error: "bad",
   not_found: "bad",
+  not_recording: "bad",
   unauthorized: "bad",
 }
 
 export function CameraStatus() {
-  const { state } = useLiveStatus()
+  const { state, camera } = useLiveStatus()
+  // The socket can be open while the server re-opens a dropped phone camera.
+  const cameraDropped = state === "open" && camera === "reconnecting"
   return (
     <StatusPill
-      tone={STREAM_TONE[state]}
-      icon={state === "open" ? Camera : CameraOff}
+      tone={cameraDropped ? "warn" : STREAM_TONE[state]}
+      icon={state === "open" && !cameraDropped ? Camera : CameraOff}
       label="Camera"
-      value={STREAM_TEXT[state]}
+      value={cameraDropped ? "Phone camera reconnecting…" : STREAM_TEXT[state]}
     />
   )
 }
