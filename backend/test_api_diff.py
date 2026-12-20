@@ -131,3 +131,17 @@ def test_live_without_frames_is_503(diff_api) -> None:
     cam.snapshot = None
     res = client.post("/v1/diff/live", json={"location_name": "kitchen"})
     assert res.status_code == 503
+
+
+@pytest.mark.parametrize("path,body", [
+    ("/v1/diff/compare", {"reference_session_id": "../secret", "current_session_id": "session_a"}),
+    ("/v1/diff/compare", {"reference_session_id": "session_a", "current_session_id": "a/b"}),
+    ("/v1/diff/location", {"location_name": "kitchen", "current_session_id": "..\\x"}),
+    ("/v1/diff/live", {"location_name": "kitchen", "session_id": "../../etc"}),
+])
+def test_unsafe_session_ids_are_400(diff_api, path, body) -> None:
+    client, _, cam = diff_api
+    cam.snapshot = {"frame_shape": [480, 640], "detections": [],
+                    "timestamp": time.time(), "session_id": ""}
+    res = client.post(path, json=body)
+    assert res.status_code == 400
