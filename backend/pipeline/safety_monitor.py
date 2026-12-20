@@ -69,7 +69,17 @@ from backend.config import (
     SAFETY_USER_NAME,
     SAFETY_WAS_MOVING_THRESHOLD,
 )
-from backend.pipeline.safety_answers import Response, classify_response, is_all_clear_request
+from backend.pipeline.safety_answers import (
+    ALERTING_SPEECH,
+    CANCELLED_SPEECH,
+    CONFIRMATION_PROMPT,
+    FOLLOW_UP_OFFER,
+    FOLLOW_UP_UNAVAILABLE,
+    REPROMPT,
+    Response,
+    classify_response,
+    is_all_clear_request,
+)
 
 __all__ = [
     "CONFIRMATION_PROMPT", "EventBus", "Response", "SafetyMonitor", "SafetyState",
@@ -77,7 +87,6 @@ __all__ = [
 ]
 
 logger = logging.getLogger("aerograph.safety")
-
 
 
 # ---------------------------------------------------------------------------
@@ -98,11 +107,6 @@ _REPROMPT_INTERVAL_S = 8.0        # at most one "I didn't catch that" this often
 _OFFER_INTERVAL_S = 15.0          # same for the post-alert follow-up offer
 _FOLLOW_UP_WINDOW_S = 30 * 60.0   # a "they're okay" update makes sense this long
 
-CONFIRMATION_PROMPT = (
-    "Are you okay? Say I'm okay, or press the I'm okay button. "
-    "If I don't hear from you, I will alert your emergency contacts."
-)
-REPROMPT = "Sorry, I didn't catch that. Say I'm okay, or say help."
 
 
 class SpeechToTextUnavailable(RuntimeError):
@@ -221,6 +225,12 @@ class SafetyMonitor:
       cancelled           {incident_id, outcome, heard_text}
       follow_up_offered   {incident_id, available}
       all_clear           {incident_id, delivered, channels}
+      speech              {incident_id, kind, text, server_spoken}
+
+    Everything the monitor says is published as a ``speech`` event, so a
+    dashboard on another machine (or one whose server speaker is off) can
+    say it too. ``kind`` is prompt, reprompt, cancelled, alerting, outcome,
+    offer or follow_up.
     """
 
     _HISTORY_CAP = 1200  # 60 s at up to 20 FPS
@@ -239,10 +249,12 @@ class SafetyMonitor:
         *,
         confirmation_s: float = SAFETY_CONFIRMATION_S,
         cooldown_s: float = SAFETY_COOLDOWN_S,
+        server_speech: bool = True,
     ) -> None:
         self._store = store
         self._notifier_bus = notifier_bus
         self._tts_speak = tts_speak
+        self._server_speech = server_speech
         self._stt_transcribe = stt_transcribe
         self._stt_takes_language = _accepts_kwarg(stt_transcribe, "language")
         self._get_keyframes = get_keyframes
@@ -484,10 +496,6 @@ class SafetyMonitor:
     # ------------------------------------------------------------------
     # Public control
     # ------------------------------------------------------------------
-
-    # ------------------------------------------------------------------
-    # Public control
-    # ------------------------------------------------------------------
     def trigger_test_alert(self) -> bool:
         """Start a confirmation without detection (dashboard test button).
 
@@ -521,6 +529,22 @@ class SafetyMonitor:
         """
         return self._cancel(OUTCOME_CANCELLED_UI, heard_text="", incident_id=incident_id)
 
+    @property
+    def server_speech(self) -> bool:
+        """Whether the backend's own speaker says the prompts."""
+        return self._server_speech
+
+    def accepts_speech(self) -> bool:
+        """True while spoken words can change something: a check is waiting
+        for an answer, or an alert went out and "tell my contacts I'm okay"
+        can still be said."""
+        now = time.time()
+        with self._lock:
+            if self._state is SafetyState.CONFIRMING:
+                return True
+            fu = self._follow_up
+            return fu is not None and now < fu.expires_at and not fu.sent
+
     def push_heard_text(self, text: str) -> Response:
         """Handle transcribed speech from the wearer.
 
@@ -529,7 +553,6 @@ class SafetyMonitor:
         "tell my contacts I'm okay" sends it. At any other time speech is
         ignored, so words heard earlier can never cancel a later incident.
         """
-        response = classify_response(text)
         now = time.time()
         with self._lock:
             state = self._state
@@ -538,9 +561,13 @@ class SafetyMonitor:
             if fu is not None and now >= fu.expires_at:
                 fu = None
         if incident is not None:
+            response = classify_response(text)
             self._answer_confirmation(incident, text, response, now)
         elif fu is not None:
+            response = classify_response(text, after_alert=True)
             self._answer_after_alert(fu, text, response, now)
+        else:
+            response = classify_response(text)
         return response
 
     def _answer_confirmation(
@@ -552,13 +579,24 @@ class SafetyMonitor:
             "classification": response.value,
         })
         if response is Response.OK:
-            self._cancel(OUTCOME_CANCELLED_VOICE, heard_text=text, incident_id=incident.incident_id)
+            # Refused if the wearer already asked for help in this check: a
+            # later "I'm okay" (or one transcribed a moment after "help")
+            # must not call the alert off.
+            self._cancel(OUTCOME_CANCELLED_VOICE, heard_text=text,
+                         incident_id=incident.incident_id, unless_distress=True)
         elif response is Response.DISTRESS:
-            incident.distress_text = text[:200]
-            incident.escalate_now.set()
-        elif now - self._last_reprompt >= _REPROMPT_INTERVAL_S:
-            self._last_reprompt = now
-            self._speak(REPROMPT)
+            # Under the lock, so that _finish sees it before it lets a voice
+            # cancel through.
+            with self._lock:
+                if not incident.distress_text:
+                    incident.distress_text = text[:200]
+                incident.escalate_now.set()
+        else:
+            with self._lock:
+                if now - self._last_reprompt < _REPROMPT_INTERVAL_S:
+                    return
+                self._last_reprompt = now
+            self._speak(REPROMPT, "reprompt", incident.incident_id)
 
     def _answer_after_alert(
         self, fu: _FollowUp, text: str, response: Response, now: float,
@@ -571,7 +609,8 @@ class SafetyMonitor:
             try:
                 self.send_all_clear(fu.incident_id, acknowledge=True)
             except FollowUpUnavailable as e:
-                self._speak(f"{e} Please call your contacts to tell them you're okay.")
+                self._speak(f"{e} Please call your contacts to tell them you're okay.",
+                            "follow_up", fu.incident_id)
             return
         if response is not Response.OK:
             return
@@ -585,18 +624,8 @@ class SafetyMonitor:
                 return
             self._last_offer = now
         self._publish("follow_up_offered", {"incident_id": fu.incident_id, "available": available})
-        if available:
-            self._speak(
-                "I'm glad you're okay. Help is already on the way: your emergency "
-                "contacts were alerted. To let them know, say: tell my contacts I'm okay. "
-                "Or press the button on the dashboard."
-            )
-        else:
-            self._speak(
-                "I'm glad you're okay. Help is already on the way: your emergency "
-                "contacts were alerted, and I can't send them an update. "
-                "Please call them to say you're okay."
-            )
+        self._speak(FOLLOW_UP_OFFER if available else FOLLOW_UP_UNAVAILABLE,
+                    "offer", fu.incident_id)
 
     def send_all_clear(
         self, incident_id: Optional[str] = None, *, acknowledge: bool = False,
@@ -630,11 +659,13 @@ class SafetyMonitor:
         if pending:
             if acknowledge:
                 self._speak(
-                    "Okay. I'll tell your contacts you're okay as soon as the alert has gone out."
+                    "Okay. I'll tell your contacts you're okay as soon as the alert has gone out.",
+                    "follow_up", fu.incident_id,
                 )
             return {"queued": True, "sent": False, "delivered": 0}
         if acknowledge:
-            self._speak("Okay, I'm telling your emergency contacts that you're okay.")
+            self._speak("Okay, I'm telling your emergency contacts that you're okay.",
+                        "follow_up", fu.incident_id)
         # Sending can take a minute; the result is spoken and published.
         threading.Thread(
             target=self._deliver_all_clear, args=(fu, contact_ids),
@@ -680,10 +711,12 @@ class SafetyMonitor:
             "channels": _channel_counts(channels),
         })
         if delivered:
-            self._speak("Done. I've told your emergency contacts that you're okay.")
+            self._speak("Done. I've told your emergency contacts that you're okay.",
+                        "follow_up", fu.incident_id)
         else:
             self._speak(
-                "I could not send the update. Please call your contacts to tell them you're okay."
+                "I could not send the update. Please call your contacts to tell them you're okay.",
+                "follow_up", fu.incident_id,
             )
         return {"queued": False, "sent": delivered > 0, "delivered": delivered}
 
@@ -723,6 +756,9 @@ class SafetyMonitor:
         with self._lock:
             if self._state is not SafetyState.MONITORING:
                 return False
+            # A new check ends the follow-up of the previous alert, so that
+            # "tell my contacts I'm okay" can never reach the wrong incident.
+            self._follow_up = None
             self._incident = incident
             self._last_incident_id = incident.incident_id
             self._confirmation_started_at = now
@@ -748,7 +784,7 @@ class SafetyMonitor:
             "resolved_at": None,
             "is_test": is_test,
         })
-        self._speak(CONFIRMATION_PROMPT)
+        self._speak(CONFIRMATION_PROMPT, "prompt", incident.incident_id)
 
         threading.Thread(
             target=self._confirmation_worker,
@@ -780,14 +816,9 @@ class SafetyMonitor:
             # it already finished normally this is a no-op.
             if self._finish(incident, {SafetyState.CONFIRMING, SafetyState.ESCALATING},
                             OUTCOME_ERROR, "confirmation worker stopped unexpectedly"):
-                self._speak(_ERROR_SPEECH)
+                self._speak(_ERROR_SPEECH, "outcome", incident.incident_id)
 
     def _escalate(self, incident: _Incident, reason: str) -> None:
-        if not self._compare_and_set(
-            {SafetyState.CONFIRMING}, SafetyState.ESCALATING, reason, incident
-        ):
-            return  # cancelled in the meantime: nothing to send
-
         now = time.time()
         follow_up = _FollowUp(
             incident_id=incident.incident_id,
@@ -795,9 +826,17 @@ class SafetyMonitor:
             is_test=incident.is_test,
             expires_at=now + _FOLLOW_UP_WINDOW_S,
         )
+        # The follow-up is installed in the same step as the state change:
+        # from the moment the state reads "escalating", "tell my contacts
+        # I'm okay" belongs to this incident and never to an older one.
         with self._lock:
+            if self._state is not SafetyState.CONFIRMING or self._incident is not incident:
+                return  # cancelled in the meantime: nothing to send
+            self._set_state_locked(SafetyState.ESCALATING, now)
             self._follow_up = follow_up
             self._last_offer = 0.0
+        self._publish_state(SafetyState.CONFIRMING, SafetyState.ESCALATING, reason,
+                            incident.incident_id)
 
         outcome = OUTCOME_ERROR
         note = ""
@@ -828,7 +867,7 @@ class SafetyMonitor:
                 )
                 return
 
-            self._speak("I'm alerting your emergency contacts now.")
+            self._speak(ALERTING_SPEECH, "alerting", incident.incident_id)
             payload = AlertPayload(
                 incident_id=incident.incident_id,
                 user_name=self._user_name,
@@ -894,7 +933,7 @@ class SafetyMonitor:
             })
             self._finish(incident, {SafetyState.ESCALATING}, outcome,
                          "escalation finished", note=note, channels=channels)
-            self._speak(final_speech)
+            self._speak(final_speech, "outcome", incident.incident_id)
         if send_requested:
             self._deliver_all_clear(follow_up, list(follow_up.contact_ids))
 
@@ -920,7 +959,14 @@ class SafetyMonitor:
                 raise
         return asyncio.run(asyncio.wait_for(coro, timeout=timeout))
 
-    def _cancel(self, outcome: str, heard_text: str, incident_id: Optional[str] = None) -> bool:
+    def _cancel(
+        self,
+        outcome: str,
+        heard_text: str,
+        incident_id: Optional[str] = None,
+        *,
+        unless_distress: bool = False,
+    ) -> bool:
         with self._lock:
             incident = self._incident
         if incident is None or (incident_id is not None and incident.incident_id != incident_id):
@@ -929,7 +975,8 @@ class SafetyMonitor:
         # worker's CONFIRMING -> ESCALATING step fails, or escalation already
         # started and this returns False. Never both.
         if not self._finish(incident, {SafetyState.CONFIRMING}, outcome, "alert cancelled",
-                            note=f"heard: {heard_text[:200]!r}" if heard_text else ""):
+                            note=f"heard: {heard_text[:200]!r}" if heard_text else "",
+                            unless_distress=unless_distress):
             return False
         incident.cancel.set()
         self._publish("cancelled", {
@@ -937,7 +984,7 @@ class SafetyMonitor:
             "outcome": outcome,
             "heard_text": heard_text[:200],
         })
-        self._speak("Okay, I've cancelled the alert. I'm glad you're alright.")
+        self._speak(CANCELLED_SPEECH, "cancelled", incident.incident_id)
         return True
 
     def _finish(
@@ -949,15 +996,19 @@ class SafetyMonitor:
         *,
         note: str = "",
         channels: Optional[dict] = None,
+        unless_distress: bool = False,
     ) -> bool:
         """Move ``incident`` from one of ``expected`` to COOLDOWN and record it.
 
         Only the first caller wins, so the UI cancel, the voice cancel, the
-        worker and the crash handler can all race here safely.
+        worker and the crash handler can all race here safely. With
+        ``unless_distress`` nothing happens once the wearer asked for help.
         """
         now = time.time()
         with self._lock:
             if self._incident is not incident or self._state not in expected:
+                return False
+            if unless_distress and incident.escalate_now.is_set():
                 return False
             old = self._state
             self._incident = None
@@ -1012,7 +1063,15 @@ class SafetyMonitor:
     # ------------------------------------------------------------------
     # Side-effect helpers (never raise into the state machine)
     # ------------------------------------------------------------------
-    def _speak(self, text: str) -> None:
+    def _speak(self, text: str, kind: str, incident_id: Optional[str]) -> None:
+        """Say ``text`` on the server's speaker (when enabled) and publish it,
+        so that a dashboard can say it where the wearer is."""
+        self._publish("speech", {
+            "incident_id": incident_id, "kind": kind, "text": text,
+            "server_spoken": self._server_speech,
+        })
+        if not self._server_speech:
+            return
         try:
             self._tts_speak(text)
         except Exception:

@@ -396,3 +396,123 @@ def test_handle_audio_raises_when_stt_is_unavailable(tmp_path: Path) -> None:
     sm._stt_takes_language = False
     with pytest.raises(SpeechToTextUnavailable):
         sm.handle_audio(b"x")
+
+
+# ===========================================================================
+# Answers that must not be lost or misdirected
+# ===========================================================================
+def test_ok_after_help_in_the_same_check_does_not_cancel(tmp_path: Path, monkeypatch) -> None:
+    sm, store, _ = make_monitor(tmp_path, ResultsBus())
+    # No worker: the "I'm okay" lands while the check is still pending.
+    monkeypatch.setattr(sm, "_confirmation_worker", lambda incident: None)
+    assert sm.trigger_test_alert()
+    with sm._lock:
+        incident = sm._incident
+    assert incident is not None
+    assert sm.push_heard_text("help").value == "distress"
+    assert sm.push_heard_text("I'm okay").value == "ok"
+    assert sm.state is SafetyState.CONFIRMING
+    assert last_incident(store)["outcome"] == "in_progress"
+    sm._escalate(incident, "the wearer asked for help")
+    assert last_incident(store)["outcome"] == OUTCOME_SENT
+
+
+def test_help_then_okay_escalates(tmp_path: Path) -> None:
+    sm, store, _ = make_monitor(tmp_path, ResultsBus())
+    assert sm.trigger_test_alert()
+    sm.push_heard_text("help")
+    sm.push_heard_text("I'm okay")
+    assert wait_for(resolved(store))
+    assert last_incident(store)["outcome"] == OUTCOME_SENT
+
+
+def test_prompt_echo_next_to_a_call_for_help_escalates(tmp_path: Path) -> None:
+    from backend.pipeline.safety_answers import CONFIRMATION_PROMPT
+
+    sm, store, _ = make_monitor(tmp_path, ResultsBus())
+    assert sm.trigger_test_alert()
+    assert sm.push_heard_text(CONFIRMATION_PROMPT + " I fell, call my son").value == "distress"
+    assert wait_for(resolved(store))
+    assert last_incident(store)["outcome"] == OUTCOME_SENT
+
+
+def test_stop_it_never_cancels(tmp_path: Path) -> None:
+    sm, store, _ = make_monitor(tmp_path, ResultsBus())
+    assert sm.trigger_test_alert()
+    sm.push_heard_text("stop")
+    assert sm.state is SafetyState.CONFIRMING
+    sm.push_heard_text("Stop it!")
+    assert wait_for(resolved(store))
+    assert last_incident(store)["outcome"] == OUTCOME_SENT
+
+
+def test_new_check_drops_the_previous_follow_up(tmp_path: Path) -> None:
+    sm, store, _ = _alerted(tmp_path)
+    first = sm.status()["follow_up"]["incident_id"]
+    sm._cooldown_until = 0.0
+    assert sm.trigger_test_alert()
+    assert sm.status()["follow_up"] is None
+    with pytest.raises(FollowUpUnavailable):
+        sm.send_all_clear(first)
+    # Said during the new check, the request is an answer, not an all-clear.
+    assert sm.push_heard_text("tell my contacts I'm okay").value != "ok"
+    assert [p.kind for _, p in sm._notifier_bus.calls] == ["distress"]
+    sm.cancel_external()
+
+
+def test_follow_up_belongs_to_the_incident_as_soon_as_it_escalates(tmp_path: Path) -> None:
+    gate = threading.Event()
+
+    class SlowBus(ResultsBus):
+        async def send_all(self, contacts, payload):
+            await asyncio.to_thread(gate.wait, 5.0)
+            return await super().send_all(contacts, payload)
+
+    sm, store, _ = _alerted(tmp_path)
+    sm._notifier_bus = SlowBus()
+    sm._cooldown_until = 0.0
+    assert sm.trigger_test_alert()
+    current = sm.current_incident_id
+    sm.push_heard_text("help")
+    assert wait_for(lambda: sm.state is SafetyState.ESCALATING)
+    assert sm.status()["follow_up"]["incident_id"] == current
+    gate.set()
+    assert wait_for(resolved(store))
+
+
+def test_accepts_speech_while_confirming_and_while_a_follow_up_is_open(tmp_path: Path) -> None:
+    sm, store, _ = make_monitor(tmp_path, ResultsBus())
+    assert not sm.accepts_speech()
+    _escalate_now(sm)
+    assert sm.accepts_speech()
+    assert wait_for(resolved(store))
+    assert sm.accepts_speech()
+    sm.push_heard_text("tell my contacts I'm okay")
+    assert wait_for(lambda: "follow_up" in last_incident(store))
+    assert not sm.accepts_speech()
+
+
+def test_everything_said_is_published_as_speech(tmp_path: Path) -> None:
+    sm, store, hooks = make_monitor(tmp_path, ResultsBus())
+    sid, q = sm.events.subscribe(maxsize=256)
+    _escalate_now(sm)
+    assert wait_for(resolved(store))
+    assert wait_for(lambda: len([e for e in q if e["type"] == "speech"]) >= 3)
+    speech = [e for e in q if e["type"] == "speech"]
+    assert [e["kind"] for e in speech][:3] == ["prompt", "alerting", "outcome"]
+    assert all(e["server_spoken"] is True for e in speech)
+    assert [e["text"] for e in speech] == hooks.spoken
+    sm.events.unsubscribe(sid)
+
+
+def test_server_speech_off_publishes_but_does_not_speak(tmp_path: Path) -> None:
+    sm, store, hooks = make_monitor(tmp_path, ResultsBus())
+    sm._server_speech = False
+    sid, q = sm.events.subscribe(maxsize=256)
+    assert sm.trigger_test_alert()
+    sm.push_heard_text("I'm okay")
+    assert hooks.spoken == []
+    kinds = [e["kind"] for e in q if e["type"] == "speech"]
+    assert kinds == ["prompt", "cancelled"]
+    assert all(e["server_spoken"] is False for e in q if e["type"] == "speech")
+    assert sm.server_speech is False

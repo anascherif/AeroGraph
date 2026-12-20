@@ -815,3 +815,23 @@ def test_api_voice_audio(api, monkeypatch) -> None:
     big = {"audio": ("a.webm", b"\x00" * (2 * 1024 * 1024 + 1), "audio/webm")}
     assert client.post("/v1/safety/voice_audio", files=big).status_code == 413
     sm._state = SafetyState.COOLDOWN
+
+
+def test_api_voice_audio_reaches_the_follow_up_after_an_alert(api, monkeypatch) -> None:
+    client, sm, store = api
+    files = {"audio": ("a.webm", b"\x1a" * 100, "audio/webm")}
+    monkeypatch.setattr(sm._notifier_bus, "follow_up_channels", lambda: {"telegram"},
+                        raising=False)
+    sm.trigger_test_alert()
+    sm.push_heard_text("help")
+    assert wait_for(resolved(store))
+    assert sm.state is SafetyState.COOLDOWN
+    monkeypatch.setattr(sm, "_stt_transcribe",
+                        lambda audio, mime_type="": "tell my contacts I'm okay")
+    r = client.post("/v1/safety/voice_audio", files=files)
+    assert r.status_code == 200
+    assert wait_for(lambda: "follow_up" in last_incident(store))
+    # Nothing left to say once the update went out.
+    assert client.post("/v1/safety/voice_audio", files=files).status_code == 409
+    r = client.post("/v1/safety/voice_heard", json={"text": "I'm okay"})
+    assert r.json()["accepted"] is False

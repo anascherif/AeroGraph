@@ -10,8 +10,8 @@ Endpoints (all under /v1/safety):
   POST   /test_alert              start a confirmation without detection
   POST   /cancel                  "I'm okay" button: cancel a pending confirmation
   POST   /all_clear               tell alerted contacts the wearer is okay
-  POST   /voice_heard             transcribed answer from the wearer
-  POST   /voice_audio             recorded answer; transcribed server-side
+  POST   /voice_heard             transcribed words from the wearer
+  POST   /voice_audio             recorded words; transcribed server-side
   WS     /events                  live state changes and alert lifecycle
 
 Auth: when AEROGRAPH_AUTH_TOKEN is set, every endpoint requires it (Bearer
@@ -270,13 +270,15 @@ def all_clear(body: Optional[IncidentRef] = Body(default=None)) -> dict:
 
 @router.post("/voice_heard", dependencies=[Depends(rate_limit)])
 def voice_heard(req: VoiceHeardRequest) -> dict:
-    """Pass a transcribed answer to the monitor.
+    """Pass transcribed words to the monitor.
 
-    Only counts while a confirmation is pending. A clear "I'm okay" cancels;
-    "help", "I'm not okay" and similar escalate immediately.
+    While a confirmation is pending, a clear "I'm okay" cancels and "help",
+    "I'm not okay" and similar escalate immediately. After an alert went
+    out, "tell my contacts I'm okay" sends the follow-up. At other times the
+    words are ignored (``accepted`` is false).
     """
     sm = _monitor()
-    accepted = sm.state.value == "confirming"
+    accepted = sm.accepts_speech()
     classification = sm.push_heard_text(req.text)
     return {
         "accepted": accepted,
@@ -287,9 +289,10 @@ def voice_heard(req: VoiceHeardRequest) -> dict:
 
 @router.post("/voice_audio", dependencies=[Depends(rate_limit)])
 async def voice_audio(audio: UploadFile = File(...)) -> dict:
-    """Recorded answer to "Are you okay?", transcribed with the backend's STT."""
+    """Recorded answer to "Are you okay?", or "tell my contacts I'm okay"
+    after an alert, transcribed with the backend's STT."""
     sm = _monitor()
-    if sm.state.value != "confirming":
+    if not sm.accepts_speech():
         raise HTTPException(status_code=409, detail="No safety check is waiting for an answer.")
     data = await read_upload_limited(audio, _MAX_ANSWER_AUDIO_BYTES)
     if not data:
