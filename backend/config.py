@@ -179,24 +179,27 @@ TTS_VOICE_ID: str = os.getenv("AEROGRAPH_TTS_VOICE_ID", "")
 # using three orthogonal cheap signals (motion energy, downward tilt from
 # optical flow, and brightness drop), fused into a debounced candidate.
 
-SAFETY_MOTION_HISTORY_S: float = 60.0       # rolling window length for motion energy
-SAFETY_WAS_MOVING_THRESHOLD: float = 5.0   # min motion magnitude above which we consider the user "was moving"
-SAFETY_CONFIRMATION_S: float = 30.0         # voice confirmation window before escalating
-SAFETY_CANDIDATE_WINDOW_S: float = 8.0      # how long signals must stick before candidate fires
-SAFETY_BRIGHTNESS_DROP_PCT: float = 0.6     # EMA brightness must fall below 40% of baseline
-SAFETY_TILT_VERT_FLOW: float = 4.0          # px of vertical optical-flow per frame to call it a downward tilt
-SAFETY_COOLDOWN_S: float = 60.0             # cooldown after any alert cycle before re-arming
-SAFETY_MIN_SIGNALS: int = 2                 # 2 of 3 must flag simultaneously
-SAFETY_STT_LISTEN_PHRASES: tuple[str, ...] = (
-    "i'm okay", "i am okay", "im okay", "okay", "ok", "yes", "fine",
-    "cancel", "stop", "i'm fine", "i am fine",
-)
+SAFETY_MOTION_HISTORY_S: float = 60.0       # rolling window used for "was the wearer moving recently?"
+SAFETY_WAS_MOVING_THRESHOLD: float = 5.0    # mean abs frame difference (grey levels) that counts as moving
+SAFETY_CONFIRMATION_S: float = 30.0         # time the wearer has to answer "are you okay?" before contacts are alerted
+SAFETY_CANDIDATE_WINDOW_S: float = 8.0      # how long the fused signals must hold before asking
+SAFETY_BRIGHTNESS_DROP_PCT: float = 0.6     # "dark" = short-term brightness at least 60% below the running baseline
+SAFETY_TILT_VERT_FLOW: float = 4.0          # mean downward optical flow (px at 80x80) that counts as a sudden drop
+SAFETY_TILT_LATCH_S: float = 15.0           # a sudden drop stays "recent" this long (a fall is a jolt, then stillness)
+SAFETY_COOLDOWN_S: float = 60.0             # pause after any alert cycle before re-arming
+SAFETY_MIN_SIGNALS: int = 2                 # how many of the three signals must agree
+
+# Name used in alert messages ("Sami may need help"). Empty = a neutral phrase.
+SAFETY_USER_NAME: str = os.getenv("AEROGRAPH_USER_NAME", "")
 
 # --- Notifiers (all env-guarded; absent env = disabled / dry-run) ---
 
 TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID: str = os.getenv("TELEGRAM_CHAT_ID", "")  # optional group fallback
+# The WhatsApp bridge only ever runs on this machine; the notifier refuses
+# any non-loopback URL. Both sides must share WHATSAPP_BRIDGE_SECRET.
 WHATSAPP_BRIDGE_URL: str = os.getenv("WHATSAPP_BRIDGE_URL", "http://127.0.0.1:7878")
+WHATSAPP_BRIDGE_SECRET: str = os.getenv("WHATSAPP_BRIDGE_SECRET", "")
 TWILIO_SID: str = os.getenv("TWILIO_SID", "")
 TWILIO_TOKEN: str = os.getenv("TWILIO_TOKEN", "")
 TWILIO_FROM: str = os.getenv("TWILIO_FROM", "")

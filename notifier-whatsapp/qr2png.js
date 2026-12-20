@@ -6,14 +6,18 @@ import pkg from "whatsapp-web.js";
 const { Client, LocalAuth } = pkg;
 import QRCode from "qrcode";
 import { existsSync, unlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const PNG_PATH = "./qr.png";
+const HERE = dirname(fileURLToPath(import.meta.url));
+
+const PNG_PATH = join(HERE, "qr.png");
 const TIMEOUT_MS = 120000;
 
 if (existsSync(PNG_PATH)) unlinkSync(PNG_PATH);
 
 const client = new Client({
-  authStrategy: new LocalAuth({ dataPath: "./auth" }),
+  authStrategy: new LocalAuth({ dataPath: join(HERE, "auth") }),
   puppeteer: {
     headless: true,
     args: [

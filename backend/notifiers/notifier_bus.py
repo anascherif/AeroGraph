@@ -7,10 +7,9 @@ Each notifier runs concurrently. A failure in one NEVER aborts another.
 The result dict is keyed by notifier name ("telegram", "whatsapp", "twilio")
 so the dashboard can render a per-channel status badge.
 
-The bus is constructed at app startup with all three notifiers. Notifiers
-self-disable gracefully (return success=False with a "dry-run" or
-"unconfigured" detail) when env vars are missing — so we just always send
-to all three and let them decide individually per contact.
+The bus is constructed at app startup with all three notifiers. A channel
+that is not configured reports its contacts as ``skipped`` instead of
+raising, so the bus always asks every notifier and lets each decide.
 """
 
 from __future__ import annotations
@@ -25,6 +24,7 @@ from backend.notifiers.base import (
 from backend.notifiers.telegram import TelegramNotifier
 from backend.notifiers.whatsapp import WhatsAppNotifier
 from backend.notifiers.twilio import TwilioNotifier
+from backend.security import redact_secrets
 
 logger = logging.getLogger("aerograph.notifier_bus")
 
@@ -79,12 +79,12 @@ class NotifierBus:
                 # subclasses that aren't cancellation/exit signals
                 # (e.g. greenlet errors from nested libraries). The hard
                 # contract is: a notifier crash never aborts the others.
-                logger.exception("NotifierBus: %s crashed", notifier.name)
+                message = redact_secrets(f"{type(e).__name__}: {e}")
+                logger.error("NotifierBus: %s crashed: %s", notifier.name, message)
                 return [
                     SendResult(
                         notifier=notifier.name, contact_id=c.id,
-                        success=False,
-                        detail=f"notifier crashed: {type(e).__name__}: {e}",
+                        success=False, detail=f"notifier crashed: {message}"[:200],
                     )
                     for c in contacts
                 ]
@@ -103,28 +103,22 @@ class NotifierBus:
             if isinstance(results, BaseException) and not isinstance(results, list):
                 # _safe_call's catch was bypassed — synthesise a per-contact
                 # failure list so the dashboard still gets a result shape.
-                logger.error(
-                    "NotifierBus: %s produced an uncaught %s: %s",
-                    notifier.name, type(results).__name__, results,
-                )
+                message = redact_secrets(f"{type(results).__name__}: {results}")
+                logger.error("NotifierBus: %s raised %s", notifier.name, message)
                 out[notifier.name] = [
                     SendResult(
                         notifier=notifier.name, contact_id=c.id,
-                        success=False,
-                        detail=f"uncaught {type(results).__name__}: {results}",
+                        success=False, detail=f"uncaught {message}"[:200],
                     )
                     for c in contacts
                 ]
             else:
                 out[notifier.name] = results
-        # Log summary
-        succeeded = sum(
-            1 for results in out.values()
-            for r in results if r.success
-        )
-        attempted = sum(len(results) for results in out.values())
-        logger.info(
-            "NotifierBus: %d/%d sends succeeded across %d notifiers",
-            succeeded, attempted, len(self._notifiers),
-        )
+        for name, results in out.items():
+            sent = sum(1 for r in results if r.success and not r.skipped)
+            skipped = sum(1 for r in results if r.skipped)
+            logger.info(
+                "NotifierBus: %s sent=%d failed=%d skipped=%d",
+                name, sent, len(results) - sent - skipped, skipped,
+            )
         return out
