@@ -313,7 +313,9 @@ def health() -> dict[str, object]:
         "clip_loaded": runtime.clip_loaded,
         "visual_search_status": registry.keyframe_index_status or "ready",
         "spatial_graph_ready": runtime.spatial_graph_ready,
-        "camera_streaming": cam is not None and cam.is_running,
+        # True only while frames actually arrive, not merely while the
+        # loop waits for a camera that is not there.
+        "camera_streaming": cam is not None and cam.frames_flowing,
         "safety_monitor_ready": runtime.safety_monitor_ready,
         "notifier_bus_ready": runtime.notifier_bus_ready,
         "telegram_enabled": runtime.telegram_enabled,

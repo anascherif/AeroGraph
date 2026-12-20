@@ -57,6 +57,7 @@ def test_active_session_streams_frames_with_jpeg(client) -> None:
     with client.websocket_connect(f"/v1/session/{sid}/stream?include_frame=true") as ws:
         status = ws.receive_json()
         assert status["type"] == "status" and status["session_id"] == sid
+        assert status["camera"] in ("starting", "connected")
         msg = ws.receive_json()
         while msg["type"] != "frame":
             msg = ws.receive_json()
@@ -79,3 +80,18 @@ def test_camera_failure_is_reported_then_socket_closes(client, monkeypatch) -> N
         with pytest.raises(WebSocketDisconnect) as exc:
             ws.receive_json()
         assert exc.value.code == 1011
+
+
+def test_late_subscriber_learns_the_camera_is_down(client, monkeypatch) -> None:
+    from backend.test_camera_stream import _wait_until
+
+    cam = CameraStream(capture_factory=lambda _s: FakeCapture(opened=False), fps=0,
+                       reopen_backoff_s=(0.01, 0.02))
+    monkeypatch.setattr(registry, "camera_stream", cam)
+    sid = registry.spatial_graph.start_session("kitchen")["session_id"]
+    assert cam.start_recording(sid)
+    assert _wait_until(lambda: cam.camera_state == "reconnecting")
+    with client.websocket_connect(f"/v1/session/{sid}/stream") as ws:
+        status = ws.receive_json()
+        assert status["type"] == "status" and status["camera"] == "reconnecting"
+    cam.shutdown()

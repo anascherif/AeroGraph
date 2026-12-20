@@ -11,10 +11,13 @@ be read aloud.
 
 from __future__ import annotations
 
+import time
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from backend.pipeline import registry
+from backend.pipeline.camera_stream import LIVE_MAX_AGE_S
 from backend.pipeline.temporal_diff import TemporalDiff
 from backend.security import validate_safe_id
 
@@ -95,16 +98,19 @@ def diff_live(body: DiffLiveRequest) -> DiffResponse:
     ``location_name``.
 
     Requires:
-      * the camera stream has produced at least one frame
+      * the camera is running and produced a frame in the last few seconds
+        (503 otherwise)
       * at least one previous *stopped* session exists at ``location_name``
     """
     if body.session_id:
         validate_safe_id(body.session_id, "session_id")
-    snap = registry.get_camera_stream().get_live_snapshot()
-    if snap is None:
+    cam = registry.camera_stream
+    snap = cam.get_live_snapshot() if cam is not None and cam.is_running else None
+    if snap is None or time.time() - float(snap.get("timestamp") or 0.0) > LIVE_MAX_AGE_S:
+        # An old frame would describe the room as it was, not as it is.
         raise HTTPException(
             status_code=503,
-            detail="Live camera has not produced any frames yet. "
+            detail="The camera is not sending frames right now. "
                    "Start a session and let the camera run for a moment.",
         )
 

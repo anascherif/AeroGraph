@@ -132,7 +132,10 @@ def test_stream_websocket_auth_contract(app_env, monkeypatch) -> None:
         with client.websocket_connect(path, subprotocols=["aerograph", f"auth.{TOKEN}"]) as ws:
             assert ws.accepted_subprotocol == "aerograph"
             assert ws.receive_json()["type"] == "status"
-            assert ws.receive_json()["type"] == "frame"
+            msg = ws.receive_json()
+            while msg["type"] == "camera":  # state change racing the first frame
+                msg = ws.receive_json()
+            assert msg["type"] == "frame"
 
 
 def test_camera_runs_while_a_session_records(app_env) -> None:

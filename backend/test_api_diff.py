@@ -38,6 +38,7 @@ def diff_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     class FakeCamera:
         snapshot: dict | None = None
+        is_running = True
 
         def get_live_snapshot(self):
             return self.snapshot
@@ -145,3 +146,17 @@ def test_unsafe_session_ids_are_400(diff_api, path, body) -> None:
                     "timestamp": time.time(), "session_id": ""}
     res = client.post(path, json=body)
     assert res.status_code == 400
+
+
+def test_live_with_stale_frame_or_stopped_camera_is_503(diff_api) -> None:
+    client, sg, cam = diff_api
+    _sessions(sg)
+    dets = [{**_det("chair", 150, 300), "frame_w": 640, "frame_h": 480}]
+    cam.snapshot = {"frame_shape": [480, 640], "detections": dets,
+                    "timestamp": time.time() - 30, "session_id": ""}
+    assert client.post("/v1/diff/live", json={"location_name": "kitchen"}).status_code == 503
+    cam.snapshot["timestamp"] = time.time()
+    cam.is_running = False
+    assert client.post("/v1/diff/live", json={"location_name": "kitchen"}).status_code == 503
+    cam.is_running = True
+    assert client.post("/v1/diff/live", json={"location_name": "kitchen"}).status_code == 200
