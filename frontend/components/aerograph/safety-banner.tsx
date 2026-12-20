@@ -165,7 +165,7 @@ function ConfirmingBanner() {
     <BannerShell tone="warning">
       <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex items-start gap-3">
-          <ShieldAlert className="mt-1 size-8 shrink-0 text-warning-foreground" aria-hidden />
+          <ShieldAlert className="mt-1 size-8 shrink-0 text-warning" aria-hidden />
           <div className="space-y-1">
             <div role="alert" className="space-y-1">
               <h2 className="text-2xl font-bold tracking-tight">

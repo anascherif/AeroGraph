@@ -9,6 +9,7 @@ import {
   Check,
   GitCompareArrows,
   Loader2,
+  MapPin,
   Minus,
   MoveRight,
   Plus,
@@ -30,7 +31,8 @@ import { ApiError, diffCompare, diffLive, diffLocation } from "@/lib/aerograph/c
 import { formatDateTime } from "@/lib/aerograph/format"
 import { useSessions } from "@/lib/aerograph/hooks"
 import { useSession } from "@/lib/aerograph/session-context"
-import { speak, speakSequence, useTtsAvailable } from "@/lib/aerograph/tts"
+import { spokenText } from "@/lib/aerograph/spoken"
+import { speak, useTtsAvailable } from "@/lib/aerograph/tts"
 import type {
   DiffCategory,
   DiffChange,
@@ -71,7 +73,7 @@ const DIRECTION_META = {
   right: { icon: ArrowRight, label: "to the right" },
   closer: { icon: ArrowDown, label: "closer" },
   further: { icon: ArrowUp, label: "further away" },
-  in_place: { icon: MoveRight, label: "in place" },
+  in_place: { icon: MoveRight, label: "a little" },
 }
 
 type Mode = "location" | "sessions" | "live"
@@ -82,18 +84,21 @@ const MODES: { value: Mode; label: string; hint: string }[] = [
   { value: "live", label: "Live camera", hint: "Compare what the camera sees right now with the last visit." },
 ]
 
+/** One line of counts for the screen, e.g. "At kitchen: 1 moved, 2 new." */
 function summarize(result: DiffResponse): string {
   const parts = STATUS_ORDER.filter((s) => s !== "unchanged" && result.summary[s] > 0).map(
     (s) => `${result.summary[s]} ${STATUS_META[s].plural}`,
   )
-  if (parts.length === 0) return `Nothing changed at ${result.location_name}.`
-  return `At ${result.location_name}: ${parts.join(", ")}.`
+  const place = result.location_name
+  if (parts.length === 0) return place ? `Nothing changed at ${place}.` : "Nothing changed."
+  return place ? `At ${place}: ${parts.join(", ")}.` : `${parts.join(", ")}.`
 }
 
 export function DiffPanel() {
   const { data } = useSessions()
   const { active, selectedSessionId } = useSession()
   const { readAloud } = useVoice()
+  const canSpeak = useTtsAvailable()
   const announce = useAnnounce()
   const sessions = useMemo(
     () => [...(data?.sessions ?? [])].sort((a, b) => b.started_at - a.started_at),
@@ -150,8 +155,10 @@ export function DiffPanel() {
     try {
       const res = await request()
       setResult(res)
-      const summary = summarize(res)
-      if (readAloud) speak(summary)
+      // The server's spoken summary puts hazards first and leaves out
+      // objects that are only out of view.
+      const summary = spokenText(res)
+      if (readAloud && canSpeak) speak(summary)
       else announce(summary)
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : "The comparison didn't work."
@@ -281,12 +288,19 @@ function DiffResult({ result }: { result: DiffResponse }) {
   )
   const notable = changes.filter((c) => c.status !== "unchanged")
   const unchanged = changes.filter((c) => c.status === "unchanged")
+  const notInView = result.not_in_view ?? []
 
   return (
     <section aria-labelledby="diff-result-title" className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 id="diff-result-title" className="flex items-center gap-2 text-xl font-bold">
-          Changes at <span className="text-primary">{result.location_name}</span>
+          {result.location_name ? (
+            <>
+              Changes at <span className="text-primary">{result.location_name}</span>
+            </>
+          ) : (
+            "Changes"
+          )}
           {result.live && (
             <span className="inline-flex items-center gap-1.5 rounded-full bg-info/15 px-2.5 py-0.5 text-sm font-semibold text-info">
               <Video className="size-4" aria-hidden />
@@ -294,18 +308,21 @@ function DiffResult({ result }: { result: DiffResponse }) {
             </span>
           )}
         </h3>
-        {canSpeak && notable.length > 0 && (
-          <Button
-            variant="outline"
-            onClick={() => speakSequence([summarize(result), ...notable.map((c) => c.note)])}
-          >
+        {canSpeak && (
+          <Button variant="outline" onClick={() => speak(spokenText(result))}>
             <Volume2 aria-hidden />
-            Read all changes
+            Read summary aloud
           </Button>
         )}
       </div>
 
       <p className="text-lg">{summarize(result)}</p>
+      {notInView.length > 0 && (
+        <p className="-mt-2 text-base text-muted-foreground">
+          Out of view right now, so not counted as missing:{" "}
+          <span className="capitalize">{notInView.join(", ")}</span>.
+        </p>
+      )}
 
       <dl className="grid grid-cols-2 gap-2 sm:grid-cols-5">
         {STATUS_ORDER.map((key) => {
@@ -352,6 +369,9 @@ function ChangeRow({ change, canSpeak }: { change: DiffChange; canSpeak: boolean
   const meta = STATUS_META[change.status]
   const Icon = meta.icon
   const dir = change.direction ? DIRECTION_META[change.direction] : null
+  // The server's phrase ("a little to your left") says more than the
+  // direction alone; older servers only send the direction.
+  const movement = change.status === "moved" ? (change.movement ?? dir?.label) : undefined
   return (
     <li className="flex items-start gap-4 rounded-2xl border border-border bg-card p-4">
       <span
@@ -369,15 +389,20 @@ function ChangeRow({ change, canSpeak }: { change: DiffChange; canSpeak: boolean
           <span className="text-sm text-muted-foreground">{CATEGORY_LABEL[change.category]}</span>
         </p>
         <p className="mt-1 text-pretty text-base">{change.note}</p>
-        {(dir || change.displacement_m != null) && (
-          <p className="mt-2 flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
-            {dir && (
+        {(movement || change.where) && (
+          <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
+            {movement && (
               <span className="flex items-center gap-1">
-                <dir.icon className="size-4" aria-hidden />
-                {dir.label}
+                {dir ? <dir.icon className="size-4" aria-hidden /> : null}
+                Moved {movement}
               </span>
             )}
-            {change.displacement_m != null && <span>about {change.displacement_m.toFixed(1)} m</span>}
+            {change.where && (
+              <span className="flex items-center gap-1">
+                <MapPin className="size-4" aria-hidden />
+                Now {change.where.phrase}
+              </span>
+            )}
           </p>
         )}
       </div>

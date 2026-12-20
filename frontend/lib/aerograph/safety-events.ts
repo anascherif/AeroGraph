@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { getWsBase } from "./config"
+import { openSocket, useApiConfig, WS_AUTH_CLOSE_CODES } from "./config"
 
 // ---------------------------------------------------------------------------
 // Contract with backend/pipeline/safety_monitor.py and backend/api/safety.py
@@ -49,6 +49,8 @@ export interface SafetyStatusSnapshot {
   brightness_baseline: number
   current_incident_id: string | null
   is_test: boolean
+  /** Only when the monitor failed to start (state "disabled"). */
+  detail?: string
 }
 
 export interface SafetyIncidentRecord {
@@ -148,7 +150,7 @@ export function parseSafetyEvent(raw: string): SafetyEvent | null {
   return value as SafetyEvent
 }
 
-export const OUTCOME_LABELS: Record<SafetyOutcome, string> = {
+const OUTCOME_LABELS: Record<SafetyOutcome, string> = {
   in_progress: "In progress",
   cancelled_by_voice: "Cancelled by voice",
   cancelled_by_ui: "Cancelled with the button",
@@ -172,44 +174,30 @@ export function outcomeTone(outcome: string): "good" | "bad" | "neutral" {
 // WebSocket connection
 // ---------------------------------------------------------------------------
 
-/** localStorage key holding the optional shared API token (also read by client.ts). */
-export const AUTH_TOKEN_KEY = "aerograph:auth-token"
-
-const WS_SUBPROTOCOL = "aerograph"
 const BACKOFF_START_MS = 1000
 const BACKOFF_MAX_MS = 30000
 
-export type SafetyConnection = "connecting" | "open" | "closed"
+/** "unauthorized": the server refused the token; no retry until it changes. */
+export type SafetyConnection = "connecting" | "open" | "closed" | "unauthorized"
 
 export interface UseSafetyEventsResult {
   connection: SafetyConnection
   connected: boolean
-  /** Number of consecutive failed attempts since the last successful open. */
-  retries: number
-}
-
-function readToken(): string {
-  try {
-    return window.localStorage.getItem(AUTH_TOKEN_KEY)?.trim() ?? ""
-  } catch {
-    return ""
-  }
 }
 
 /**
  * Subscribe to WS /v1/safety/events with automatic reconnect.
  *
- * The token (if any) travels as a WebSocket subprotocol rather than in the
- * URL, so it does not end up in server access logs. Reconnects back off
- * exponentially (1 s doubling to 30 s, with jitter), retry at once when the
- * tab becomes visible or the network returns, and restart when the backend
- * URL changes in settings.
+ * Reconnects back off exponentially (1 s doubling to 30 s, with jitter),
+ * retry at once when the tab becomes visible or the network returns, and
+ * start over when the backend URL or access token changes. A refused token
+ * stops the retries until the token changes.
  */
 export function useSafetyEvents(
   onEvent?: (evt: SafetyEvent) => void,
 ): UseSafetyEventsResult {
+  const { key: configKey } = useApiConfig()
   const [connection, setConnection] = useState<SafetyConnection>("connecting")
-  const [retries, setRetries] = useState(0)
   const onEventRef = useRef(onEvent)
   useEffect(() => {
     onEventRef.current = onEvent
@@ -220,6 +208,7 @@ export function useSafetyEvents(
     let timer: number | null = null
     let attempt = 0
     let disposed = false
+    let refused = false
 
     const clearTimer = () => {
       if (timer !== null) {
@@ -230,31 +219,37 @@ export function useSafetyEvents(
 
     const connect = () => {
       clearTimer()
-      if (disposed) return
+      if (disposed || refused) return
       setConnection("connecting")
-      const token = readToken()
+      let socket: WebSocket
       try {
-        ws = token
-          ? new WebSocket(`${getWsBase()}/v1/safety/events`, [WS_SUBPROTOCOL, `auth.${token}`])
-          : new WebSocket(`${getWsBase()}/v1/safety/events`)
+        socket = openSocket("/v1/safety/events")
       } catch {
-        scheduleReconnect()
+        // A malformed address or a token that cannot be sent; the user has
+        // to fix the settings, which restarts this effect.
+        refused = true
+        setConnection("unauthorized")
         return
       }
-      const socket = ws
+      ws = socket
       socket.onopen = () => {
+        if (ws !== socket) return
         attempt = 0
-        setRetries(0)
         setConnection("open")
       }
       socket.onmessage = (msg) => {
-        if (typeof msg.data !== "string") return
+        if (ws !== socket || typeof msg.data !== "string") return
         const evt = parseSafetyEvent(msg.data)
         if (evt && evt.type !== "ping") onEventRef.current?.(evt)
       }
-      socket.onclose = () => {
+      socket.onclose = (event) => {
         if (ws !== socket) return
         ws = null
+        if (WS_AUTH_CLOSE_CODES.has(event.code)) {
+          refused = true
+          setConnection("unauthorized")
+          return
+        }
         setConnection("closed")
         scheduleReconnect()
       }
@@ -265,21 +260,12 @@ export function useSafetyEvents(
       clearTimer()
       const base = Math.min(BACKOFF_MAX_MS, BACKOFF_START_MS * 2 ** attempt)
       attempt += 1
-      setRetries(attempt)
       timer = window.setTimeout(connect, base / 2 + Math.random() * (base / 2))
     }
 
     const reconnectNow = () => {
-      if (disposed) return
+      if (disposed || refused) return
       if (ws && ws.readyState <= WebSocket.OPEN) return
-      attempt = 0
-      connect()
-    }
-
-    const restart = () => {
-      const old = ws
-      ws = null
-      old?.close(1000)
       attempt = 0
       connect()
     }
@@ -290,20 +276,18 @@ export function useSafetyEvents(
 
     connect()
     window.addEventListener("online", reconnectNow)
-    window.addEventListener("aerograph:base-url-changed", restart)
     document.addEventListener("visibilitychange", onVisibility)
 
     return () => {
       disposed = true
       clearTimer()
       window.removeEventListener("online", reconnectNow)
-      window.removeEventListener("aerograph:base-url-changed", restart)
       document.removeEventListener("visibilitychange", onVisibility)
       const old = ws
       ws = null
       old?.close(1000)
     }
-  }, [])
+  }, [configKey])
 
-  return { connection, connected: connection === "open", retries }
+  return { connection, connected: connection === "open" }
 }

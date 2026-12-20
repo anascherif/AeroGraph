@@ -4,7 +4,6 @@ import { useCallback } from "react"
 import useSWR, { useSWRConfig } from "swr"
 import {
   getHealth,
-  getSafetyStatus,
   getSessionObjects,
   getSessionScenes,
   listSessions,
@@ -23,20 +22,6 @@ export function useHealth() {
     dedupingInterval: 2000,
   })
   return { health: data, error, isLoading, reachable: !error && !!data }
-}
-
-export function useSafetyStatus() {
-  const { key } = useApiConfig()
-  const { data, error, isLoading } = useSWR(
-    ["safety-status", key],
-    getSafetyStatus,
-    {
-      refreshInterval: 2000,
-      shouldRetryOnError: false,
-      dedupingInterval: 1000,
-    },
-  )
-  return { safety: data, error, isLoading, reachable: !error && !!data }
 }
 
 export function useSessions() {

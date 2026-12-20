@@ -65,10 +65,6 @@ export function relativeTime(ts: number | null | undefined): string {
   return `${d} days ago`
 }
 
-export function formatConfidence(c: number): string {
-  return `${Math.round(c * 100)}%`
-}
-
 export type Side = "left" | "ahead" | "right"
 export type Distance = "near" | "mid" | "far"
 
@@ -88,7 +84,7 @@ export function sideOf(bbox: Bbox, frameW: number): Side {
  * Rough distance from how much of the frame a box fills. Only a hint: a
  * large far object and a small near one look the same.
  */
-export function distanceOf(bbox: Bbox, frameW: number, frameH: number): Distance {
+function distanceOf(bbox: Bbox, frameW: number, frameH: number): Distance {
   if (!frameW || !frameH) return "mid"
   const area = ((bbox[2] - bbox[0]) * (bbox[3] - bbox[1])) / (frameW * frameH)
   if (area >= 0.12) return "near"

@@ -1,6 +1,16 @@
 "use client"
 
-import { Keyboard, Loader2, MessagesSquare, Mic, Send, Server, Volume2 } from "lucide-react"
+import {
+  Brain,
+  History,
+  Keyboard,
+  Loader2,
+  MessagesSquare,
+  Mic,
+  Send,
+  Server,
+  Volume2,
+} from "lucide-react"
 import { useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -156,7 +166,17 @@ export function QueryPanel() {
                     </span>
                   </p>
                   <p className="mt-2 text-pretty text-xl leading-relaxed">{e.answer}</p>
-                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+                    {e.source && (
+                      <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+                        {e.source === "memory" ? (
+                          <History className="size-4" aria-hidden />
+                        ) : (
+                          <Brain className="size-4" aria-hidden />
+                        )}
+                        {e.source === "memory" ? "From memory" : "From the language model"}
+                      </span>
+                    )}
                     {e.spokenOnServer && (
                       <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
                         <Server className="size-4" aria-hidden />
@@ -216,7 +236,9 @@ export function QueryPanel() {
             <Label htmlFor="read-aloud" className="block cursor-pointer text-base">
               Read answers aloud
               <span className="mt-1 block text-sm font-normal text-muted-foreground">
-                {canSpeak ? "Using this device's voice. Esc stops it." : "This browser can't speak."}
+                {canSpeak
+                  ? "Answers and obstacle alerts, in this device's voice. Esc stops it."
+                  : "This browser can't speak."}
               </span>
             </Label>
             <Switch

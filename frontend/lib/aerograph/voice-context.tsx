@@ -14,6 +14,7 @@ import { useAnnounce } from "./announcer"
 import { ApiError, queryText, queryVoice } from "./client"
 import { useSession } from "./session-context"
 import { speak, stopSpeaking, ttsAvailable } from "./tts"
+import type { AnswerSource } from "./types"
 import { useRecorder } from "./use-recorder"
 
 export const MAX_RECORDING_SECONDS = 30
@@ -24,6 +25,8 @@ export interface AskEntry {
   answer: string
   voice: boolean
   spokenOnServer: boolean
+  /** Where the answer came from, when the server says. */
+  source?: AnswerSource
   askedAt: number
 }
 
@@ -183,6 +186,7 @@ export function VoiceProvider({ children }: { children: React.ReactNode }) {
           answer: res.answer,
           voice: false,
           spokenOnServer: false,
+          source: res.source,
           askedAt: Date.now(),
         })
         return true
@@ -259,6 +263,7 @@ export function VoiceProvider({ children }: { children: React.ReactNode }) {
         answer: res.answer,
         voice: true,
         spokenOnServer: Boolean(res.spoken),
+        source: res.source,
         askedAt: Date.now(),
       })
     } catch (err) {

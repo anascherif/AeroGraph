@@ -14,9 +14,9 @@ const BASE_KEY = "aerograph:base-url"
 const TOKEN_KEY = "aerograph:auth-token"
 
 /** Fired on window whenever the API base URL changes. */
-export const BASE_URL_CHANGED_EVENT = "aerograph:base-url-changed"
+const BASE_URL_CHANGED_EVENT = "aerograph:base-url-changed"
 /** Fired on window whenever the auth token changes. */
-export const AUTH_TOKEN_CHANGED_EVENT = "aerograph:auth-token-changed"
+const AUTH_TOKEN_CHANGED_EVENT = "aerograph:auth-token-changed"
 
 function readStorage(key: string): string | null {
   if (typeof window === "undefined") return null
@@ -52,7 +52,7 @@ export function setApiBase(url: string) {
 }
 
 /** ws:// or wss:// origin matching the REST base, for WebSocket endpoints. */
-export function getWsBase(): string {
+function getWsBase(): string {
   return getApiBase().replace(/^http/, "ws")
 }
 
@@ -66,21 +66,47 @@ export function setAuthToken(token: string) {
   window.dispatchEvent(new Event(AUTH_TOKEN_CHANGED_EVENT))
 }
 
-/**
- * Build a WebSocket URL for `path` (e.g. "/v1/session/x/stream"). Browsers
- * cannot set headers on a WebSocket handshake, so the auth token, when set,
- * travels as a `token` query parameter.
- */
-export function buildWsUrl(
+/** Build a WebSocket URL for `path` (e.g. "/v1/session/x/stream"). */
+function buildWsUrl(
   path: string,
   params: Record<string, string | number | boolean> = {},
 ): string {
   const query = new URLSearchParams()
   for (const [k, v] of Object.entries(params)) query.set(k, String(v))
-  const token = getAuthToken()
-  if (token) query.set("token", token)
   const qs = query.toString()
   return `${getWsBase()}${path}${qs ? `?${qs}` : ""}`
+}
+
+// A subprotocol must be an HTTP "token": visible ASCII without separators.
+const WS_TOKEN_RE = /^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$/
+
+/** True if `token` can be sent as a WebSocket subprotocol. */
+export function isValidAccessToken(token: string): boolean {
+  return token === "" || WS_TOKEN_RE.test(token)
+}
+
+/**
+ * Subprotocols to offer when opening a WebSocket. Browsers cannot set
+ * headers on the handshake, and a token in the URL ends up in access logs,
+ * so the token travels as `auth.<token>` next to `aerograph`, which the
+ * server echoes back.
+ */
+function wsProtocols(token: string = getAuthToken()): string[] | undefined {
+  return token ? ["aerograph", `auth.${token}`] : undefined
+}
+
+/** Close codes the backend uses for a missing or wrong access token. */
+export const WS_AUTH_CLOSE_CODES: ReadonlySet<number> = new Set([1008, 4401])
+
+/**
+ * Open a WebSocket to `path` with the current token. Throws synchronously
+ * (SyntaxError) for a malformed base URL or a token that cannot be sent.
+ */
+export function openSocket(
+  path: string,
+  params: Record<string, string | number | boolean> = {},
+): WebSocket {
+  return new WebSocket(buildWsUrl(path, params), wsProtocols())
 }
 
 function subscribe(onChange: () => void) {
