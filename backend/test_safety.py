@@ -568,34 +568,8 @@ def test_handle_audio_uses_stt_hook(tmp_path: Path) -> None:
 
 
 # ===========================================================================
-# 4. Understanding answers
+# 4. Understanding answers: see test_safety_answers.py
 # ===========================================================================
-@pytest.mark.parametrize(
-    "text",
-    ["I'm okay", "i am ok", "Yes", "I'm fine thanks", "all good", "false alarm",
-     "cancel", "stop", "No, I'm fine", "don't worry, I'm alright", "I\u2019m OK!"],
-)
-def test_clear_affirmatives_cancel(text: str) -> None:
-    assert classify_response(text) is Response.OK
-
-
-@pytest.mark.parametrize(
-    "text",
-    ["I'm not okay", "help, I'm not fine", "stop, call someone", "I fell",
-     "I can't get up", "no", "nope", "I don't feel okay", "not really fine",
-     "it hurts", "call my son", "okay call an ambulance", "I'm not feeling okay"],
-)
-def test_distress_escalates(text: str) -> None:
-    assert classify_response(text) is Response.DISTRESS
-
-
-@pytest.mark.parametrize(
-    "text",
-    ["", "Oklahoma is nice", "yesterday was fun", "spooky movie", "stopping now",
-     "Are you okay? Say I'm okay, or press the I'm okay button."],
-)
-def test_unrelated_speech_and_prompt_echo_are_ignored(text: str) -> None:
-    assert classify_response(text) is Response.UNCLEAR
 
 
 # ===========================================================================
@@ -620,9 +594,9 @@ def test_summarize_results_counts_per_channel() -> None:
         "twilio": [SendResult("twilio", "c1", False, "off", skipped=True)],
     })
     assert out["telegram"]["sent"] == 1 and out["telegram"]["failed"] == 1
-    assert out["twilio"] == {"sent": 0, "failed": 0, "skipped": 1,
-                             "details": [{"contact_id": "c1", "ok": False,
-                                          "skipped": True, "detail": "off"}]}
+    assert out["twilio"] == {"sent": 0, "failed": 0, "skipped": 1, "timed_out": 0,
+                             "details": [{"contact_id": "c1", "ok": False, "skipped": True,
+                                          "timed_out": False, "detail": "off"}]}
 
 
 def _payload(**kw: Any) -> AlertPayload:

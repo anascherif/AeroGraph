@@ -53,6 +53,9 @@ def _headers() -> dict[str, str]:
 class WhatsAppNotifier:
     name = "whatsapp"
 
+    def follow_up_ready(self) -> bool:
+        return bridge_url() is not None and bool(config.WHATSAPP_BRIDGE_SECRET)
+
     async def send(
         self,
         contacts: list[Contact],
@@ -69,7 +72,7 @@ class WhatsAppNotifier:
                 )
                 for c in targets
             ]
-        images = [
+        images = [] if payload.is_follow_up else [
             base64.b64encode(jpeg).decode("ascii")
             for jpeg in payload.keyframes_jpeg[:3]
         ]

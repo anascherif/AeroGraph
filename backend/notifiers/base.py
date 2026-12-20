@@ -1,13 +1,13 @@
-"""Notifier contracts — the protocol every notifier implements.
+"""Notifier contracts: the protocol every notifier implements.
 
-Three notifiers ship in this release:
+Three notifiers ship:
   - TelegramNotifier  (primary)
-  - WhatsAppNotifier  (via local whatsapp-web.js bridge)
-  - TwilioNotifier    (env-guarded, dry-run by default)
+  - WhatsAppNotifier  (via the local whatsapp-web.js bridge)
+  - TwilioNotifier    (optional paid voice call, off unless configured)
 
-The NotifierBus (notifier_bus.py) fans out to all enabled notifiers in
-parallel via asyncio.gather(..., return_exceptions=True). The failure of
-any single notifier does NOT abort the others — that's a hard contract here.
+The NotifierBus (notifier_bus.py) sends to every contact on every channel in
+parallel, each send with its own time limit. A failure or a slow send on one
+channel never aborts or delays the others.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from typing import Any, Protocol, runtime_checkable
 # Why the alert went out. Drives the wording family members see.
 ALERT_KIND_NO_RESPONSE = "no_response"   # signals fired and nobody answered
 ALERT_KIND_DISTRESS = "distress"         # the wearer said something like "help"
+ALERT_KIND_ALL_CLEAR = "all_clear"       # follow-up: the wearer now says they're okay
 
 
 @dataclass
@@ -50,8 +51,20 @@ class AlertPayload:
             return "asked for help when AeroGraph checked on them"
         return "may have fallen or be unwell, and did not answer a check-in"
 
+    @property
+    def is_follow_up(self) -> bool:
+        return self.kind == ALERT_KIND_ALL_CLEAR
+
     def summary_text(self) -> str:
         """The message family members receive (Telegram, WhatsApp)."""
+        if self.is_follow_up:
+            test = " (test)" if self.is_test else ""
+            return (
+                f"AeroGraph update{test}: {self.who()} now says they're okay.\n"
+                f"This follows the alert from {self.when()}. "
+                "A quick call to check on them is still a good idea.\n"
+                f"Ref: {self.incident_id}"
+            )
         if self.is_test:
             return (
                 "AeroGraph test alert - no action needed.\n"
@@ -70,6 +83,8 @@ class AlertPayload:
 
     def spoken_text(self) -> str:
         """Short version for voice notes and phone calls (about 10 seconds)."""
+        if self.is_follow_up:
+            return f"AeroGraph update. {self.who()} now says they're okay."
         if self.is_test:
             return f"This is an AeroGraph test alert for {self.who()}. No action is needed."
         return (
@@ -104,6 +119,9 @@ class SendResult:
     success: bool
     detail: str = ""       # short reason, never a phone number or token
     skipped: bool = False
+    # The send ran out of time. It may still have arrived, so it is reported
+    # as "unknown" rather than as a plain failure.
+    timed_out: bool = False
 
 
 def summarize_results(results: dict[str, list[SendResult]]) -> dict[str, dict]:
@@ -114,11 +132,13 @@ def summarize_results(results: dict[str, list[SendResult]]) -> dict[str, dict]:
             "sent": sum(1 for r in items if r.success and not r.skipped),
             "failed": sum(1 for r in items if not r.success and not r.skipped),
             "skipped": sum(1 for r in items if r.skipped),
+            "timed_out": sum(1 for r in items if r.timed_out),
             "details": [
                 {
                     "contact_id": r.contact_id,
                     "ok": bool(r.success and not r.skipped),
                     "skipped": r.skipped,
+                    "timed_out": r.timed_out,
                     "detail": r.detail[:200],
                 }
                 for r in items
@@ -133,6 +153,20 @@ def delivered_count(results: dict[str, list[SendResult]]) -> int:
     )
 
 
+def timed_out_count(results: dict[str, list[SendResult]]) -> int:
+    return sum(1 for items in results.values() for r in items if r.timed_out)
+
+
+def delivered_contact_ids(results: dict[str, list[SendResult]]) -> list[str]:
+    """Ids of contacts that got the message on at least one channel, in order."""
+    seen: dict[str, None] = {}
+    for items in results.values():
+        for r in items:
+            if r.success and not r.skipped and r.contact_id:
+                seen.setdefault(r.contact_id, None)
+    return list(seen)
+
+
 @runtime_checkable
 class Notifier(Protocol):
     """A notifier sends one payload to one or more contacts over one channel.
@@ -143,6 +177,10 @@ class Notifier(Protocol):
     """
 
     name: str  # "telegram" | "whatsapp" | "twilio"
+
+    # Optional: ``def follow_up_ready(self) -> bool`` returns True when the
+    # channel is configured to send a short text update after an alert
+    # (``ALERT_KIND_ALL_CLEAR``). Notifiers without it never get follow-ups.
 
     async def send(
         self,

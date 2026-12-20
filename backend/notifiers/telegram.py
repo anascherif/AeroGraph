@@ -1,7 +1,9 @@
 """Telegram notifier — primary, free, no Tunisia restriction.
 
-Uses python-telegram-bot to send a text message + 3 keyframe photos (sendMediaGroup)
-+ a synthesized voice note (sendVoice, via TTS) to each contact opted into Telegram.
+Uses python-telegram-bot to send a text message, then up to 3 camera frames
+(sendMediaGroup) and a synthesized voice note (sendVoice) to each contact
+opted into Telegram. The text is the alert; the extras are best effort and
+time-boxed. A follow-up ("they're okay") is text only.
 
 Auth: TELEGRAM_BOT_TOKEN env var. Created once via @BotFather (5 minutes, free).
 Each contact's chat target is resolved (in priority order) from:
@@ -86,8 +88,19 @@ async def _get_bot() -> Any:
         return _bot
 
 
+# Per-request limits for the alert text, so a stalled connection is noticed
+# long before the bus gives up on this contact.
+_TEXT_TIMEOUTS = {"connect_timeout": 10, "read_timeout": 15, "write_timeout": 15}
+# Photos and the voice note are extras: after this long they are abandoned
+# and the alert still counts as delivered.
+_EXTRAS_BUDGET_S = 35.0
+
+
 class TelegramNotifier:
     name = "telegram"
+
+    def follow_up_ready(self) -> bool:
+        return bool(TELEGRAM_BOT_TOKEN)
 
     async def send(
         self,
@@ -127,67 +140,11 @@ class TelegramNotifier:
                 detail="contact has neither telegram_user_id nor telegram_username",
             )
 
-        # Pre-render the voice BEFORE the await chain so the cleanup scope
-        # is unambiguous (see comment in finally block below).
-        voice_path: str | None = None
         try:
-            # 1. Text alert.
-            text_msg = payload.summary_text()
-            await bot.send_message(chat_id=chat_id, text=text_msg)
-
-            # 2. Keyframe photo carousel (up to 3).
-            kfs = payload.keyframes_jpeg[:3]
-            if kfs:
-                media = [
-                    _bytes_io(jpeg, f"frame_{i}.jpg")
-                    for i, jpeg in enumerate(kfs)
-                ]
-                try:
-                    from telegram import InputMediaPhoto
-                    group = [
-                        InputMediaPhoto(
-                            media=m,
-                            caption="Recent camera frames" if i == 0 else None,
-                        )
-                        for i, m in enumerate(media)
-                    ]
-                    await bot.send_media_group(chat_id=chat_id, media=group)
-                except Exception as e:
-                    # Fallback: send only the first photo. python-telegram-bot
-                    # consumed the BytesIO buffers above during the failed
-                    # send_media_group call (cursor advanced past EOF), so
-                    # we MUST rebuild a fresh BytesIO from the raw bytes —
-                    # reusing media[0] would send a 0-byte image.
-                    logger.warning(
-                        "Telegram: send_media_group failed (%s) — sending first only",
-                        redact_secrets(str(e)),
-                    )
-                    await bot.send_photo(chat_id=chat_id, photo=_bytes_io(kfs[0]))
-
-            # 3. Spoken voice note: a shorter text than the message, rendered
-            # off the event loop. A long note also pushes the upload past
-            # Telegram's default 20s HTTP timeout.
-            voice_text = payload.spoken_text()
-            voice_path = await asyncio.to_thread(self._render_voice, voice_text)
-            if voice_path:
-                try:
-                    with open(voice_path, "rb") as f:
-                        # Extend the per-call HTTP timeout for the upload —
-                        # the default 20s is too tight once TTS render +
-                        # network round-trip are added.
-                        await bot.send_voice(
-                            chat_id=chat_id, voice=f, read_timeout=45, write_timeout=45,
-                        )
-                except Exception as e:
-                    # The text and photos already went through; a missing
-                    # voice note does not make the alert a failure.
-                    logger.warning(
-                        "TelegramNotifier: send_voice failed for %s: %s",
-                        contact.id, redact_secrets(f"{type(e).__name__}: {e}"),
-                    )
-
-            return SendResult(
-                notifier=self.name, contact_id=contact.id, success=True, detail="sent",
+            # The text is the alert. Once it is accepted the contact has been
+            # told, whatever happens to the photos and voice note after it.
+            await bot.send_message(
+                chat_id=chat_id, text=payload.summary_text(), **_TEXT_TIMEOUTS,
             )
         except Exception as e:
             message = redact_secrets(f"{type(e).__name__}: {e}")
@@ -196,15 +153,76 @@ class TelegramNotifier:
                 notifier=self.name, contact_id=contact.id, success=False,
                 detail=message[:200],
             )
-        finally:
-            # voice_path is initialised to None at the top of the function,
-            # so even if _render_voice raises before the assignment the
-            # finally block has a defined reference rather than NameError.
-            if voice_path is not None:
+
+        if payload.is_follow_up:
+            return SendResult(notifier=self.name, contact_id=contact.id, success=True,
+                              detail="sent")
+        try:
+            missing = await asyncio.wait_for(
+                self._send_extras(bot, chat_id, contact, payload), timeout=_EXTRAS_BUDGET_S,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("TelegramNotifier: photos/voice note for %s timed out", contact.id)
+            missing = ["photos or voice note timed out"]
+        detail = "sent" if not missing else f"sent; {', '.join(missing)}"
+        return SendResult(
+            notifier=self.name, contact_id=contact.id, success=True, detail=detail[:200],
+        )
+
+    async def _send_extras(
+        self, bot: Any, chat_id: str, contact: Contact, payload: AlertPayload,
+    ) -> list[str]:
+        """Camera frames and a spoken voice note. Returns what did not arrive."""
+        missing: list[str] = []
+        kfs = payload.keyframes_jpeg[:3]
+        if kfs:
+            try:
+                from telegram import InputMediaPhoto
+
+                group = [
+                    InputMediaPhoto(
+                        media=_bytes_io(jpeg, f"frame_{i}.jpg"),
+                        caption="Recent camera frames" if i == 0 else None,
+                    )
+                    for i, jpeg in enumerate(kfs)
+                ]
+                await bot.send_media_group(chat_id=chat_id, media=group)
+            except Exception as e:
+                # The failed call consumed its buffers, so the fallback needs
+                # a fresh one or it would send an empty image.
+                logger.warning(
+                    "Telegram: send_media_group failed (%s); sending the first frame only",
+                    redact_secrets(str(e)),
+                )
                 try:
-                    os.remove(voice_path)
-                except Exception:
-                    pass
+                    await bot.send_photo(chat_id=chat_id, photo=_bytes_io(kfs[0]))
+                except Exception as e2:
+                    logger.warning("Telegram: send_photo failed: %s", redact_secrets(str(e2)))
+                    missing.append("photos failed")
+
+        # Rendered off the event loop; the upload gets a longer timeout than
+        # the client's default.
+        voice_path = await asyncio.to_thread(self._render_voice, payload.spoken_text())
+        if voice_path is None:
+            missing.append("no voice note")
+            return missing
+        try:
+            with open(voice_path, "rb") as f:
+                await bot.send_voice(
+                    chat_id=chat_id, voice=f, read_timeout=30, write_timeout=30,
+                )
+        except Exception as e:
+            logger.warning(
+                "TelegramNotifier: send_voice failed for %s: %s",
+                contact.id, redact_secrets(f"{type(e).__name__}: {e}"),
+            )
+            missing.append("voice note failed")
+        finally:
+            try:
+                os.remove(voice_path)
+            except OSError:
+                pass
+        return missing
 
     @staticmethod
     def _resolve_chat_id(contact: Contact) -> str | None:
@@ -227,7 +245,7 @@ class TelegramNotifier:
         fd, path = tempfile.mkstemp(suffix=".wav")
         os.close(fd)
         try:
-            save_to_file(text, path)
+            save_to_file(text, path, timeout=20.0)
             return path
         except Exception:
             logger.exception("TelegramNotifier: save_to_file failed")
