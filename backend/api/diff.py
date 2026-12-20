@@ -4,6 +4,9 @@ POST /v1/diff/compare    — diff two explicit sessions
 POST /v1/diff/location   — diff by location (auto-finds the previous session)
 POST /v1/diff/live       — diff the live camera snapshot vs the last visit
                             at the same location (or an explicit location)
+
+Every response carries ``spoken``: a short, hazards-first summary ready to
+be read aloud.
 """
 
 from __future__ import annotations
@@ -42,6 +45,11 @@ class DiffResponse(BaseModel):
     changes: list[dict]
     summary: dict
     live: bool | None = None
+    # Remembered objects outside the current camera view (live diff only).
+    # They are neither missing nor spoken.
+    not_in_view: list[str] = Field(default_factory=list)
+    # Short summary for text-to-speech, hazards first.
+    spoken: str = ""
 
 
 def _get_diff() -> TemporalDiff:

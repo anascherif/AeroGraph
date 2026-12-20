@@ -214,23 +214,23 @@ Diff two explicit sessions.
   "location_name": "kitchen",
   "changes": [
     {
+      "object": "bottle",
+      "status": "new",
+      "category": "hazard",
+      "co_occurrence_before": [],
+      "co_occurrence_after": ["dining table"],
+      "note": "A bottle appeared near the table. Possible hazard, watch your step."
+    },
+    {
       "object": "cup",
       "status": "moved",
       "category": "personal",
-      "displacement_m": 0.42,
-      "direction": "right",
-      "co_occurrence_before": ["fridge"],
-      "co_occurrence_after": ["fridge"],
-      "note": "The cup moved about 0.42 meters to your right."
-    },
-    {
-      "object": "keys",
-      "status": "new",
-      "category": "personal",
       "displacement_m": null,
-      "co_occurrence_before": [],
-      "co_occurrence_after": ["wallet"],
-      "note": "The keys appeared in the current session."
+      "direction": "right",
+      "movement": "about a step to your right",
+      "co_occurrence_before": ["dining table"],
+      "co_occurrence_after": ["dining table"],
+      "note": "Your cup moved about a step to your right."
     }
   ],
   "summary": {
@@ -238,19 +238,39 @@ Diff two explicit sessions.
     "missing": 0,
     "moved": 1,
     "context_changed": 0,
-    "unchanged": 10
-  }
+    "unchanged": 10,
+    "not_in_view": 0
+  },
+  "not_in_view": [],
+  "spoken": "2 changes since this morning. Careful, a bottle is new, near the table. Your cup moved about a step to your right."
 }
 ```
+
+**Change fields:**
+| Field | Present on | Notes |
+|-------|-----------|-------|
+| `object`, `status`, `category`, `note` | all | `note` is one sentence, safe to read aloud |
+| `co_occurrence_before` / `co_occurrence_after` | all | neighbour classes in the reference / current visit |
+| `movement` | `moved` | qualitative phrase, e.g. `"a little to your left"`, `"across the room, to your right"` |
+| `direction` | `moved` | `left`, `right`, `closer`, `further` or `in_place` |
+| `displacement_m` | `moved` | always `null`; kept for compatibility. A single moving camera cannot measure metres, so none are reported |
+| `gained_neighbors` / `lost_neighbors` | `context_changed` | |
+| `where` | live diff only, every status except `missing` | `{ "clock": 12, "side": "ahead", "distance": "few_steps", "phrase": "ahead of you, a few steps away" }`, relative to where the camera faces now |
+
+**Ordering:** hazards that are `new` or `moved` first, then `moved`, `new`, `missing`, `context_changed`, `unchanged` (alphabetical within a group).
+
+**`spoken`:** a few short sentences for text-to-speech: the number of moved/new/missing objects and the first three of them, hazards first (`"Careful, ..."`). Objects in `not_in_view` are never mentioned. With no changes it reads e.g. `"Nothing has changed since this morning."`
 
 **Status values:**
 | Status | Meaning |
 |--------|---------|
-| `new` | Object only in current session |
-| `missing` | Object only in reference session |
-| `moved` | Same object_id, centroid shifted > threshold, **and** shares ≥1 neighbour with reference |
-| `context_changed` | Object present but neighbour set changed significantly (anchors moved/removed) |
+| `new` | Object only in current visit |
+| `missing` | Object only in reference visit (live diff: and it should be inside the current frame) |
+| `moved` | Same class, centroid shifted > threshold, **and** shares ≥1 neighbour with reference |
+| `context_changed` | Object present but neighbour set changed (anchors moved/removed) |
 | `unchanged` | Same position, same neighbours |
+
+`not_in_view` (top-level list and `summary.not_in_view` count) holds remembered objects that are simply outside the live camera frame; it is always empty for stored-vs-stored diffs.
 
 **Errors:** 404 if either session not found.
 
@@ -273,13 +293,38 @@ Auto-find the previous session at a location and diff against current.
 
 ---
 
+### `POST /v1/diff/live`
+
+Diff what the camera sees right now against the most recent stopped session at a location.
+
+**Request:**
+```json
+{
+  "location_name": "kitchen",
+  "session_id": ""
+}
+```
+`session_id` is optional; it defaults to the session the camera is bound to and is excluded from the reference candidates.
+
+**Response:** Same as `/diff/compare`, plus `"live": true`. `current_session` is a synthetic summary with `"session_id": "live_camera"`. Each change except `missing` carries `where`. A remembered object counts as `missing` only when its last position, re-anchored on objects from the same scene that are visible now, falls inside the frame; otherwise it is listed in `not_in_view`.
+
+**Errors:** 503 if the camera has produced no frame yet, 404 if no previous stopped session exists at that location.
+
+---
+
 ## 4. Query
 
 Endpoints under `/v1/query`. Natural-language questions about the environment.
 
 ### `POST /v1/query`
 
-Answer a text question. Uses spatial graph + LLM (glm-5.1 via NVIDIA NIM).
+Answer a text question from spatial memory, using the LLM (glm-5.1 via NVIDIA NIM) only when needed.
+
+- **Memory fast path (no LLM call):** "where is / where's / where did I leave / have you seen / find <thing>" and "what's around me / what do you see / describe the room". Everyday words map to detector classes (`phone` → `cell phone`, `mug` → `cup`, `sofa` → `couch`, plurals too). Answers use clock positions relative to where the camera faced (12 o'clock is straight ahead, the frame spans about 10 to 2), coarse distances (`within reach`, `close by`, `a few steps away`, `across the room`) and recency (`40 seconds ago`). The live camera view is used when it is under 5 s old and bound to the session; otherwise this visit's memory, then earlier visits (same location first).
+  - e.g. `"Your cup is at 2 o'clock, close by, near the laptop."`
+  - e.g. `"I haven't seen your remote during this visit. I last saw it here about 10 minutes ago, near the couch."`
+- **LLM path:** other questions. The context lists each object as `cup (personal): 2 o'clock, close by, seen 40 s ago, near laptop`, plus changes since the last visit when `location_name` is given.
+- **Fallback:** if the LLM errors, returns nothing or takes longer than `AEROGRAPH_LLM_TIMEOUT_S` (default 8 s), the answer comes from memory, prefixed with `"I'm offline right now, so this is from memory. "`.
 
 **Request:**
 ```json
@@ -307,7 +352,7 @@ Answer a text question. Uses spatial graph + LLM (glm-5.1 via NVIDIA NIM).
 ```
 
 **Notes:**
-- Returns 503 with `{"detail": "..."}` if the LLM is unavailable (NVIDIA_API_KEY not set, NIM down, or no answer within `AEROGRAPH_LLM_TIMEOUT_S`, default 10 s).
+- An unavailable LLM (NVIDIA_API_KEY not set, NIM down, or no answer within `AEROGRAPH_LLM_TIMEOUT_S`) does not cause an error: the answer comes from memory instead, and `source` is `"memory"`.
 - Returns 400 if no sessions exist.
 
 ---
@@ -338,7 +383,9 @@ Upload audio → transcribe (Groq Whisper → local faster-whisper fallback) →
 | 400 | Empty audio, or no session exists |
 | 413 | Audio larger than 10 MB |
 | 422 | No speech recognised |
-| 503 | Speech-to-text unavailable (no Groq key and no local model) or LLM unavailable |
+| 503 | Speech-to-text unavailable (no Groq key and no local model) |
+
+LLM failures fall back to a memory answer, as for `/v1/query`.
 
 ---
 
