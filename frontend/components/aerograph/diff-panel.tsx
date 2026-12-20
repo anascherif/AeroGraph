@@ -136,6 +136,24 @@ export function DiffPanel() {
     setReference(earlier?.session_id ?? null)
   }, [preferredId, preferred, sessions, active])
 
+  // A new place needs sessions from that place: otherwise "Find changes"
+  // would compare a walk elsewhere against this place's last visit.
+  function chooseLocation(place: string | null) {
+    setLocation(place)
+    setError(null)
+    if (!place) return
+    const atPlace = sessions.filter((x) => x.location_name === place)
+    const keepCurrent = atPlace.some((x) => x.session_id === current)
+    const newest = keepCurrent ? current : (atPlace[0]?.session_id ?? null)
+    setCurrent(newest)
+    const newestStart = atPlace.find((x) => x.session_id === newest)?.started_at
+    setReference(
+      atPlace.find(
+        (x) => x.session_id !== newest && (newestStart == null || x.started_at < newestStart),
+      )?.session_id ?? null,
+    )
+  }
+
   async function run() {
     if (busy) return
     let request: () => Promise<DiffResponse>
@@ -158,7 +176,7 @@ export function DiffPanel() {
       // The server's spoken summary puts hazards first and leaves out
       // objects that are only out of view.
       const summary = spokenText(res)
-      if (readAloud && canSpeak) speak(summary)
+      if (readAloud && canSpeak) speak(summary, { level: "answer" })
       else announce(summary)
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : "The comparison didn't work."
@@ -231,7 +249,7 @@ export function DiffPanel() {
               </>
             ) : (
               <>
-                <LocationField locations={locations} value={location} onChange={setLocation} />
+                <LocationField locations={locations} value={location} onChange={chooseLocation} />
                 {mode === "location" && (
                   <SessionField
                     label="Session to check"
@@ -309,7 +327,7 @@ function DiffResult({ result }: { result: DiffResponse }) {
           )}
         </h3>
         {canSpeak && (
-          <Button variant="outline" onClick={() => speak(spokenText(result))}>
+          <Button variant="outline" onClick={() => speak(spokenText(result), { level: "answer" })}>
             <Volume2 aria-hidden />
             Read summary aloud
           </Button>
@@ -411,7 +429,7 @@ function ChangeRow({ change, canSpeak }: { change: DiffChange; canSpeak: boolean
           variant="ghost"
           size="icon"
           aria-label={`Read aloud: ${change.object}`}
-          onClick={() => speak(change.note)}
+          onClick={() => speak(change.note, { level: "answer" })}
         >
           <Volume2 aria-hidden />
         </Button>
