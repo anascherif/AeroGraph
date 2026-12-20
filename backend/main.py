@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import logging
+import os
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -176,6 +177,14 @@ def _tts_speak(text: str) -> None:
         logger.exception("safety: TTS failed")
 
 
+def _safety_server_speech() -> bool:
+    """AEROGRAPH_SAFETY_SERVER_SPEECH (default on): whether the backend's own
+    speaker says the safety prompts. Turn it off when the backend runs on a
+    machine the wearer cannot hear; the dashboard then says them."""
+    raw = os.getenv("AEROGRAPH_SAFETY_SERVER_SPEECH", "").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
 def _init_safety() -> None:
     try:
         from backend.config import SAFETY_DIR
@@ -205,6 +214,7 @@ def _init_safety() -> None:
             get_keyframes=_latest_frames,
             active_location=_active_location,
             active_session_id=_active_session_id,
+            server_speech=_safety_server_speech(),
         )
         runtime.safety_monitor_ready = True
         logger.info("Safety monitor ready (state=monitoring)")
@@ -338,6 +348,13 @@ def health() -> dict[str, object]:
         # loop waits for a camera that is not there.
         "camera_streaming": cam is not None and cam.frames_flowing,
         "safety_monitor_ready": runtime.safety_monitor_ready,
+        # Whether the backend's speaker says the safety prompts; when it
+        # does not, or the dashboard is on another machine, the dashboard
+        # says them itself.
+        "safety_server_speech": (
+            sm.server_speech if (sm := registry.safety_monitor) is not None
+            else _safety_server_speech()
+        ),
         "notifier_bus_ready": runtime.notifier_bus_ready,
         "telegram_enabled": runtime.telegram_enabled,
         "whatsapp_enabled": runtime.whatsapp_enabled,

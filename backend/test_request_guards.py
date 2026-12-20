@@ -242,3 +242,14 @@ def test_host_is_trusted() -> None:
     assert not security.host_is_trusted("127.0.0.1.evil.example")
     assert not security.host_is_trusted("")
 
+
+# ---------------------------------------------------------------------------
+# Who says the safety prompts
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(("raw", "expected"), [("", True), ("1", True), ("off", False),
+                                               ("false", False), ("0", False)])
+def test_health_reports_safety_server_speech(app_env, monkeypatch, raw, expected) -> None:  # noqa: F811
+    main, _ = app_env
+    monkeypatch.setenv("AEROGRAPH_SAFETY_SERVER_SPEECH", raw)
+    with TestClient(main.app) as client:
+        assert client.get("/health").json()["safety_server_speech"] is expected
