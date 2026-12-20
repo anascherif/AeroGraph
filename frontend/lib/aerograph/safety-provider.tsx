@@ -11,8 +11,10 @@ import {
   type ReactNode,
 } from "react"
 import useSWR from "swr"
-import { cancelSafetyAlert, getSafetyStatus, testSafetyAlert } from "./client"
+import { ApiError, cancelSafetyAlert, getSafetyStatus, testSafetyAlert } from "./client"
+import { getApiBase } from "./config"
 import {
+  AUTH_TOKEN_KEY,
   useSafetyEvents,
   type AnswerClassification,
   type ChannelCounts,
@@ -53,8 +55,43 @@ export interface SafetyContextValue {
   activity: SafetyActivity | null
   lastHeard: { text: string; classification: AnswerClassification } | null
   sayOkay: () => Promise<boolean>
+  /** Send a recorded spoken answer; the backend transcribes and classifies it. */
+  answerByVoice: (audio: Blob) => Promise<VoiceAnswerResult>
   triggerTest: () => Promise<void>
   dismissActivity: () => void
+}
+
+export interface VoiceAnswerResult {
+  transcription: string
+  classification: AnswerClassification
+  state: SafetyMonitorState
+}
+
+async function postVoiceAnswer(audio: Blob): Promise<VoiceAnswerResult> {
+  const form = new FormData()
+  form.append("audio", audio, "answer.webm")
+  const token = window.localStorage.getItem(AUTH_TOKEN_KEY)?.trim()
+  let res: Response
+  try {
+    res = await fetch(`${getApiBase()}/v1/safety/voice_audio`, {
+      method: "POST",
+      body: form,
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    })
+  } catch {
+    throw new ApiError(0, "Cannot reach the AeroGraph backend.")
+  }
+  if (!res.ok) {
+    let detail = `Request failed (${res.status})`
+    try {
+      const body = await res.json()
+      if (typeof body?.detail === "string") detail = body.detail
+    } catch {
+      // keep the generic message
+    }
+    throw new ApiError(res.status, detail)
+  }
+  return (await res.json()) as VoiceAnswerResult
 }
 
 const SafetyContext = createContext<SafetyContextValue | null>(null)
@@ -201,6 +238,15 @@ export function SafetyProvider({
     return result.cancelled
   }, [incidentId, mutate])
 
+  const answerByVoice = useCallback(
+    async (audio: Blob) => {
+      const result = await postVoiceAnswer(audio)
+      void mutate()
+      return result
+    },
+    [mutate],
+  )
+
   const triggerTest = useCallback(async () => {
     await testSafetyAlert()
     setActivity(null)
@@ -222,6 +268,7 @@ export function SafetyProvider({
       activity,
       lastHeard,
       sayOkay,
+      answerByVoice,
       triggerTest,
       dismissActivity,
     }),
@@ -237,6 +284,7 @@ export function SafetyProvider({
       activity,
       lastHeard,
       sayOkay,
+      answerByVoice,
       triggerTest,
       dismissActivity,
     ],

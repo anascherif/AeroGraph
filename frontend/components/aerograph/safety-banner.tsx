@@ -1,10 +1,11 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { CircleCheck, Loader2, ShieldAlert, TriangleAlert, X } from "lucide-react"
+import { CircleCheck, Loader2, Mic, ShieldAlert, Square, TriangleAlert, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
+import { useRecorder } from "@/lib/aerograph/use-recorder"
 import {
   SafetyProvider,
   useCountdown,
@@ -35,6 +36,7 @@ export function SafetyBanner() {
 }
 
 const CANCELLED_VISIBLE_MS = 10000
+const MAX_ANSWER_RECORDING_S = 6
 
 function SafetyBannerView() {
   const { state, activity, dismissActivity } = useSafety()
@@ -84,12 +86,54 @@ function BannerShell({
 }
 
 function ConfirmingBanner() {
-  const { deadline, isTest, sayOkay, lastHeard } = useSafety()
+  const { deadline, isTest, sayOkay, answerByVoice, lastHeard } = useSafety()
   const seconds = useCountdown(deadline)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState("")
   const [reminder, setReminder] = useState("")
+  const recorder = useRecorder()
+  const [voiceNote, setVoiceNote] = useState("")
+
+  const finishRecording = async () => {
+    const blob = await recorder.stop()
+    if (!blob) return
+    setVoiceNote("Listening to your answer…")
+    try {
+      const result = await answerByVoice(blob)
+      setVoiceNote(
+        result.classification === "unclear"
+          ? `Heard “${result.transcription || "nothing"}”. Please say “I'm okay” or press the button.`
+          : "",
+      )
+    } catch (e) {
+      setVoiceNote(e instanceof Error ? e.message : "Could not send your answer.")
+    }
+  }
+
+  const toggleRecording = async () => {
+    setVoiceNote("")
+    if (recorder.isRecording) {
+      await finishRecording()
+      return
+    }
+    try {
+      await recorder.start()
+    } catch {
+      setVoiceNote("Microphone not available. Press “I'm okay” instead.")
+    }
+  }
+
+  // Stop on its own after a few seconds; a short answer is all we need.
+  useEffect(() => {
+    if (recorder.isRecording && recorder.seconds >= MAX_ANSWER_RECORDING_S) {
+      void finishRecording()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recorder.isRecording, recorder.seconds])
+
+  // Release the microphone if the check ends while recording.
+  useEffect(() => () => recorder.cancel(), [recorder.cancel])
 
   // Move focus to the button so Enter or Space answers at once.
   useEffect(() => {
@@ -158,21 +202,43 @@ function ConfirmingBanner() {
                 {error}
               </p>
             )}
+            {voiceNote && (
+              <p role="status" className="text-sm">
+                {voiceNote}
+              </p>
+            )}
           </div>
         </div>
-        <Button
-          ref={buttonRef}
-          onClick={onOkay}
-          disabled={sending}
-          className="h-24 w-full min-w-64 rounded-2xl bg-success text-3xl font-bold text-success-foreground hover:bg-success/90 focus-visible:ring-4 lg:w-auto"
-        >
-          {sending ? (
-            <Loader2 className="size-8 animate-spin" aria-hidden />
-          ) : (
-            <CircleCheck className="size-8" aria-hidden />
+        <div className="flex flex-col gap-2 lg:items-end">
+          <Button
+            ref={buttonRef}
+            onClick={onOkay}
+            disabled={sending}
+            className="h-24 w-full min-w-64 rounded-2xl bg-success text-3xl font-bold text-success-foreground hover:bg-success/90 focus-visible:ring-4 lg:w-auto"
+          >
+            {sending ? (
+              <Loader2 className="size-8 animate-spin" aria-hidden />
+            ) : (
+              <CircleCheck className="size-8" aria-hidden />
+            )}
+            I'm okay
+          </Button>
+          {recorder.supported && (
+            <Button
+              variant="outline"
+              onClick={toggleRecording}
+              aria-pressed={recorder.isRecording}
+              className="h-11 w-full lg:w-auto"
+            >
+              {recorder.isRecording ? (
+                <Square className="size-4" aria-hidden />
+              ) : (
+                <Mic className="size-4" aria-hidden />
+              )}
+              {recorder.isRecording ? "Stop and send answer" : "Answer by voice"}
+            </Button>
           )}
-          I'm okay
-        </Button>
+        </div>
       </div>
     </BannerShell>
   )
