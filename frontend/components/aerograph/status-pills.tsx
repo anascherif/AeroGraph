@@ -35,7 +35,7 @@ export function StatusPill({
   return (
     <span
       className={cn(
-        "inline-flex min-h-9 items-center gap-2 rounded-full border bg-card px-3 text-sm",
+        "inline-flex min-h-11 items-center gap-2 rounded-full border bg-card px-3 text-sm",
         TONE_CLASSES[tone].pill,
         className,
       )}
