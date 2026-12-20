@@ -227,3 +227,144 @@ def test_stopped_session_does_not_break_the_loop(tmp_path) -> None:
     result = cam.process_frame(np.zeros((48, 64, 3), dtype=np.uint8))
     assert result.frame_shape == (48, 64)
     assert cam.get_live_snapshot()["session_id"] == sid
+
+
+# ---------------------------------------------------------------------------
+# Recording keeps the camera running without any subscriber
+# ---------------------------------------------------------------------------
+def _wait_until(predicate, timeout: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
+class _SafetySpy:
+    def __init__(self) -> None:
+        self.frames = 0
+
+    def observe(self, frame, detections, ts) -> None:
+        self.frames += 1
+
+
+def test_recording_runs_the_camera_with_no_subscribers(tmp_path, monkeypatch) -> None:
+    from backend.pipeline.spatial_graph import SpatialGraph
+
+    sg = SpatialGraph(sessions_dir=tmp_path)
+    spy = _SafetySpy()
+    monkeypatch.setattr(registry, "spatial_graph", sg)
+    monkeypatch.setattr(registry, "safety_monitor", spy)
+    sid = sg.start_session("hall")["session_id"]
+
+    cam = CameraStream(capture_factory=lambda _src: FakeCapture(), fps=0)
+    try:
+        cam.start_recording(sid)
+        assert cam.recording and cam.session_id == sid
+        # The safety monitor sees frames even though nobody is watching.
+        assert _wait_until(lambda: spy.frames >= 3)
+        assert cam.is_running and cam.subscriber_count == 0
+
+        # A dashboard joining and leaving does not stop the camera.
+        sub, q = cam.subscribe()
+        _next_of(q, lambda i: isinstance(i, FrameResult))
+        cam.unsubscribe(sub)
+        seen = spy.frames
+        assert _wait_until(lambda: spy.frames > seen + 2)
+        assert cam.is_running
+
+        cam.stop_recording(sid)
+        assert not cam.recording and cam.session_id == ""
+        assert _wait_until(lambda: not cam.is_running)
+    finally:
+        cam.shutdown()
+    assert FakeCapture.max_open == 1
+    assert FakeCapture.open_now == 0
+
+
+def test_stop_recording_keeps_streaming_for_subscribers() -> None:
+    cam = CameraStream(capture_factory=lambda _src: FakeCapture(), fps=0)
+    try:
+        cam.start_recording("session_a")
+        sub, q = cam.subscribe()
+        cam.stop_recording("session_a")
+        assert cam.is_running
+        _next_of(q, lambda i: isinstance(i, FrameResult))
+        cam.unsubscribe(sub)
+        assert _wait_until(lambda: not cam.is_running)
+    finally:
+        cam.shutdown()
+    assert FakeCapture.max_open == 1
+
+
+def test_stop_recording_switches_to_the_next_session_or_ignores_others() -> None:
+    cam = CameraStream(capture_factory=lambda _src: FakeCapture(), fps=0)
+    try:
+        cam.start_recording("session_a")
+        cam.start_recording("session_b")
+        cam.stop_recording("session_a")  # not the bound session: no change
+        assert cam.session_id == "session_b" and cam.recording
+        cam.stop_recording("session_b", next_session_id="session_a")
+        assert cam.session_id == "session_a" and cam.recording
+        assert cam.is_running
+    finally:
+        cam.shutdown()
+    assert not cam.recording
+    assert FakeCapture.max_open == 1
+    assert FakeCapture.open_now == 0
+
+
+def test_recording_keeps_retrying_a_camera_that_is_not_up_yet() -> None:
+    attempts: list[FakeCapture] = []
+
+    def factory(_src):
+        cap = FakeCapture(opened=len(attempts) >= 3)
+        attempts.append(cap)
+        return cap
+
+    cam = CameraStream(capture_factory=factory, fps=0, reopen_backoff_s=(0.01, 0.02))
+    try:
+        cam.start_recording("session_a")
+        sub, q = cam.subscribe()
+        _next_of(q, lambda i: isinstance(i, FrameResult))
+        assert len(attempts) >= 4
+        assert cam.last_error == ""
+        cam.unsubscribe(sub)
+    finally:
+        cam.shutdown()
+    assert FakeCapture.open_now == 0
+
+
+def test_start_listeners_run_on_every_loop_start() -> None:
+    starts: list[str] = []
+    cam = CameraStream(capture_factory=lambda _src: FakeCapture(), fps=0)
+    remove = cam.add_start_listener(lambda: starts.append(threading.current_thread().name))
+    cam.add_start_listener(lambda: (_ for _ in ()).throw(RuntimeError("ignored")))
+    try:
+        for expected in (1, 2):
+            sub, q = cam.subscribe()
+            # A frame from the previous loop may still arrive, so wait for
+            # the listener rather than for a frame.
+            assert _wait_until(lambda: len(starts) == expected)
+            _next_of(q, lambda i: isinstance(i, FrameResult))
+            cam.unsubscribe(sub)
+            assert _wait_until(lambda: not cam.is_running)
+        assert set(starts) == {"camera-detection"}
+        remove()
+        sub, q = cam.subscribe()
+        _next_of(q, lambda i: isinstance(i, FrameResult))
+        time.sleep(0.05)
+        cam.unsubscribe(sub)
+        assert len(starts) == 2
+    finally:
+        cam.shutdown()
+
+
+def test_shutdown_stops_a_recording_camera() -> None:
+    cam = CameraStream(capture_factory=lambda _src: FakeCapture(), fps=0)
+    cam.start_recording("session_a")
+    assert _wait_until(lambda: FakeCapture.open_now == 1)
+    cam.shutdown()
+    assert not cam.is_running and not cam.recording
+    assert FakeCapture.open_now == 0
