@@ -114,31 +114,3 @@ def ask(
     )
     return text
 
-
-def ask_stream(
-    user_message: str,
-    *,
-    context: str = "",
-    model: str = "",
-    max_tokens: int = 256,
-    temperature: float = 0.3,
-):
-    """Yield response chunks as they arrive (for streaming TTS)."""
-    client = _get_client()
-    try:
-        stream = client.chat.completions.create(
-            model=model or NVIDIA_MODEL,
-            messages=_messages(user_message, context),
-            max_tokens=max_tokens,
-            temperature=temperature,
-            stream=True,
-        )
-        for chunk in stream:
-            if not chunk.choices:
-                continue
-            delta = chunk.choices[0].delta
-            if delta.content:
-                yield delta.content
-    except Exception:
-        logger.exception("LLM stream failed")
-        yield "Sorry, I couldn't process that right now."

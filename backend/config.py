@@ -164,12 +164,6 @@ VISUAL_SEARCH_ENABLED: bool = os.getenv("AEROGRAPH_VISUAL_SEARCH", "1").strip().
     "0", "false", "no", "off",
 )
 
-# Pixels per meter approximation for displacement estimation.
-# Tunable — assumes a roughly 640px-wide frame from a phone camera a few meters
-# away. Adjust during demo calibration.
-PIXELS_PER_METER: float = 120.0
-
-
 # --- Live stream settings ---
 
 # Target frame rate for the detection loop.  On CPU-only with YOLO11n @

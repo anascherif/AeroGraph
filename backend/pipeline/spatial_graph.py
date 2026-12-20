@@ -367,9 +367,6 @@ class SpatialGraph:
             "scene_count": len(manifest["scenes"]),
         }
 
-    # Kept for callers written before ``summary`` was public.
-    _summary = summary
-
     # ------------------------------------------------------------------
     # Helpers (call with self._lock held where they touch active state)
     # ------------------------------------------------------------------
