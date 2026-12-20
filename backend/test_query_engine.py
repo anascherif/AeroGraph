@@ -258,3 +258,114 @@ def test_llm_empty_answer_falls_back(sg: SpatialGraph, monkeypatch: pytest.Monke
 def test_no_session(no_llm: None) -> None:
     engine = QueryEngine(object())
     assert engine.answer("where is my cup") == "No active session. Please start a session first."
+
+
+# --- phrasing table --------------------------------------------------------
+# Each row: question, expected intent, and the classes the object phrase must
+# resolve to ([] for things the detector honestly can't see). Questions with
+# intent None must reach the LLM instead of a wrong memory answer.
+
+_PHRASINGS = [
+    # objects the detector knows
+    ("Where is my cup?", "where", ["cup"]),
+    ("where's my phone", "where", ["cell phone"]),
+    ("where did I leave my phone yesterday", "where", ["cell phone"]),
+    ("where did I put my laptop this morning", "where", ["laptop"]),
+    ("Where is my phone, I can't find it", "where", ["cell phone"]),
+    ("where is my phone that I left in the kitchen", "where", ["cell phone"]),
+    ("Is there a chair near me?", "where", ["chair"]),
+    ("Is there a cup on the table?", "where", ["cup"]),
+    ("Where is the cup on the table?", "where", ["cup"]),
+    ("where is my cup now", "where", ["cup"]),
+    ("Have you seen my red coffee mugs?", "where", ["cup"]),
+    ("find me a chair please", "where", ["chair"]),
+    ("Can you find my bag?", "where", ["handbag", "backpack", "suitcase"]),
+    ("is there a glass of water", "where", ["cup"]),
+    ("where is the TV remote", "where", ["remote"]),
+    ("where is the bathroom", "where", ["toilet"]),
+    ("look for my umbrella", "where", ["umbrella"]),
+    ("where is my coffee", "where", ["cup"]),
+    ("are there any people here", "where", ["person"]),
+    ("is there anyone in the room", "where", ["person"]),
+    ("where's the nearest chair", "where", ["chair"]),
+    ("where is my pair of scissors", "where", ["scissors"]),
+    ("Are there chairs in the kitchen?", "where", ["chair"]),
+    ("did you see where I put my laptop", "where", ["laptop"]),
+    # everyday things the detector can't see: honest answer, no guessing
+    ("where are my glasses", "where", []),
+    ("where are my reading glasses", "where", []),
+    ("where are my keys", "where", []),
+    ("did you see where I put my keys", "where", []),
+    ("where's my wallet", "where", []),
+    ("Where's my phone charger?", "where", []),
+    ("where are the stairs", "where", []),
+    # the user's own surroundings
+    ("What's in front of me?", "around", None),
+    ("what's around me right now", "around", None),
+    ("tell me what's around me", "around", None),
+    ("what can you see", "around", None),
+    ("is there anything here", "around", None),
+    ("describe my surroundings", "around", None),
+    ("Where am I?", "around", None),
+    # everything else goes to the LLM
+    ("where can I sit", None, None),
+    ("is there a car coming", None, None),
+    ("Is there a bus coming?", None, None),
+    ("What's in front of the TV?", None, None),
+    ("what do you see on the table", None, None),
+    ("is there anything on the table", None, None),
+    ("What's on the table?", None, None),
+    ("where should I put my bag", None, None),
+    ("where did i leave it", None, None),
+    ("where is the dog", None, None),
+    ("what is the weather", None, None),
+    ("Is my mug still on the desk?", None, None),
+]
+
+
+@pytest.mark.parametrize("question,intent,classes", _PHRASINGS)
+def test_phrasing_table(question: str, intent: str | None, classes: list[str] | None) -> None:
+    got_intent, phrase = parse_intent(question)
+    assert got_intent == intent
+    if intent == "where":
+        assert resolve_classes(phrase) == classes
+    else:
+        assert phrase == ""
+
+
+def test_glasses_are_not_cups(sg: SpatialGraph, no_llm: None) -> None:
+    sid = _kitchen(sg)
+    answer = _engine(sg, T0 + 3).answer("where are my glasses", session_id=sid)
+    assert answer.startswith("I can't recognise glasses yet.")
+
+
+def test_object_on_furniture_answers_about_the_object(sg: SpatialGraph, no_llm: None) -> None:
+    sid = _kitchen(sg)
+    answer = _engine(sg, T0 + 3).answer("Is there a cup on the table?", session_id=sid)
+    assert answer.startswith("Your cup is at 2 o'clock")
+
+
+@pytest.mark.parametrize("question", ["where can I sit", "is there a car coming",
+                                      "What's in front of the TV?"])
+def test_open_questions_reach_the_llm(sg: SpatialGraph, monkeypatch: pytest.MonkeyPatch,
+                                      question: str) -> None:
+    sid = _kitchen(sg)
+    monkeypatch.setattr(qe, "llm_ask", lambda *_a, **_k: "From the LLM.")
+    res = _engine(sg, T0 + 3).answer_detailed(question, session_id=sid)
+    assert res == {"answer": "From the LLM.", "source": "llm", "intent": None}
+
+
+def test_offline_answers_stay_honest(sg: SpatialGraph, monkeypatch: pytest.MonkeyPatch) -> None:
+    sid = sg.start_session("lounge")["session_id"]
+    _feed(sg, sid, [_det("couch", 320, 300, 300, 200)], T0)
+
+    def failing(*_a, **_k):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(qe, "llm_ask", failing)
+    engine = _engine(sg, T0 + 3)
+    sit = engine.answer("where can I sit", session_id=sid)
+    assert sit.startswith("I'm offline right now, so this is from memory. The couch is at 12 o'clock")
+    dog = engine.answer("where is the dog", session_id=sid)
+    assert dog == ("I'm offline right now and can't find the dog from memory. "
+                   "I can find everyday things like cups, phones, bags, chairs and laptops.")
