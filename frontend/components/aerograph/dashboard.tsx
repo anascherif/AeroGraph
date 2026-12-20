@@ -18,6 +18,7 @@ import {
   isDashboardTab,
   panelHeadingId,
 } from "@/lib/aerograph/nav-context"
+import { SafetyProvider } from "@/lib/aerograph/safety-provider"
 import { SessionProvider } from "@/lib/aerograph/session-context"
 import { VoiceProvider } from "@/lib/aerograph/voice-context"
 import { ApiSettings } from "./api-settings"
@@ -26,6 +27,7 @@ import { HealthIndicator } from "./health-indicator"
 import { LivePanel } from "./live-panel"
 import { PanelHeader } from "./panel-header"
 import { QueryPanel } from "./query-panel"
+import { SafetyBanner } from "./safety-banner"
 import { SafetyPanel } from "./safety-panel"
 import { SearchPanel } from "./search-panel"
 import { SessionControl } from "./session-control"
@@ -43,15 +45,21 @@ const TABS: { value: DashboardTab; label: string; icon: typeof Radar }[] = [
   { value: "safety", label: "Safety", icon: ShieldCheck },
 ]
 
+// Provider order matters: the live stream reads the voice settings (to
+// mute obstacle alerts while recording) and the safety state (to keep quiet
+// while "Are you okay?" is asked). SafetyProvider is the only one in the
+// tree, so the banner and the Safety tab share one events socket.
 export function Dashboard() {
   return (
     <SessionProvider>
       <AnnouncerProvider>
-        <LiveStreamProvider>
-          <VoiceProvider>
-            <DashboardShell />
-          </VoiceProvider>
-        </LiveStreamProvider>
+        <VoiceProvider>
+          <SafetyProvider>
+            <LiveStreamProvider>
+              <DashboardShell />
+            </LiveStreamProvider>
+          </SafetyProvider>
+        </VoiceProvider>
       </AnnouncerProvider>
     </SessionProvider>
   )
@@ -127,6 +135,10 @@ function DashboardShell() {
       </header>
 
       <main id="main" tabIndex={-1} className="mx-auto max-w-7xl px-4 pb-16 pt-6 outline-none sm:px-6">
+        {/* A safety check must be seen and heard whichever tab is open. */}
+        <div className="mb-6 empty:hidden">
+          <SafetyBanner />
+        </div>
         <SessionControl />
 
         <Tabs
