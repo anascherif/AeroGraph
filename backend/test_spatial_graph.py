@@ -208,6 +208,7 @@ def test_sessions_left_recording_are_closed_at_startup(tmp_path: Path) -> None:
     crashed.add_detections(sid, [_det("cup")], (480, 640), timestamp=t0)
     crashed.add_detections(sid, [_det("cup")], (480, 640), timestamp=t0 + 5)  # closes scene 0
     empty = crashed.start_session("hall")
+    assert crashed.flush()
     # The process dies here without stopping either session.
 
     restarted = SpatialGraph(sessions_dir=tmp_path)
