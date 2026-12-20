@@ -11,6 +11,7 @@ import {
   getApiBase,
   getAuthToken,
   getDefaultBase,
+  isValidAccessToken,
   setApiBase,
   setAuthToken,
 } from "@/lib/aerograph/config"
@@ -30,6 +31,7 @@ export function ApiSettings() {
   const [token, setToken] = useState("")
   const [showToken, setShowToken] = useState(false)
   const [error, setError] = useState("")
+  const [tokenError, setTokenError] = useState("")
 
   useEffect(() => {
     if (open) {
@@ -37,6 +39,7 @@ export function ApiSettings() {
       setToken(getAuthToken())
       setShowToken(false)
       setError("")
+      setTokenError("")
     }
   }, [open])
 
@@ -45,6 +48,10 @@ export function ApiSettings() {
     const trimmed = base.trim()
     if (trimmed && !isHttpUrl(trimmed)) {
       setError("Enter a full address starting with http:// or https://")
+      return
+    }
+    if (!isValidAccessToken(token.trim())) {
+      setTokenError("The token can only use letters, digits and - _ . ~ characters, with no spaces.")
       return
     }
     setApiBase(trimmed)
@@ -111,9 +118,13 @@ export function ApiSettings() {
                 id="api-token"
                 type={showToken ? "text" : "password"}
                 value={token}
-                onChange={(e) => setToken(e.target.value)}
+                onChange={(e) => {
+                  setToken(e.target.value)
+                  setTokenError("")
+                }}
                 spellCheck={false}
                 autoComplete="off"
+                aria-invalid={Boolean(tokenError)}
                 aria-describedby="api-token-hint"
                 className="font-mono text-sm"
               />
@@ -128,8 +139,11 @@ export function ApiSettings() {
                 {showToken ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
               </Button>
             </div>
-            <p id="api-token-hint" className="text-sm text-muted-foreground">
-              Only needed if the server was started with an access token.
+            <p
+              id="api-token-hint"
+              className={tokenError ? "text-sm text-danger" : "text-sm text-muted-foreground"}
+            >
+              {tokenError || "Only needed if the server was started with an access token."}
             </p>
           </div>
 
