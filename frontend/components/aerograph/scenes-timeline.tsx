@@ -1,20 +1,20 @@
 "use client"
 
-import { Clapperboard, Clock } from "lucide-react"
-import { Badge } from "@/components/ui/badge"
+import { AlertTriangle, Clapperboard } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { formatDuration, formatTime } from "@/lib/aerograph/format"
 import { useSessionScenes } from "@/lib/aerograph/hooks"
-import { formatConfidence, formatDuration, formatTime } from "@/lib/aerograph/format"
 import { EmptyState } from "./empty-state"
 
-export function ScenesTimeline({ sessionId }: { sessionId: string }) {
-  const { data, error, isLoading } = useSessionScenes(sessionId)
+export function ScenesTimeline({ sessionId, live = false }: { sessionId: string; live?: boolean }) {
+  const { data, error, isLoading, mutate } = useSessionScenes(sessionId, live)
 
   if (isLoading) {
     return (
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-3" aria-busy="true" aria-label="Loading moments">
         {[0, 1, 2].map((i) => (
-          <Skeleton key={i} className="h-28 w-full rounded-xl" />
+          <Skeleton key={i} className="h-28 w-full rounded-2xl" />
         ))}
       </div>
     )
@@ -23,9 +23,12 @@ export function ScenesTimeline({ sessionId }: { sessionId: string }) {
   if (error) {
     return (
       <EmptyState
-        icon={Clapperboard}
-        title="Could not load scenes"
-        description={error.message ?? "The backend returned an error."}
+        icon={AlertTriangle}
+        tone="error"
+        level={4}
+        title="Couldn't load the moments"
+        description={error.message ?? "The server returned an error."}
+        action={<Button onClick={() => void mutate()}>Try again</Button>}
       />
     )
   }
@@ -35,68 +38,43 @@ export function ScenesTimeline({ sessionId }: { sessionId: string }) {
     return (
       <EmptyState
         icon={Clapperboard}
-        title="No scenes captured"
-        description="Scenes group co-occurring objects over a slice of time. They appear as the session progresses."
+        level={4}
+        title="No moments yet"
+        description="A moment is a few seconds of walking and what was seen during it. They appear as the session goes on."
       />
     )
   }
 
   return (
-    <ol className="relative flex flex-col gap-4 pl-6">
-      <span
-        className="absolute bottom-2 left-2 top-2 w-px bg-border"
-        aria-hidden
-      />
-      {scenes.map((scene) => {
-        const entries = Object.entries(scene.sightings)
+    <ol className="relative flex flex-col gap-4 pl-7">
+      <span className="absolute bottom-3 left-2.5 top-3 w-0.5 rounded bg-border" aria-hidden />
+      {scenes.map((scene, i) => {
+        const entries = Object.entries(scene.sightings).sort(
+          (a, b) => b[1].frame_count - a[1].frame_count,
+        )
         return (
           <li key={scene.index} className="relative">
             <span
-              className="absolute -left-[1.15rem] top-4 size-3 rounded-full border-2 border-background bg-primary"
+              className="absolute -left-[1.4rem] top-5 size-3.5 rounded-full border-2 border-background bg-primary"
               aria-hidden
             />
-            <div className="rounded-xl border border-border bg-card p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h4 className="flex items-center gap-2 font-bold">
-                  <Clapperboard className="size-4 text-primary" aria-hidden />
-                  Scene {scene.index}
+            <div className="rounded-2xl border border-border bg-card p-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h4 className="text-lg font-bold">
+                  {formatTime(scene.start)}
+                  <span className="sr-only">, moment {i + 1}</span>
                 </h4>
-                <div className="flex items-center gap-3 text-xs text-muted-foreground">
-                  <span className="flex items-center gap-1">
-                    <Clock className="size-3.5" aria-hidden />
-                    {formatTime(scene.start)}
-                  </span>
-                  <span className="font-mono">
-                    {formatDuration(scene.start, scene.end)}
-                  </span>
-                  <Badge variant="outline">persist {scene.persist_counter}</Badge>
-                </div>
+                <span className="text-sm text-muted-foreground">
+                  {formatDuration(scene.start, scene.end)}
+                </span>
               </div>
-              <div className="mt-3 flex flex-wrap gap-1.5">
+              <p className="mt-2 text-base">
                 {entries.length === 0 ? (
-                  <span className="text-sm text-muted-foreground">
-                    No sightings.
-                  </span>
+                  <span className="text-muted-foreground">Nothing recognised.</span>
                 ) : (
-                  entries
-                    .sort((a, b) => b[1].frame_count - a[1].frame_count)
-                    .map(([cls, s]) => (
-                      <Badge
-                        key={cls}
-                        variant="secondary"
-                        className="gap-1.5 capitalize"
-                        title={`${s.frame_count} frames · ${formatConfidence(
-                          s.avg_confidence,
-                        )} confidence`}
-                      >
-                        {cls}
-                        <span className="font-mono text-[10px] opacity-70">
-                          ×{s.frame_count}
-                        </span>
-                      </Badge>
-                    ))
+                  <span className="capitalize">{entries.map(([cls]) => cls).join(", ")}</span>
                 )}
-              </div>
+              </p>
             </div>
           </li>
         )

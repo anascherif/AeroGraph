@@ -121,4 +121,24 @@
     outline: 3px solid var(--ring);
     outline-offset: 2px;
   }
+  ::selection {
+    background: var(--primary);
+    color: var(--primary-foreground);
+  }
+  html {
+    scroll-padding-top: 6rem; /* keep focused items clear of the sticky header */
+  }
+}
+
+/* Honour the system "reduce motion" setting everywhere, including
+   third-party animations (toasts, popovers) we don't style directly. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
