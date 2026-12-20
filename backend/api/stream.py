@@ -5,6 +5,10 @@ GET /v1/session/{session_id}/snapshot  latest frame + detections
 
 Query params (WebSocket):
     include_frame=true   also send a base64 JPEG of each processed frame
+
+The camera itself runs while a session records (see the session API); a
+WebSocket only taps into it. Auth for the WebSocket is the router-level
+``require_auth`` dependency (``auth.<token>`` subprotocol).
 """
 
 from __future__ import annotations
@@ -16,9 +20,9 @@ import queue
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from starlette.concurrency import run_in_threadpool
 
-from backend.config import runtime
 from backend.pipeline import registry
 from backend.pipeline.camera_stream import FrameResult
+from backend.security import websocket_subprotocol
 
 logger = logging.getLogger("aerograph.api.stream")
 
@@ -45,7 +49,7 @@ async def session_stream(
     4009 (stopped). The connection is accepted first so the browser receives
     the close code instead of a failed handshake.
     """
-    await ws.accept()
+    await ws.accept(subprotocol=websocket_subprotocol(ws))
 
     sg = registry.spatial_graph
     if sg is None:
@@ -64,7 +68,6 @@ async def session_stream(
     cam = registry.get_camera_stream()
     cam.set_session(session_id)
     sub_id, sub_queue = cam.subscribe()
-    runtime.camera_streaming = True
     logger.info(
         "WS subscriber %d connected for session %s (include_frame=%s)",
         sub_id, session_id, include_frame,
@@ -100,7 +103,6 @@ async def session_stream(
     finally:
         watcher.cancel()
         cam.unsubscribe(sub_id)
-        runtime.camera_streaming = cam.subscriber_count > 0
         logger.info(
             "WS subscriber %d cleaned up (remaining: %d)", sub_id, cam.subscriber_count
         )
