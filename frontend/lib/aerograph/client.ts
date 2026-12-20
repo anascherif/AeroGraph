@@ -253,22 +253,6 @@ export const deleteSafetyContact = (id: string) =>
     { method: "DELETE" },
   )
 
-export const testSafetyAlert = () =>
-  request<{ triggered: boolean; state: SafetyMonitorState; incident_id?: string }>(
-    "/v1/safety/test_alert",
-    { method: "POST", body: "{}" },
-  )
-
-/**
- * Answer "I'm okay". With `incidentId`, the server cancels only that check
- * and answers 409 "That safety check already ended" if it is over.
- */
-export const cancelSafetyAlert = (incidentId?: string | null) =>
-  request<{ cancelled: boolean; state: SafetyMonitorState }>("/v1/safety/cancel", {
-    method: "POST",
-    body: JSON.stringify(incidentId ? { incident_id: incidentId } : {}),
-  })
-
 export interface VoiceAnswerResult {
   transcription: string
   classification: AnswerClassification

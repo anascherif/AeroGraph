@@ -61,7 +61,8 @@ CAMERA_REOPEN_BACKOFF_MAX_S: float = 8.0
 # --- Paths ---
 DATA_DIR: Path = PROJECT_ROOT / os.getenv("DATA_DIR", "data")
 MODELS_DIR: Path = PROJECT_ROOT / os.getenv("MODELS_DIR", "backend/models")
-CHROMA_PATH: Path = PROJECT_ROOT / os.getenv("CHROMA_PATH", "data/chroma")
+# Follows DATA_DIR unless set explicitly, so one variable moves all data.
+CHROMA_PATH: Path = PROJECT_ROOT / os.getenv("CHROMA_PATH", str(DATA_DIR / "chroma"))
 SAFETY_DIR: Path = DATA_DIR / "safety"
 
 

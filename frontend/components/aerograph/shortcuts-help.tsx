@@ -17,6 +17,11 @@ const SHORTCUTS: { keys: string[]; action: string; voice: boolean }[] = [
     voice: true,
   },
   {
+    keys: ["Alt", "O"],
+    action: "Answer \"I'm okay\" during a safety check.",
+    voice: false,
+  },
+  {
     keys: ["Esc"],
     action: "Stop reading an answer aloud, or cancel a recording. Safety prompts keep playing.",
     voice: false,

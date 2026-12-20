@@ -161,7 +161,9 @@ function StatusTab() {
                 ? "Live"
                 : connection === "unauthorized"
                   ? "Access denied"
-                  : reachable
+                  : connection === "unavailable"
+                    ? "Safety monitor not running"
+                    : reachable
                     ? "Updating every 2 s"
                     : "Offline"}
             </span>

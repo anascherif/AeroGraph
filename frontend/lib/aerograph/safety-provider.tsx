@@ -29,7 +29,7 @@ import {
   type SafetyOutcome,
   type SafetyStatusSnapshot,
 } from "./safety-events"
-import { speak, useTtsAvailable } from "./tts"
+import { speak, stopSpeaking, useTtsAvailable } from "./tts"
 
 const SPOKEN_PROMPT = "Are you okay? Say I'm okay, or press the button."
 
@@ -279,8 +279,16 @@ export function SafetyProvider({
     if (!speakPrompts || state !== "confirming" || !incidentId) return
     if (spokenFor.current === incidentId) return
     spokenFor.current = incidentId
-    speak(SPOKEN_PROMPT)
+    speak(SPOKEN_PROMPT, { level: "safety" })
   }, [speakPrompts, state, incidentId])
+
+  // Once the check is over, drop a prompt that is still queued (for example
+  // one held back while the microphone was recording).
+  const wasConfirming = useRef(false)
+  useEffect(() => {
+    if (wasConfirming.current && state !== "confirming") stopSpeaking("safety")
+    wasConfirming.current = state === "confirming"
+  }, [state])
 
   const sayOkay = useCallback(async () => {
     // Name the check the button was shown for, so a late press can never
