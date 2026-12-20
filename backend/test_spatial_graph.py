@@ -188,3 +188,73 @@ def test_load_rejects_unsafe_ids_even_inside_the_sessions_dir(tmp_path: Path) ->
     for bad in (".hidden", "a b", "x" * 65, "", "session_1.json", "..\\secret"):
         assert sg.get_manifest(bad) is None, bad
         assert sg.get_location_name(bad) == ""
+
+
+def test_stop_is_idempotent(tmp_path: Path) -> None:
+    sg = SpatialGraph(sessions_dir=tmp_path)
+    sid = sg.start_session("hall")["session_id"]
+    first = sg.stop_session(sid)
+    time.sleep(0.01)
+    again = sg.stop_session(sid)
+    assert again["stopped_at"] == first["stopped_at"]
+    assert SpatialGraph(sessions_dir=tmp_path).stop_session(sid)["stopped_at"] == first["stopped_at"]
+    assert sg.stop_session("session_missing") is None
+
+
+def test_sessions_left_recording_are_closed_at_startup(tmp_path: Path) -> None:
+    crashed = SpatialGraph(sessions_dir=tmp_path, scene_window_s=1.0)
+    sid = crashed.start_session("kitchen")["session_id"]
+    t0 = 1_700_000_000.0
+    crashed.add_detections(sid, [_det("cup")], (480, 640), timestamp=t0)
+    crashed.add_detections(sid, [_det("cup")], (480, 640), timestamp=t0 + 5)  # closes scene 0
+    empty = crashed.start_session("hall")
+    # The process dies here without stopping either session.
+
+    restarted = SpatialGraph(sessions_dir=tmp_path)
+    assert sorted(restarted.close_abandoned_sessions()) == sorted([sid, empty["session_id"]])
+    by_id = {s["session_id"]: s for s in restarted.list_sessions()}
+    assert by_id[sid]["stopped_at"] >= t0
+    assert by_id[empty["session_id"]]["stopped_at"] == empty["started_at"]
+    assert restarted.close_abandoned_sessions() == []
+
+
+def test_stop_all_saves_active_sessions(tmp_path: Path) -> None:
+    sg = SpatialGraph(sessions_dir=tmp_path)
+    sid = sg.start_session("kitchen")["session_id"]
+    sg.add_detections(sid, [_det("cup")], (480, 640), timestamp=1_700_000_000.0)
+    assert sg.stop_all() == [sid]
+    data = json.loads((tmp_path / f"{sid}.json").read_text())
+    assert data["stopped_at"] is not None
+    assert "cup" in data["scenes"][0]["sightings"]
+    assert sg.active_session_ids() == []
+
+
+def test_frames_within_a_scene_are_not_written_each_time(tmp_path: Path, monkeypatch) -> None:
+    sg = SpatialGraph(sessions_dir=tmp_path, scene_window_s=1.0)
+    sid = sg.start_session("kitchen")["session_id"]
+    writes: list[int] = []
+    original = sg._write
+    monkeypatch.setattr(sg, "_write", lambda snap, v: writes.append(len(snap["scenes"]))
+                        or original(snap, v))
+    t0 = 1_700_000_000.0
+    for i in range(100):
+        sg.add_detections(sid, [_det("cup")], (480, 640), timestamp=t0 + i * 0.01)
+    assert writes == []
+    # A gap closes the scene, which is saved straight away.
+    sg.add_detections(sid, [_det("chair")], (480, 640), timestamp=t0 + 10)
+    assert sg.flush()
+    assert writes == [2]
+    saved = json.loads((tmp_path / f"{sid}.json").read_text())
+    assert saved["scenes"][0]["sightings"]["cup"]["frame_count"] == 100
+
+
+def test_stale_snapshot_never_overwrites_a_newer_one(tmp_path: Path) -> None:
+    sg = SpatialGraph(sessions_dir=tmp_path)
+    sid = sg.start_session("kitchen")["session_id"]
+    with sg._lock:
+        old = sg._snapshot_locked(sg._active[sid])
+    sg.add_detections(sid, [_det("cup")], (480, 640), timestamp=1_700_000_000.0)
+    sg._persist(sg._active[sid])
+    sg._write(*old)
+    data = json.loads((tmp_path / f"{sid}.json").read_text())
+    assert data["scenes"], "the older, empty snapshot overwrote the newer one"
