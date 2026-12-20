@@ -63,22 +63,34 @@ export function LiveStreamProvider({ children }: { children: React.ReactNode }) 
   const speakAlerts = readAloud && canSpeak
   const alerts = useAnnouncements(frame, { speak: speakAlerts, hazardsOnly: confirming })
 
-  // Screen readers get every warning this page did not say aloud straight
-  // away (including those waiting for a recording to end), and normal
-  // alerts only when the page is not speaking them itself, so nothing
-  // routine is heard twice or recorded into a question.
+  // Screen readers get every warning this page did not say aloud, and
+  // normal alerts only when the page is not speaking them itself, so
+  // nothing routine is heard twice or recorded into a question. While the
+  // microphone records nothing is announced either (a screen reader would
+  // be picked up too): a warning the page will say after the recording is
+  // left to the page, and any other urgent one is announced once the
+  // recording ends.
   const latestAlert = alerts[0]
   const handledAlert = useRef(0)
+  const deferred = useRef<string[]>([])
   useEffect(() => {
     if (!latestAlert || latestAlert.id === handledAlert.current) return
     handledAlert.current = latestAlert.id
     if (latestAlert.spoken) return
     if (latestAlert.priority === "high") {
-      announce(latestAlert.text, { assertive: true })
+      if (!isRecording) announce(latestAlert.text, { assertive: true })
+      else if (!speakAlerts) deferred.current = [...deferred.current.slice(-2), latestAlert.text]
     } else if (!speakAlerts && !isRecording && !confirming) {
       announce(latestAlert.text)
     }
   }, [latestAlert, speakAlerts, isRecording, confirming, announce])
+
+  useEffect(() => {
+    if (isRecording || deferred.current.length === 0) return
+    const waiting = deferred.current
+    deferred.current = []
+    announce(waiting.join(" "), { assertive: true })
+  }, [isRecording, announce])
 
   // Tell screen-reader users about connection changes once, not per frame
   // or per retry. "Healthy" means frames are flowing: the server accepts
