@@ -1,0 +1,309 @@
+"""Small, dependency-free security helpers shared by the API routers.
+
+Everything here is deliberately boring:
+
+* ``require_auth`` / ``websocket_authorized`` — optional shared-token auth.
+  When ``AEROGRAPH_AUTH_TOKEN`` is empty (local development) every request
+  is allowed; when it is set, the token is compared in constant time.
+* ``validate_safe_id`` / ``SAFE_ID_PATTERN`` / ``safe_join`` — keep ids that
+  end up in file paths from escaping their directory.
+* ``read_upload_limited`` — read an ``UploadFile`` without letting a client
+  stream an unbounded body into memory.
+* ``RateLimiter`` — tiny per-key sliding window limiter.
+* ``mask_phone`` / ``redact_secrets`` — keep phone numbers and API tokens
+  out of logs and stored incident notes.
+* ``check_outbound_url`` — refuse non-http(s) URLs and flag non-loopback
+  targets for bridges that are meant to stay on this machine.
+"""
+
+from __future__ import annotations
+
+import collections
+import hmac
+import ipaddress
+import logging
+import re
+import threading
+import time
+from pathlib import Path
+from typing import Iterable, Optional
+from urllib.parse import urlsplit
+
+from fastapi import HTTPException, Request, UploadFile, WebSocket, WebSocketException
+from starlette.requests import HTTPConnection
+
+from backend import config
+
+logger = logging.getLogger("aerograph.security")
+
+
+# ---------------------------------------------------------------------------
+# Shared-token auth
+# ---------------------------------------------------------------------------
+# Browsers cannot set headers on a WebSocket handshake. Instead of putting the
+# token in the query string (which ends up in access logs), the frontend
+# offers two subprotocols: ``aerograph`` and ``auth.<token>``. The server
+# reads the token from the second one and accepts the connection with the
+# first, so the token itself is never echoed back.
+WS_SUBPROTOCOL = "aerograph"
+WS_AUTH_PREFIX = "auth."
+
+
+def configured_token() -> str:
+    """The shared API token, read at call time so tests can monkeypatch it."""
+    return config.AEROGRAPH_AUTH_TOKEN or ""
+
+
+def tokens_match(supplied: Optional[str], expected: str) -> bool:
+    """Constant-time comparison of two tokens (False if either is empty)."""
+    if not supplied or not expected:
+        return False
+    return hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
+
+
+def bearer_token(authorization: str) -> Optional[str]:
+    """Extract the token from an ``Authorization: Bearer <token>`` header."""
+    scheme, _, value = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not value.strip():
+        return None
+    return value.strip()
+
+
+async def require_auth(conn: HTTPConnection) -> None:
+    """FastAPI dependency: enforce the shared token when one is configured.
+
+    Works for HTTP routes (``Authorization: Bearer``) and, when attached at
+    router level, for WebSocket routes too (subprotocol or ``token`` query
+    parameter, see ``websocket_authorized``).
+    """
+    expected = configured_token()
+    if not expected:
+        return
+    if conn.scope.get("type") == "websocket":
+        if not websocket_authorized(conn):  # type: ignore[arg-type]
+            raise WebSocketException(code=4001, reason="unauthorized")
+        return
+    supplied = bearer_token(conn.headers.get("Authorization", ""))
+    if supplied is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Missing or invalid Authorization header. Expected: Bearer <token>",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if not tokens_match(supplied, expected):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid auth token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+def _offered_subprotocols(ws: HTTPConnection) -> list[str]:
+    raw = ws.headers.get("sec-websocket-protocol", "")
+    return [p.strip() for p in raw.split(",") if p.strip()]
+
+
+def websocket_subprotocol(ws: WebSocket) -> Optional[str]:
+    """The subprotocol to accept with, if the client offered ours."""
+    return WS_SUBPROTOCOL if WS_SUBPROTOCOL in _offered_subprotocols(ws) else None
+
+
+def websocket_authorized(ws: HTTPConnection) -> bool:
+    """True if the WebSocket handshake carries a valid token (or none is needed).
+
+    The token may arrive as an ``auth.<token>`` subprotocol (preferred) or,
+    for older clients, a ``token`` query parameter.
+    """
+    expected = configured_token()
+    if not expected:
+        return True
+    for proto in _offered_subprotocols(ws):
+        if proto.startswith(WS_AUTH_PREFIX):
+            if tokens_match(proto[len(WS_AUTH_PREFIX):], expected):
+                return True
+    return tokens_match(ws.query_params.get("token"), expected)
+
+
+# ---------------------------------------------------------------------------
+# Ids that become file names
+# ---------------------------------------------------------------------------
+SAFE_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+_SAFE_ID_RE = re.compile(SAFE_ID_PATTERN)
+
+
+def is_safe_id(value: object) -> bool:
+    return isinstance(value, str) and bool(_SAFE_ID_RE.fullmatch(value))
+
+
+def validate_safe_id(value: str, what: str = "id") -> str:
+    """Return ``value`` unchanged or raise HTTP 400.
+
+    Session, contact and incident ids are generated server-side as
+    ``<prefix>_<hex>``; anything with dots, slashes or other punctuation is
+    either a bug or a path-traversal attempt.
+    """
+    if not is_safe_id(value):
+        raise HTTPException(status_code=400, detail=f"Invalid {what}.")
+    return value
+
+
+def safe_join(base: Path, name: str) -> Path:
+    """Join ``name`` onto ``base`` and refuse anything that escapes ``base``."""
+    base_resolved = Path(base).resolve()
+    candidate = (base_resolved / name).resolve()
+    if candidate != base_resolved and base_resolved not in candidate.parents:
+        raise ValueError(f"path {name!r} escapes {base_resolved}")
+    return candidate
+
+
+# ---------------------------------------------------------------------------
+# Upload size limits
+# ---------------------------------------------------------------------------
+# A few seconds of speech is ~50-200 KB of webm/opus; a minute of WAV at
+# 16 kHz is ~2 MB. 10 MB leaves plenty of room without letting a client
+# park hundreds of megabytes in memory per request.
+DEFAULT_MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+_READ_CHUNK = 64 * 1024
+
+
+async def read_upload_limited(
+    upload: UploadFile, max_bytes: int = DEFAULT_MAX_UPLOAD_BYTES
+) -> bytes:
+    """Read an upload in chunks, raising HTTP 413 past ``max_bytes``."""
+    size_hint = getattr(upload, "size", None)
+    if isinstance(size_hint, int) and size_hint > max_bytes:
+        raise HTTPException(status_code=413, detail=_too_large(max_bytes))
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(_READ_CHUNK)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(status_code=413, detail=_too_large(max_bytes))
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _too_large(max_bytes: int) -> str:
+    return f"Upload too large (limit {max_bytes // 1024} KB)."
+
+
+# ---------------------------------------------------------------------------
+# Rate limiting
+# ---------------------------------------------------------------------------
+class RateLimiter:
+    """Per-key sliding-window limiter (in memory, single process)."""
+
+    def __init__(
+        self, max_requests: int = 20, window_s: float = 60.0, max_keys: int = 4096
+    ) -> None:
+        self._max = max_requests
+        self._window_s = window_s
+        self._max_keys = max_keys
+        self._hits: dict[str, collections.deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def check(self, key: str) -> None:
+        now = time.monotonic()
+        cutoff = now - self._window_s
+        with self._lock:
+            if key not in self._hits and len(self._hits) >= self._max_keys:
+                self._evict_idle(cutoff)
+            dq = self._hits.setdefault(key, collections.deque())
+            while dq and dq[0] < cutoff:
+                dq.popleft()
+            if len(dq) >= self._max:
+                raise HTTPException(
+                    status_code=429,
+                    detail=(
+                        f"Too many requests: at most {self._max} per "
+                        f"{self._window_s:.0f}s."
+                    ),
+                )
+            dq.append(now)
+
+    def _evict_idle(self, cutoff: float) -> None:
+        idle = [k for k, dq in self._hits.items() if not dq or dq[-1] < cutoff]
+        for k in idle:
+            del self._hits[k]
+        if len(self._hits) >= self._max_keys:
+            # Every key is busy; drop the oldest rather than grow without bound.
+            oldest = min(self._hits, key=lambda k: self._hits[k][-1])
+            del self._hits[oldest]
+
+
+def client_key(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+# ---------------------------------------------------------------------------
+# Log hygiene
+# ---------------------------------------------------------------------------
+def mask_phone(phone: str) -> str:
+    """``+216 25 123 456`` -> ``+*******456``. Keeps enough to tell numbers apart."""
+    digits = "".join(c for c in phone or "" if c.isdigit())
+    if not digits:
+        return ""
+    visible = digits[-3:] if len(digits) > 3 else ""
+    prefix = "+" if (phone or "").strip().startswith("+") else ""
+    return f"{prefix}{'*' * (len(digits) - len(visible))}{visible}"
+
+
+# Telegram bot tokens look like 123456789:AA...; they also appear inside the
+# Bot API URL (``/bot<token>/sendMessage``) that HTTP client errors print.
+_TELEGRAM_TOKEN_RE = re.compile(r"(?<![0-9])\d{6,12}:[A-Za-z0-9_-]{30,}")
+
+
+def _secret_values() -> Iterable[str]:
+    for name in (
+        "AEROGRAPH_AUTH_TOKEN",
+        "TELEGRAM_BOT_TOKEN",
+        "TWILIO_TOKEN",
+        "TWILIO_SID",
+        "WHATSAPP_BRIDGE_SECRET",
+        "NVIDIA_API_KEY",
+        "GROQ_API_KEY",
+    ):
+        value = getattr(config, name, "") or ""
+        if len(value) >= 8:
+            yield value
+
+
+def redact_secrets(text: str) -> str:
+    """Replace configured secrets and token-shaped strings with ``[redacted]``."""
+    if not text:
+        return text
+    for value in _secret_values():
+        text = text.replace(value, "[redacted]")
+    return _TELEGRAM_TOKEN_RE.sub("[redacted]", text)
+
+
+# ---------------------------------------------------------------------------
+# Outbound URLs (SSRF guard for configurable endpoints)
+# ---------------------------------------------------------------------------
+def is_loopback_url(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def check_outbound_url(url: str, *, require_loopback: bool = False) -> str:
+    """Validate a configured service URL and return it without a trailing slash.
+
+    Raises ValueError for anything that is not plain http(s) with a host, or
+    (with ``require_loopback``) for a host other than this machine.
+    """
+    parts = urlsplit(url or "")
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("URL must be http(s)://host[:port]")
+    if parts.username or parts.password:
+        raise ValueError("URL must not embed credentials")
+    if require_loopback and not is_loopback_url(url):
+        raise ValueError("URL must point at localhost / 127.0.0.1")
+    return url.rstrip("/")
