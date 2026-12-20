@@ -236,7 +236,9 @@ export function QueryPanel() {
             <Label htmlFor="read-aloud" className="block cursor-pointer text-base">
               Read answers aloud
               <span className="mt-1 block text-sm font-normal text-muted-foreground">
-                {canSpeak ? "Using this device's voice. Esc stops it." : "This browser can't speak."}
+                {canSpeak
+                  ? "Answers and obstacle alerts, in this device's voice. Esc stops it."
+                  : "This browser can't speak."}
               </span>
             </Label>
             <Switch

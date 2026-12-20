@@ -395,7 +395,7 @@ function AlertList({ alerts }: { alerts: ReceivedAnnouncement[] }) {
       <h4 className="text-base font-bold">Recent alerts</h4>
       {alerts.length === 0 ? (
         <p className="text-sm text-muted-foreground">
-          Obstacles in your way are read aloud here and on every tab.
+          Obstacles in your way are read aloud on every tab while &ldquo;Read answers aloud&rdquo; is on (Ask tab).
         </p>
       ) : (
         <ol className="flex flex-col gap-1.5">
