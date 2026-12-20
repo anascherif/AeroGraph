@@ -178,3 +178,13 @@ def test_load_rejects_path_traversal(tmp_path: Path) -> None:
     sg = SpatialGraph(sessions_dir=tmp_path / "sessions")
     (tmp_path / "secret.json").write_text("{}")
     assert sg.get_manifest("../secret") is None
+
+
+def test_load_rejects_unsafe_ids_even_inside_the_sessions_dir(tmp_path: Path) -> None:
+    sessions = tmp_path / "sessions"
+    sg = SpatialGraph(sessions_dir=sessions)
+    # A dot-file next to the real sessions must not be reachable by id.
+    (sessions / ".hidden.json").write_text("{}")
+    for bad in (".hidden", "a b", "x" * 65, "", "session_1.json", "..\\secret"):
+        assert sg.get_manifest(bad) is None, bad
+        assert sg.get_location_name(bad) == ""

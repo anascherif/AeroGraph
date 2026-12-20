@@ -48,6 +48,7 @@ from backend.config import (
     SCENE_WINDOW_S,
     SESSIONS_DIR,
 )
+from backend.security import is_safe_id
 
 logger = logging.getLogger("aerograph.spatial_graph")
 
@@ -412,8 +413,9 @@ class SpatialGraph:
             raise
 
     def _load(self, session_id: str) -> Optional[dict[str, Any]]:
-        # Session IDs come from URLs; refuse anything that is not a bare name.
-        if not session_id or "/" in session_id or "\\" in session_id or ".." in session_id:
+        # Session ids come from URLs and request bodies; anything that is not
+        # a plain generated id must never become part of a file path.
+        if not is_safe_id(session_id):
             return None
         path = self.sessions_dir / f"{session_id}.json"
         if not path.exists():
