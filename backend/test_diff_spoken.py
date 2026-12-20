@@ -232,3 +232,34 @@ def test_live_duplicate_classes_keep_closest_box(sg: SpatialGraph) -> None:
 
 def test_live_without_previous_session_returns_none(sg: SpatialGraph) -> None:
     assert TemporalDiff(sg).compare_live_to_location("nowhere", _live([])) is None
+
+
+def test_live_camera_turned_is_not_moved(sg: SpatialGraph) -> None:
+    _two_scene_reference(sg)
+    td = TemporalDiff(sg)
+    # Same room, nothing moved; the camera points further right, so every
+    # object sits about 20 % further left in the frame than last time.
+    snap = _live([_det("chair", 22, 300), _det("tv", 192, 200), _det("cup", 372, 300)])
+    result = td.compare_live_to_location("home", snap)
+    assert result["summary"]["moved"] == 0
+    assert result["spoken"].startswith("Nothing has changed")
+
+
+def test_live_reports_real_move_after_camera_turn(sg: SpatialGraph) -> None:
+    _two_scene_reference(sg)
+    td = TemporalDiff(sg)
+    # Camera turned (chair and tv shifted left by 128 px) and the cup was
+    # also carried from the right of the tv to its left.
+    snap = _live([_det("chair", 22, 300), _det("tv", 192, 200), _det("cup", 60, 300)])
+    result = td.compare_live_to_location("home", snap)
+    moved = [c["object"] for c in result["changes"] if c["status"] == "moved"]
+    assert moved == ["cup"]
+
+
+def test_live_without_visible_neighbours_is_never_moved(sg: SpatialGraph) -> None:
+    _two_scene_reference(sg)
+    # Only the cup is visible, far from where it was: we can't tell whether
+    # it moved or the camera turned.
+    snap = _live([_det("cup", 60, 300)])
+    result = TemporalDiff(sg).compare_live_to_location("home", snap)
+    assert result["summary"]["moved"] == 0
