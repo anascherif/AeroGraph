@@ -233,6 +233,44 @@ def test_llm_failure_falls_back_to_memory(sg: SpatialGraph, monkeypatch: pytest.
     assert res["answer"].startswith("I'm offline right now, so this is from memory. ")
 
 
+def test_llm_failures_log_one_short_warning_a_minute(
+    sg: SpatialGraph, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    sid = _kitchen(sg)
+
+    def no_key(*_a, **_k):
+        raise RuntimeError("NVIDIA_API_KEY is not set")
+
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(qe, "llm_ask", no_key)
+    monkeypatch.setattr(qe, "_last_llm_warning", float("-inf"))
+    monkeypatch.setattr(qe, "_monotonic", lambda: clock["now"])
+    engine = _engine(sg, T0 + 3)
+
+    def warnings() -> list[logging.LogRecord]:
+        return [r for r in caplog.records
+                if r.name == "aerograph.query_engine" and r.levelno >= logging.WARNING]
+
+    with caplog.at_level(logging.WARNING, logger="aerograph.query_engine"):
+        for _ in range(5):
+            assert engine.answer_detailed("Should I go left?", session_id=sid)["source"] == "memory"
+        assert len(warnings()) == 1
+        record = warnings()[0]
+        assert "NVIDIA_API_KEY is not set" in record.getMessage()
+        assert record.exc_info is None  # no traceback at WARNING level
+
+        clock["now"] += 61
+        engine.answer_detailed("Should I go left?", session_id=sid)
+        assert len(warnings()) == 2
+
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger="aerograph.query_engine"):
+        engine.answer_detailed("Should I go left?", session_id=sid)
+    assert any(r.exc_info for r in caplog.records if r.levelno == logging.DEBUG)
+
+
 def test_llm_timeout_falls_back_to_memory(sg: SpatialGraph, monkeypatch: pytest.MonkeyPatch) -> None:
     sid = _kitchen(sg)
 
