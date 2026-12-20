@@ -101,6 +101,14 @@ function focusUsesKey(target: EventTarget | null): boolean {
 
 let nextEntryId = 1
 
+/** What a recording is for, decided when it starts. */
+interface RecordingRoute {
+  /** The safety check that was asking when recording started. */
+  checkIncident: string | null
+  /** The alert whose follow-up could be requested when recording started. */
+  followUpIncident: string | null
+}
+
 /**
  * Asking questions, by text or voice, from anywhere in the dashboard. The
  * log and settings live here so the header microphone and the Ask tab share
@@ -110,9 +118,18 @@ let nextEntryId = 1
  *   Esc                                     stop speech, cancel recording
  * The voice shortcuts are left alone when the browser cannot record (for
  * example a page opened over plain http from another machine), so Space
- * still scrolls. While a safety check is asking "Are you okay?", a
- * recording is sent to the safety check as the spoken answer instead of
- * being asked as a question.
+ * still scrolls.
+ *
+ * Where a recording goes is decided by what was going on when it STARTED,
+ * so a question begun just before a safety check is still a question:
+ *   - started while "Are you okay?" was asking (and the same check is still
+ *     open when it ends): the spoken answer to the check;
+ *   - started after an alert, while "tell my contacts I'm okay" can be
+ *     said: sent to the safety monitor first, and asked as a question if
+ *     the words were not about the alert;
+ *   - anything else: a question.
+ * There is one recorder for the whole page; the safety banner's "Answer by
+ * voice" button uses it too, so two recordings can never answer at once.
  */
 export function VoiceProvider({ children }: { children: React.ReactNode }) {
   const { active } = useSession()
@@ -208,6 +225,22 @@ export function VoiceProvider({ children }: { children: React.ReactNode }) {
     [announce, deliver, fail, scope],
   )
 
+  const askHeard = useCallback(
+    async (question: string) => {
+      const res = await queryText(question, scope())
+      deliver({
+        id: nextEntryId++,
+        question,
+        answer: res.answer,
+        voice: true,
+        spokenOnServer: false,
+        source: res.source,
+        askedAt: Date.now(),
+      })
+    },
+    [deliver, scope],
+  )
+
   const answerSafetyCheck = useCallback(
     async (blob: Blob, answerByVoice: (audio: Blob) => Promise<VoiceAnswerResult>) => {
       announce("Sending your answer to the safety check", { assertive: true })
@@ -232,6 +265,32 @@ export function VoiceProvider({ children }: { children: React.ReactNode }) {
     [announce, fail],
   )
 
+  /**
+   * After an alert: send the recording to the safety monitor. Returns false
+   * when it should be asked as a question instead (the follow-up closed in
+   * the meantime); words that were not about the alert are asked here.
+   */
+  const answerFollowUp = useCallback(
+    async (blob: Blob, answerByVoice: (audio: Blob) => Promise<VoiceAnswerResult>) => {
+      setBusy(true)
+      try {
+        const result = await answerByVoice(blob)
+        if (!result.handled && result.transcription) {
+          announce("Thinking…")
+          await askHeard(result.transcription)
+        }
+        return true
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409) return false
+        fail(err, "Couldn't send what you said. Use the button on the safety banner instead.")
+        return true
+      } finally {
+        setBusy(false)
+      }
+    },
+    [announce, askHeard, fail],
+  )
+
   const finishRef = useRef<() => Promise<void>>(async () => {})
   const {
     isRecording,
@@ -249,10 +308,16 @@ export function VoiceProvider({ children }: { children: React.ReactNode }) {
   // the browser is still asking for microphone permission is not lost.
   const wantRecording = useRef(false)
   const recording = useRef(false)
+  const route = useRef<RecordingRoute>({ checkIncident: null, followUpIncident: null })
 
   const startVoice = useCallback(async () => {
     if (wantRecording.current || recording.current) return
     wantRecording.current = true
+    const { safety } = stateRef.current
+    route.current = {
+      checkIncident: safety?.state === "confirming" ? safety.incidentId : null,
+      followUpIncident: safety?.followUpOpen ? (safety.followUp?.incident_id ?? null) : null,
+    }
     try {
       await startRecorder()
     } catch (err) {
@@ -283,12 +348,30 @@ export function VoiceProvider({ children }: { children: React.ReactNode }) {
       announce("Nothing was recorded.", { assertive: true })
       return
     }
-    // "Help" or "I'm okay" must reach the safety check, not the question
-    // answering. The check is read when recording ends, so an answer that
-    // started as a question still counts.
+    // "Help" or "I'm okay" must reach the safety check that asked, and a
+    // question begun before a check must not answer it.
     const { safety } = stateRef.current
-    if (safety?.state === "confirming") {
-      await answerSafetyCheck(blob, safety.answerByVoice)
+    const { checkIncident, followUpIncident } = route.current
+    if (safety && checkIncident) {
+      if (safety.state === "confirming" && safety.incidentId === checkIncident) {
+        await answerSafetyCheck(blob, safety.answerByVoice)
+        return
+      }
+      // The check ended while recording. If it alerted the contacts, "I'm
+      // okay" still means something there; it is never a question.
+      if (safety.followUpOpen && safety.followUp?.incident_id === checkIncident) {
+        if (await answerFollowUp(blob, safety.answerByVoice)) return
+      }
+      announce("The safety check had already ended.", { assertive: true })
+      return
+    }
+    if (
+      safety &&
+      followUpIncident &&
+      safety.followUpOpen &&
+      safety.followUp?.incident_id === followUpIncident &&
+      (await answerFollowUp(blob, safety.answerByVoice))
+    ) {
       return
     }
     announce("Sending your question")
@@ -310,7 +393,7 @@ export function VoiceProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setBusy(false)
     }
-  }, [announce, answerSafetyCheck, deliver, fail, scope, stopRecorder])
+  }, [announce, answerFollowUp, answerSafetyCheck, deliver, fail, scope, stopRecorder])
 
   useEffect(() => {
     finishRef.current = finishVoice
@@ -432,6 +515,11 @@ export function VoiceProvider({ children }: { children: React.ReactNode }) {
   )
 
   return <VoiceContext.Provider value={value}>{children}</VoiceContext.Provider>
+}
+
+/** Voice state from the nearest VoiceProvider, or null outside one. */
+export function useOptionalVoice(): VoiceContextValue | null {
+  return useContext(VoiceContext)
 }
 
 export function useVoice(): VoiceContextValue {
