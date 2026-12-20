@@ -150,7 +150,7 @@ export function parseSafetyEvent(raw: string): SafetyEvent | null {
   return value as SafetyEvent
 }
 
-export const OUTCOME_LABELS: Record<SafetyOutcome, string> = {
+const OUTCOME_LABELS: Record<SafetyOutcome, string> = {
   in_progress: "In progress",
   cancelled_by_voice: "Cancelled by voice",
   cancelled_by_ui: "Cancelled with the button",

@@ -2,7 +2,7 @@
 
 import { createContext, useContext } from "react"
 
-export const DASHBOARD_TABS = [
+const DASHBOARD_TABS = [
   "live",
   "sessions",
   "compare",

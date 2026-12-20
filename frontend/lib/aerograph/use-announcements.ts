@@ -34,7 +34,7 @@ function isAnnouncement(value: unknown): value is AnnounceEvent {
  * Pull alerts out of a stream message: a frame's `events` list (or an
  * `announcements` list), a single alert, or a plain array of alerts.
  */
-export function extractAnnouncements(message: unknown): AnnounceEvent[] {
+function extractAnnouncements(message: unknown): AnnounceEvent[] {
   if (!message) return []
   if (Array.isArray(message)) return message.filter(isAnnouncement)
   if (isAnnouncement(message)) return [message]

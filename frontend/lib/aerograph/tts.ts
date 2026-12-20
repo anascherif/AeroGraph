@@ -11,16 +11,6 @@ export function speak(text: string) {
   window.speechSynthesis.speak(utter)
 }
 
-export function speakSequence(lines: string[]) {
-  if (typeof window === "undefined" || !("speechSynthesis" in window)) return
-  window.speechSynthesis.cancel()
-  for (const line of lines) {
-    const utter = new SpeechSynthesisUtterance(line)
-    utter.rate = 1
-    window.speechSynthesis.speak(utter)
-  }
-}
-
 export function stopSpeaking() {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return
   window.speechSynthesis.cancel()

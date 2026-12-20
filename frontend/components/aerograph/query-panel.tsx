@@ -174,7 +174,7 @@ export function QueryPanel() {
                         ) : (
                           <Brain className="size-4" aria-hidden />
                         )}
-                        {e.source === "memory" ? "From memory" : "AI answer"}
+                        {e.source === "memory" ? "From memory" : "From the language model"}
                       </span>
                     )}
                     {e.spokenOnServer && (

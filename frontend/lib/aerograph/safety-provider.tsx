@@ -31,7 +31,7 @@ import {
 } from "./safety-events"
 import { speak } from "./tts"
 
-export const SPOKEN_PROMPT = "Are you okay? Say I'm okay, or press the button."
+const SPOKEN_PROMPT = "Are you okay? Say I'm okay, or press the button."
 
 export type SafetyActivity =
   | { kind: "escalating"; incidentId: string; contactsCount: number }

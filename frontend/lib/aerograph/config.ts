@@ -14,9 +14,9 @@ const BASE_KEY = "aerograph:base-url"
 const TOKEN_KEY = "aerograph:auth-token"
 
 /** Fired on window whenever the API base URL changes. */
-export const BASE_URL_CHANGED_EVENT = "aerograph:base-url-changed"
+const BASE_URL_CHANGED_EVENT = "aerograph:base-url-changed"
 /** Fired on window whenever the auth token changes. */
-export const AUTH_TOKEN_CHANGED_EVENT = "aerograph:auth-token-changed"
+const AUTH_TOKEN_CHANGED_EVENT = "aerograph:auth-token-changed"
 
 function readStorage(key: string): string | null {
   if (typeof window === "undefined") return null
@@ -52,7 +52,7 @@ export function setApiBase(url: string) {
 }
 
 /** ws:// or wss:// origin matching the REST base, for WebSocket endpoints. */
-export function getWsBase(): string {
+function getWsBase(): string {
   return getApiBase().replace(/^http/, "ws")
 }
 
@@ -67,7 +67,7 @@ export function setAuthToken(token: string) {
 }
 
 /** Build a WebSocket URL for `path` (e.g. "/v1/session/x/stream"). */
-export function buildWsUrl(
+function buildWsUrl(
   path: string,
   params: Record<string, string | number | boolean> = {},
 ): string {
@@ -91,7 +91,7 @@ export function isValidAccessToken(token: string): boolean {
  * so the token travels as `auth.<token>` next to `aerograph`, which the
  * server echoes back.
  */
-export function wsProtocols(token: string = getAuthToken()): string[] | undefined {
+function wsProtocols(token: string = getAuthToken()): string[] | undefined {
   return token ? ["aerograph", `auth.${token}`] : undefined
 }
 

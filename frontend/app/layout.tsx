@@ -19,7 +19,7 @@ export const metadata: Metadata = {
   description:
     'A spatial-temporal memory engine for visually impaired navigation: live object detection, environment change detection, and natural-language spatial recall.',
   icons: {
-    icon: '/favicon.ico',
+    icon: [{ url: '/favicon.ico', sizes: '16x16' }, { url: '/icon.png', sizes: '512x512' }],
     apple: '/apple-icon.png',
   },
 }

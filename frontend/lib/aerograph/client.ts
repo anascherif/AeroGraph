@@ -60,7 +60,7 @@ function describeIssue(issue: ValidationIssue): string {
 }
 
 /** Readable text for an error response's `detail`. */
-export function describeErrorDetail(status: number, detail: unknown): string {
+function describeErrorDetail(status: number, detail: unknown): string {
   // The size limit is the only 413 a client can hit, and its own text
   // ("file is too large") does not say what to do about it.
   if (status === 413) return "Recording too long. Try a shorter one."
