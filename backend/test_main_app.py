@@ -1,0 +1,254 @@
+"""App wiring: startup without heavy packages, auth on every router, the
+recording-driven camera, hazard announcements in frame events, CORS and a
+/health that leaks nothing."""
+
+from __future__ import annotations
+
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from backend import config
+from backend.pipeline import registry, tts_engine
+from backend.pipeline.camera_stream import CameraStream
+from backend.test_camera_stream import FakeCapture
+
+TOKEN = "integration-token-0123456789"
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+
+
+class ChairDetector:
+    """Always sees a chair filling the middle of the frame."""
+
+    def detect(self, frame):
+        h, w = frame.shape[:2]
+        return [{
+            "class": "chair",
+            "confidence": 0.9,
+            "bbox": [w * 0.3, h * 0.1, w * 0.7, h * 0.99],
+            "centroid": [w * 0.5, h * 0.55],
+        }]
+
+
+@pytest.fixture()
+def app_env(tmp_path, monkeypatch):
+    from backend import main
+
+    monkeypatch.setattr(main, "ensure_dirs", lambda: None)
+    monkeypatch.setattr(main, "SESSIONS_DIR", tmp_path)
+    monkeypatch.setattr(main, "_init_safety", lambda: None)
+    monkeypatch.setattr(main, "VISUAL_SEARCH_ENABLED", False)
+    for name in ("spatial_graph", "detector", "keyframe_index", "safety_monitor"):
+        monkeypatch.setattr(registry, name, None)
+    cam = CameraStream(capture_factory=lambda _src: FakeCapture(), fps=0)
+    monkeypatch.setattr(registry, "camera_stream", cam)
+    monkeypatch.setattr(config, "AEROGRAPH_AUTH_TOKEN", "")
+    FakeCapture.open_now = 0
+    FakeCapture.max_open = 0
+    yield main, cam
+    cam.shutdown()
+
+
+def _wait_until(predicate, timeout: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
+def test_app_starts_and_reports_health(app_env) -> None:
+    main, _ = app_env
+    with TestClient(main.app) as client:
+        r = client.get("/health")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["status"] == "ok"
+        assert body["spatial_graph_ready"] is True
+        assert body["visual_search_status"].startswith("disabled")
+        assert body["camera_streaming"] is False
+
+        started = client.post("/v1/session/start", json={"location_name": "kitchen"})
+        assert started.status_code == 200
+        sessions = client.get("/v1/sessions").json()["sessions"]
+        assert sessions[0]["session_id"] == started.json()["session_id"]
+
+
+def test_health_is_open_and_leaks_no_secrets(app_env, monkeypatch) -> None:
+    main, _ = app_env
+    monkeypatch.setattr(config, "AEROGRAPH_AUTH_TOKEN", TOKEN)
+    monkeypatch.setattr(config, "TELEGRAM_BOT_TOKEN", "123456789:telegram-secret-value-abcdefghij")
+    monkeypatch.setattr(config, "WHATSAPP_BRIDGE_SECRET", "bridge-secret-value")
+    with TestClient(main.app) as client:
+        r = client.get("/health")
+        assert r.status_code == 200
+        for secret in (TOKEN, "telegram-secret-value", "bridge-secret-value", "sessions"):
+            assert secret not in r.text
+        assert all(isinstance(v, (bool, str)) for v in r.json().values())
+
+
+def test_every_router_requires_the_token_when_set(app_env, monkeypatch) -> None:
+    main, _ = app_env
+    monkeypatch.setattr(config, "AEROGRAPH_AUTH_TOKEN", TOKEN)
+    with TestClient(main.app) as client:
+        for method, path, kwargs in [
+            ("get", "/v1/sessions", {}),
+            ("post", "/v1/session/start", {"json": {"location_name": "x"}}),
+            ("post", "/v1/query", {"json": {"question": "where is my cup"}}),
+            ("post", "/v1/diff/compare", {"json": {"reference_session_id": "a",
+                                                   "current_session_id": "b"}}),
+            ("get", "/v1/session/session_x/snapshot", {}),
+            ("get", "/v1/safety/contacts", {}),
+        ]:
+            r = getattr(client, method)(path, **kwargs)
+            assert r.status_code == 401, path
+        assert client.get("/v1/sessions", headers=AUTH).status_code == 200
+        # The token is never accepted from the URL.
+        assert client.get(f"/v1/sessions?token={TOKEN}").status_code == 401
+
+
+def test_stream_websocket_auth_contract(app_env, monkeypatch) -> None:
+    main, _ = app_env
+    monkeypatch.setattr(config, "AEROGRAPH_AUTH_TOKEN", TOKEN)
+    with TestClient(main.app) as client:
+        sid = client.post(
+            "/v1/session/start", json={"location_name": "hall"}, headers=AUTH
+        ).json()["session_id"]
+        path = f"/v1/session/{sid}/stream"
+
+        for url, kwargs in [
+            (path, {}),
+            (path, {"subprotocols": ["aerograph", "auth.wrong"]}),
+            (f"{path}?token={TOKEN}", {}),
+        ]:
+            with client.websocket_connect(url, **kwargs) as ws:
+                with pytest.raises(WebSocketDisconnect) as exc:
+                    ws.receive_json()
+            assert exc.value.code == 4401, url
+
+        with client.websocket_connect(path, subprotocols=["aerograph", f"auth.{TOKEN}"]) as ws:
+            assert ws.accepted_subprotocol == "aerograph"
+            assert ws.receive_json()["type"] == "status"
+            msg = ws.receive_json()
+            while msg["type"] == "camera":  # state change racing the first frame
+                msg = ws.receive_json()
+            assert msg["type"] == "frame"
+
+
+def test_camera_runs_while_a_session_records(app_env) -> None:
+    main, cam = app_env
+    with TestClient(main.app) as client:
+        a = client.post("/v1/session/start", json={"location_name": "kitchen"}).json()
+        assert cam.recording and cam.session_id == a["session_id"]
+        # Frames flow with no WebSocket client connected.
+        assert _wait_until(lambda: cam.get_live_snapshot() is not None)
+        assert cam.subscriber_count == 0
+        assert client.get("/health").json()["camera_streaming"] is True
+
+        b = client.post("/v1/session/start", json={"location_name": "hall"}).json()
+        assert cam.session_id == b["session_id"]
+        # Stopping the newest session hands the camera back to the other one.
+        assert client.post(f"/v1/session/{b['session_id']}/stop").status_code == 200
+        assert cam.session_id == a["session_id"] and cam.recording
+
+        assert client.post(f"/v1/session/{a['session_id']}/stop").status_code == 200
+        assert not cam.recording
+        assert _wait_until(lambda: not cam.is_running)
+        assert client.get("/health").json()["camera_streaming"] is False
+    assert FakeCapture.max_open == 1
+    assert FakeCapture.open_now == 0
+
+
+def test_bad_session_ids_are_rejected(app_env) -> None:
+    main, _ = app_env
+    with TestClient(main.app) as client:
+        assert client.post("/v1/session/bad.id/stop").status_code == 400
+        assert client.get("/v1/session/a%20b/objects").status_code == 400
+
+
+@pytest.mark.parametrize("server_speech", [False, True])
+def test_hazard_announcements_reach_frame_events(app_env, monkeypatch, server_speech) -> None:
+    main, _ = app_env
+    monkeypatch.setattr(registry, "detector", ChairDetector())
+    monkeypatch.setattr(main, "SERVER_SPEECH", server_speech)
+    spoken: list = []
+    monkeypatch.setattr(
+        tts_engine, "speak_async", lambda text, priority=False: spoken.append((text, priority))
+    )
+    with TestClient(main.app) as client:
+        sid = client.post("/v1/session/start", json={"location_name": "hall"}).json()["session_id"]
+        with client.websocket_connect(
+            f"/v1/session/{sid}/stream", subprotocols=["aerograph"]
+        ) as ws:
+            assert ws.receive_json()["type"] == "status"
+            events: list = []
+            for _ in range(300):
+                msg = ws.receive_json()
+                if msg.get("type") == "frame" and msg.get("events"):
+                    events = msg["events"]
+                    break
+    assert events, "no announce event arrived"
+    event = events[0]
+    assert event["type"] == "announce"
+    assert event["class"] == "chair"
+    assert event["priority"] == "high"
+    assert event["text"] == "Chair ahead, within reach"
+    assert (event["distance"], event["side"], event["clock"]) == ("within_reach", "ahead", 12)
+    assert isinstance(event["timestamp"], float)
+    if server_speech:
+        assert (event["text"], "hazard") in spoken
+    else:
+        assert spoken == []
+
+
+def test_cors_allows_only_configured_origins(app_env) -> None:
+    main, _ = app_env
+    with TestClient(main.app) as client:
+        ok = client.options("/v1/sessions", headers={
+            "Origin": "http://localhost:3000",
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "authorization",
+        })
+        assert ok.headers.get("access-control-allow-origin") == "http://localhost:3000"
+        assert "access-control-allow-credentials" not in ok.headers
+        bad = client.options("/v1/sessions", headers={
+            "Origin": "https://evil.example",
+            "Access-Control-Request-Method": "GET",
+        })
+        assert "access-control-allow-origin" not in bad.headers
+
+
+def test_csv_env_parsing(monkeypatch) -> None:
+    monkeypatch.setenv("AEROGRAPH_TEST_ORIGINS", " http://phone.local:3000 ,http://10.0.0.5:3000,")
+    assert config._csv_env("AEROGRAPH_TEST_ORIGINS", "x") == [
+        "http://phone.local:3000",
+        "http://10.0.0.5:3000",
+    ]
+    monkeypatch.delenv("AEROGRAPH_TEST_ORIGINS")
+    assert config._csv_env("AEROGRAPH_TEST_ORIGINS", "a,b") == ["a", "b"]
+
+
+def test_shutdown_stops_sessions_and_startup_closes_abandoned_ones(app_env, tmp_path) -> None:
+    import json
+
+    from backend.pipeline.spatial_graph import SpatialGraph
+
+    main, _ = app_env
+    # A session a killed server left recording.
+    crashed = SpatialGraph(sessions_dir=tmp_path).start_session("attic")["session_id"]
+    with TestClient(main.app) as client:
+        by_id = {s["session_id"]: s for s in client.get("/v1/sessions").json()["sessions"]}
+        assert by_id[crashed]["stopped_at"] is not None
+        sid = client.post("/v1/session/start", json={"location_name": "kitchen"}).json()[
+            "session_id"]
+    saved = json.loads((tmp_path / f"{sid}.json").read_text())
+    assert saved["stopped_at"] is not None
+
+
+def test_chroma_ready_is_false_without_visual_search(app_env) -> None:
+    main, _ = app_env
+    with TestClient(main.app) as client:
+        assert client.get("/health").json()["chroma_ready"] is False

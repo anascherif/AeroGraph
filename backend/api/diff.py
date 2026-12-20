@@ -4,15 +4,22 @@ POST /v1/diff/compare    — diff two explicit sessions
 POST /v1/diff/location   — diff by location (auto-finds the previous session)
 POST /v1/diff/live       — diff the live camera snapshot vs the last visit
                             at the same location (or an explicit location)
+
+Every response carries ``spoken``: a short, hazards-first summary ready to
+be read aloud.
 """
 
 from __future__ import annotations
+
+import time
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from backend.pipeline import registry
+from backend.pipeline.camera_stream import LIVE_MAX_AGE_S
 from backend.pipeline.temporal_diff import TemporalDiff
+from backend.security import validate_safe_id
 
 router = APIRouter(prefix="/v1", tags=["diff"])
 
@@ -20,18 +27,21 @@ router = APIRouter(prefix="/v1", tags=["diff"])
 # ---------------------------------------------------------------------------
 # Request / response models
 # ---------------------------------------------------------------------------
+# Session ids become file names in the spatial graph, so each endpoint
+# rejects anything other than a generated id with a 400.
 class DiffCompareRequest(BaseModel):
     reference_session_id: str = Field(..., min_length=1)
     current_session_id: str = Field(..., min_length=1)
 
 
 class DiffLocationRequest(BaseModel):
-    location_name: str = Field(..., min_length=1)
+    location_name: str = Field(..., min_length=1, max_length=128)
     current_session_id: str = Field(..., min_length=1)
 
 
 class DiffLiveRequest(BaseModel):
-    location_name: str = Field(..., min_length=1)
+    location_name: str = Field(..., min_length=1, max_length=128)
+    # Empty means the session the camera is recording.
     session_id: str = Field(default="")
 
 
@@ -42,6 +52,11 @@ class DiffResponse(BaseModel):
     changes: list[dict]
     summary: dict
     live: bool | None = None
+    # Remembered objects outside the current camera view (live diff only).
+    # They are neither missing nor spoken.
+    not_in_view: list[str] = Field(default_factory=list)
+    # Short summary for text-to-speech, hazards first.
+    spoken: str = ""
 
 
 def _get_diff() -> TemporalDiff:
@@ -50,6 +65,8 @@ def _get_diff() -> TemporalDiff:
 
 @router.post("/diff/compare", response_model=DiffResponse)
 def diff_compare(body: DiffCompareRequest) -> DiffResponse:
+    validate_safe_id(body.reference_session_id, "reference_session_id")
+    validate_safe_id(body.current_session_id, "current_session_id")
     diff = _get_diff()
     result = diff.compare(body.reference_session_id, body.current_session_id)
     if result is None:
@@ -63,6 +80,7 @@ def diff_compare(body: DiffCompareRequest) -> DiffResponse:
 
 @router.post("/diff/location", response_model=DiffResponse)
 def diff_location(body: DiffLocationRequest) -> DiffResponse:
+    validate_safe_id(body.current_session_id, "current_session_id")
     diff = _get_diff()
     result = diff.compare_by_location(body.location_name, body.current_session_id)
     if result is None:
@@ -80,17 +98,19 @@ def diff_live(body: DiffLiveRequest) -> DiffResponse:
     ``location_name``.
 
     Requires:
-      * the camera stream has produced at least one frame
+      * the camera is running and produced a frame in the last few seconds
+        (503 otherwise)
       * at least one previous *stopped* session exists at ``location_name``
     """
-    cam = registry.get_camera_stream()
-    if cam is None:
-        raise HTTPException(status_code=503, detail="Camera stream not initialised.")
-    snap = cam.get_live_snapshot()
-    if snap is None:
+    if body.session_id:
+        validate_safe_id(body.session_id, "session_id")
+    cam = registry.camera_stream
+    snap = cam.get_live_snapshot() if cam is not None and cam.is_running else None
+    if snap is None or time.time() - float(snap.get("timestamp") or 0.0) > LIVE_MAX_AGE_S:
+        # An old frame would describe the room as it was, not as it is.
         raise HTTPException(
             status_code=503,
-            detail="Live camera has not produced any frames yet. "
+            detail="The camera is not sending frames right now. "
                    "Start a session and let the camera run for a moment.",
         )
 

@@ -1,4 +1,3 @@
-import { Analytics } from '@vercel/analytics/next'
 import type { Metadata, Viewport } from 'next'
 import { Atkinson_Hyperlegible, Geist_Mono } from 'next/font/google'
 import { Toaster } from '@/components/ui/sonner'
@@ -20,7 +19,7 @@ export const metadata: Metadata = {
   description:
     'A spatial-temporal memory engine for visually impaired navigation: live object detection, environment change detection, and natural-language spatial recall.',
   icons: {
-    icon: '/favicon.ico',
+    icon: [{ url: '/favicon.ico', sizes: '16x16' }, { url: '/icon.png', sizes: '512x512' }],
     apple: '/apple-icon.png',
   },
 }
@@ -42,7 +41,6 @@ export default function RootLayout({
       <body className="bg-background font-sans antialiased">
         {children}
         <Toaster position="top-center" richColors />
-        {process.env.NODE_ENV === 'production' && <Analytics />}
       </body>
     </html>
   )

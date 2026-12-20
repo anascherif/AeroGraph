@@ -1,12 +1,9 @@
-"""Twilio notifier — outbound voice call, env-guarded.
+"""Twilio notifier — optional outbound voice call.
 
-This is the only paid/free-trial tier. It is only enabled when TWILIO_SID,
-TWILIO_TOKEN, and TWILIO_FROM are all set in the environment. Otherwise
-**it runs in dry-run mode**: it logs the call it would have made and returns
-SendResult(success=True, detail="dry-run: TWILIO_* not set"). Dry-run is
-intentionally reported as success=True so the dashboard doesn't show a
-perpetual red "twilio failed" badge on every escalation in deployments that
-never intend to use Twilio (the common case).
+This is the only paid channel and it is off by default. It is used only when
+TWILIO_SID, TWILIO_TOKEN and TWILIO_FROM are all set. Otherwise each opted-in
+contact gets a ``skipped`` SendResult: it is not a delivery (so an incident
+is never marked as sent because of it) and not a failure either.
 
 When enabled, for each opted-in contact it places a real voice call that
 reads a TTS message to the callee using the TwiML <Say> verb. The call
@@ -24,12 +21,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from xml.sax.saxutils import escape
 
 from backend.config import TWILIO_FROM, TWILIO_SID, TWILIO_TOKEN
 from backend.notifiers.base import (
     AlertPayload, Contact, SendResult, filter_contacts_for_channel,
 )
+from backend.security import redact_secrets
 
 logger = logging.getLogger("aerograph.notifier.twilio")
 
@@ -50,6 +48,9 @@ class TwilioNotifier:
 
     name = "twilio"
 
+    def follow_up_ready(self) -> bool:
+        return False
+
     async def send(
         self,
         contacts: list[Contact],
@@ -57,20 +58,27 @@ class TwilioNotifier:
     ) -> list[SendResult]:
         targets = filter_contacts_for_channel(contacts, "call")
 
-        # Dry-run when not configured. Reported as success=True with a
-        # descriptive detail so the dashboard's per-channel status doesn't
-        # show perpetual red badges for a channel that was never opted-in.
-        if not _is_configured():
-            logger.warning(
-                "TwilioNotifier: dry-run (TWILIO_* not set). Would have called "
-                "%d contact(s) with payload %s",
-                len(targets), payload.incident_id,
-            )
+        if payload.is_follow_up:
+            # A second phone call to say "never mind" would alarm more than
+            # it reassures; text channels carry the update.
             return [
                 SendResult(
-                    notifier=self.name, contact_id=c.id,
-                    success=True,
-                    detail="dry-run: TWILIO_* env not set",
+                    notifier=self.name, contact_id=c.id, success=False,
+                    skipped=True, detail="no follow-up calls",
+                )
+                for c in targets
+            ]
+
+        if not _is_configured():
+            if targets:
+                logger.info(
+                    "TwilioNotifier: not configured; skipping %d call(s) for %s",
+                    len(targets), payload.incident_id,
+                )
+            return [
+                SendResult(
+                    notifier=self.name, contact_id=c.id, success=False,
+                    skipped=True, detail="voice calls not configured",
                 )
                 for c in targets
             ]
@@ -115,41 +123,28 @@ class TwilioNotifier:
                     detail=f"call_sid={call.sid}" if call.sid else "no sid returned",
                 )
             except Exception as e:
-                logger.warning("TwilioNotifier: call failed for %s: %s", c.id, e)
+                message = redact_secrets(f"{type(e).__name__}: {e}")
+                logger.warning("TwilioNotifier: call failed for %s: %s", c.id, message)
                 return SendResult(
                     notifier=self.name, contact_id=c.id,
-                    success=False,
-                    detail=f"exception: {type(e).__name__}: {e}",
+                    success=False, detail=message[:200],
                 )
 
-        # Parallelise calls — same pattern NotifierBus uses across notifiers.
-        return await asyncio.gather(*(_call_one(c) for c in targets))
+        return list(await asyncio.gather(*(_call_one(c) for c in targets)))
 
     @staticmethod
     def _build_twiml(payload: AlertPayload) -> str:
-        """TwiML using <Say> for the spoken message.
+        """TwiML that reads the alert twice and hangs up.
 
-        No <Gather> is used because AeroGraph does not expose a Twilio
-        callback URL publicly (the system runs locally during the hack).
-        The call simply announces the alert and hangs up. Stops require
-        the recipient to use the dashboard (not actionable from DTMF).
+        There is no <Gather>: AeroGraph runs locally and exposes no public
+        callback URL, so the call can only inform, not take input.
         """
-        user = payload.user_name or "the user"
-        loc = payload.location_name or "an unknown location"
-        msg = (
-            f"Hello. This is AeroGraph, the safety system for {user}. "
-            f"We have not received a response from them in the last 30 seconds "
-            f"and a possible fall was detected at {loc}. "
-            f"Please try to reach them. The alert will not be repeated "
-            f"automatically. Goodbye."
-        )
-        # Escape XML-special chars so the TwiML stays well-formed.
-        msg = (msg.replace("&", "&amp;")
-                  .replace("<", "&lt;")
-                  .replace(">", "&gt;"))
+        msg = escape(payload.spoken_text())
         return (
             '<?xml version="1.0" encoding="UTF-8"?>'
-            '<Response>'
-              f'<Say voice="Polly.Joanna">{msg}</Say>'
-            '</Response>'
+            "<Response>"
+            f'<Say voice="Polly.Joanna">{msg}</Say>'
+            '<Pause length="1"/>'
+            f'<Say voice="Polly.Joanna">Again: {msg}</Say>'
+            "</Response>"
         )

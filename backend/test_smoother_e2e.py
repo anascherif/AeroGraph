@@ -7,6 +7,9 @@ Runs YOLO over 30 synthetic frames in 3 phases:
                            (simulating motion blur / partial occlusion)
 
 Measures: smoother emit / suppress / hold behaviour in each phase.
+
+Needs ultralytics, the exported ``backend/models/yolo11n_416.onnx`` and the
+sample frame ``data/test_frame_raw.jpg``; skipped under pytest otherwise.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -41,17 +45,21 @@ def make_with_bottle() -> np.ndarray:
     return img
 
 
+MODEL_PATH = "backend/models/yolo11n_416.onnx"
+REAL_FRAME_PATH = "data/test_frame_raw.jpg"
+
+
 def main() -> int:
     print("Loading detector + smoother...")
     det = Detector(
-        model_path="backend/models/yolo11n_416.onnx",
+        model_path=MODEL_PATH,
         allowed_classes=DETECTION_CLASSES,
         confidence=DETECTION_CONFIDENCE,
     )
     sm = DetectionSmoother(window=5, min_hits=3, cooldown_s=1.5)
 
     # Load the real chest-cam frame for a realistic test
-    real_frame_path = "data/test_frame_raw.jpg"
+    real_frame_path = REAL_FRAME_PATH
     real_frame = cv2.imread(real_frame_path)
     assert real_frame is not None, f"Failed to load {real_frame_path}"
     print(f"Loaded {real_frame_path} (shape={real_frame.shape})")
@@ -161,6 +169,14 @@ def main() -> int:
     print("")
     print("=== ALL E2E ASSERTIONS PASSED ===")
     return 0
+
+
+def test_smoother_e2e_with_real_yolo() -> None:
+    pytest.importorskip("ultralytics")
+    for path in (MODEL_PATH, REAL_FRAME_PATH):
+        if not Path(path).exists():
+            pytest.skip(f"{path} not available")
+    assert main() == 0
 
 
 if __name__ == "__main__":

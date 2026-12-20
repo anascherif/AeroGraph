@@ -22,19 +22,27 @@ Two files under ``data/safety/``:
                        "trigger": "manual test_alert",
                        "location_name": "kitchen",
                        "session_id": "session_xxx",
-                       "outcome": "cancelled_by_voice" | "cancelled_by_ui"
-                                   | "escalated_and_sent" | "false_alarm",
+                       "outcome": "in_progress" | "cancelled_by_voice"
+                                  | "cancelled_by_ui" | "escalated_and_sent"
+                                  | "escalation_failed" | "escalation_no_contacts"
+                                  | "error",
+                       "is_test": bool,
                        "note": "...",
-                    }, ...]
+                       "channels": {"telegram": {"sent": 1, "failed": 0, "skipped": 0,
+                                                 "timed_out": 0, "details": [...]}},
+                       "follow_up": {"sent_at": float, "delivered": int,
+                                     "channels": {...}},   (only after an update)
+                    }, ...]  (only the newest MAX_INCIDENTS are kept)
 
-Thread-safe (a single lock guards all writes). Cheap — we hold the lock only
-for the brief read-modify-write; not appropriate for hot loops but fine here.
+Thread-safe (a single lock guards all writes). Files are written atomically
+and readable by the owner only, since contacts.json holds phone numbers.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
 import uuid
@@ -42,6 +50,17 @@ from pathlib import Path
 from typing import Any, Optional
 
 logger = logging.getLogger("aerograph.safety_store")
+
+MAX_INCIDENTS = 1000
+
+
+def _atomic_write_private(path: Path, data: Any) -> None:
+    """Write JSON to ``path`` via a temp file created with mode 0600."""
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, path)
 
 
 class SafetyStore:
@@ -64,11 +83,13 @@ class SafetyStore:
             return default
         try:
             with path.open("r", encoding="utf-8") as f:
-                return json.load(f)
+                data = json.load(f)
+            if not isinstance(data, type(default)):
+                raise ValueError(f"expected {type(default).__name__}")
+            return data
         except Exception:
-            # CRITICAL #10: backup the corrupt file before falling back so we
-            # never silently lose data and the next additive flush doesn't
-            # overwrite the only copy with an empty list.
+            # Keep the unreadable file aside: otherwise the next flush would
+            # overwrite the only copy of the user's contacts with an empty list.
             backup = path.with_suffix(path.suffix + f".corrupt.{int(time.time())}")
             try:
                 path.replace(backup)
@@ -86,15 +107,11 @@ class SafetyStore:
     def _flush(self) -> None:
         """Persist both files. Caller must hold the lock."""
         try:
-            tmp = self._contacts_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self._contacts, indent=2), encoding="utf-8")
-            tmp.replace(self._contacts_path)
+            _atomic_write_private(self._contacts_path, self._contacts)
         except Exception:
             logger.exception("SafetyStore: contacts flush failed")
         try:
-            tmp = self._incidents_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self._incidents, indent=2), encoding="utf-8")
-            tmp.replace(self._incidents_path)
+            _atomic_write_private(self._incidents_path, self._incidents)
         except Exception:
             logger.exception("SafetyStore: incidents flush failed")
 
@@ -135,7 +152,7 @@ class SafetyStore:
         with self._lock:
             self._contacts.append(contact)
             self._flush()
-        logger.info("SafetyStore: added contact %s (%s)", contact["id"], name)
+        logger.info("SafetyStore: added contact %s", contact["id"])
         return contact
 
     def update_contact(self, contact_id: str, **fields) -> Optional[dict[str, Any]]:
@@ -166,6 +183,8 @@ class SafetyStore:
     def append_incident(self, record: dict[str, Any]) -> None:
         with self._lock:
             self._incidents.append(record)
+            if len(self._incidents) > MAX_INCIDENTS:
+                del self._incidents[: len(self._incidents) - MAX_INCIDENTS]
             self._flush()
 
     def resolve_incident(
@@ -175,17 +194,43 @@ class SafetyStore:
         outcome: str,
         ts: float,
         note: str = "",
+        channels: Optional[dict[str, Any]] = None,
     ) -> None:
+        """Record how an incident ended. ``channels`` holds per-channel send
+        counts and per-contact results (contact ids only, no phone numbers)."""
         with self._lock:
-            for inc in self._incidents:
+            for inc in reversed(self._incidents):
                 if inc.get("incident_id") == incident_id:
                     inc["outcome"] = outcome
                     inc["resolved_at"] = ts
                     if note:
                         inc["note"] = note
+                    if channels is not None:
+                        inc["channels"] = channels
                     self._flush()
                     return
             logger.warning("SafetyStore: incident %s not found for resolve", incident_id)
+
+    def record_follow_up(
+        self,
+        incident_id: str,
+        *,
+        ts: float,
+        delivered: int,
+        channels: Optional[dict[str, Any]] = None,
+    ) -> None:
+        """Record the "they say they're okay" update sent after an alert."""
+        with self._lock:
+            for inc in reversed(self._incidents):
+                if inc.get("incident_id") == incident_id:
+                    inc["follow_up"] = {
+                        "sent_at": ts,
+                        "delivered": delivered,
+                        "channels": channels or {},
+                    }
+                    self._flush()
+                    return
+            logger.warning("SafetyStore: incident %s not found for follow-up", incident_id)
 
     def list_incidents(self, limit: int = 50) -> list[dict[str, Any]]:
         with self._lock:

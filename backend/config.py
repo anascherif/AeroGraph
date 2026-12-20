@@ -26,6 +26,11 @@ NVIDIA_BASE_URL: str = os.getenv(
     "NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"
 )
 NVIDIA_MODEL: str = os.getenv("NVIDIA_MODEL", "glm-5.1")
+# A voice user waits in silence while the LLM answers, so fail fast and let
+# the client say "try again" instead of hanging on the SDK's 10-minute
+# default timeout with two silent retries.
+LLM_TIMEOUT_S: float = float(os.getenv("AEROGRAPH_LLM_TIMEOUT_S", "10"))
+LLM_MAX_RETRIES: int = int(os.getenv("AEROGRAPH_LLM_MAX_RETRIES", "1"))
 
 # --- Groq (Speech-to-Text) ---
 GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
@@ -45,11 +50,19 @@ def _resolve_camera_source(source: str) -> int | str:
 
 CAMERA_SOURCE_PARSED: int | str = _resolve_camera_source(CAMERA_SOURCE)
 
+# Consecutive failed reads before the capture is closed and reopened. Phone
+# IP-camera apps drop the connection when the screen locks or Wi-Fi blips.
+CAMERA_MAX_READ_FAILURES: int = int(os.getenv("AEROGRAPH_CAMERA_MAX_READ_FAILURES", "20"))
+# Reopen backoff: starts at the minimum and doubles up to the maximum.
+CAMERA_REOPEN_BACKOFF_MIN_S: float = 0.5
+CAMERA_REOPEN_BACKOFF_MAX_S: float = 8.0
+
 
 # --- Paths ---
 DATA_DIR: Path = PROJECT_ROOT / os.getenv("DATA_DIR", "data")
 MODELS_DIR: Path = PROJECT_ROOT / os.getenv("MODELS_DIR", "backend/models")
-CHROMA_PATH: Path = PROJECT_ROOT / os.getenv("CHROMA_PATH", "data/chroma")
+# Follows DATA_DIR unless set explicitly, so one variable moves all data.
+CHROMA_PATH: Path = PROJECT_ROOT / os.getenv("CHROMA_PATH", str(DATA_DIR / "chroma"))
 SAFETY_DIR: Path = DATA_DIR / "safety"
 
 
@@ -145,11 +158,12 @@ DETECTION_SMOOTHER_COOLDOWN_S: float = 1.5  # hold for 1.5s after last sighting
 # Seconds between keyframe captures for the CLIP index
 KEYFRAME_INTERVAL_S: float = 3.0
 
-# Pixels per meter approximation for displacement estimation.
-# Tunable — assumes a roughly 640px-wide frame from a phone camera a few meters
-# away. Adjust during demo calibration.
-PIXELS_PER_METER: float = 120.0
-
+# CLIP visual search loads in the background at startup when torch,
+# open_clip and chromadb are installed. Set to 0 to skip it and save ~300 MB
+# of RAM on small laptops.
+VISUAL_SEARCH_ENABLED: bool = os.getenv("AEROGRAPH_VISUAL_SEARCH", "1").strip().lower() not in (
+    "0", "false", "no", "off",
+)
 
 # --- Live stream settings ---
 
@@ -179,33 +193,54 @@ TTS_VOICE_ID: str = os.getenv("AEROGRAPH_TTS_VOICE_ID", "")
 # using three orthogonal cheap signals (motion energy, downward tilt from
 # optical flow, and brightness drop), fused into a debounced candidate.
 
-SAFETY_MOTION_HISTORY_S: float = 60.0       # rolling window length for motion energy
-SAFETY_WAS_MOVING_THRESHOLD: float = 5.0   # min motion magnitude above which we consider the user "was moving"
-SAFETY_CONFIRMATION_S: float = 30.0         # voice confirmation window before escalating
-SAFETY_CANDIDATE_WINDOW_S: float = 8.0      # how long signals must stick before candidate fires
-SAFETY_BRIGHTNESS_DROP_PCT: float = 0.6     # EMA brightness must fall below 40% of baseline
-SAFETY_TILT_VERT_FLOW: float = 4.0          # px of vertical optical-flow per frame to call it a downward tilt
-SAFETY_COOLDOWN_S: float = 60.0             # cooldown after any alert cycle before re-arming
-SAFETY_MIN_SIGNALS: int = 2                 # 2 of 3 must flag simultaneously
-SAFETY_STT_LISTEN_PHRASES: tuple[str, ...] = (
-    "i'm okay", "i am okay", "im okay", "okay", "ok", "yes", "fine",
-    "cancel", "stop", "i'm fine", "i am fine",
-)
+SAFETY_MOTION_HISTORY_S: float = 60.0       # rolling window used for "was the wearer moving recently?"
+SAFETY_WAS_MOVING_THRESHOLD: float = 5.0    # mean abs frame difference (grey levels) that counts as moving
+SAFETY_CONFIRMATION_S: float = 30.0         # time the wearer has to answer "are you okay?" before contacts are alerted
+SAFETY_CANDIDATE_WINDOW_S: float = 8.0      # how long the fused signals must hold before asking
+SAFETY_BRIGHTNESS_DROP_PCT: float = 0.6     # "dark" = short-term brightness at least 60% below the running baseline
+SAFETY_TILT_VERT_FLOW: float = 4.0          # mean downward optical flow (px at 80x80) that counts as a sudden drop
+SAFETY_TILT_LATCH_S: float = 15.0           # a sudden drop stays "recent" this long (a fall is a jolt, then stillness)
+SAFETY_COOLDOWN_S: float = 60.0             # pause after any alert cycle before re-arming
+SAFETY_MIN_SIGNALS: int = 2                 # how many of the three signals must agree
+
+# Name used in alert messages ("Sami may need help"). Empty = a neutral phrase.
+SAFETY_USER_NAME: str = os.getenv("AEROGRAPH_USER_NAME", "")
 
 # --- Notifiers (all env-guarded; absent env = disabled / dry-run) ---
 
 TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID: str = os.getenv("TELEGRAM_CHAT_ID", "")  # optional group fallback
+# The WhatsApp bridge only ever runs on this machine; the notifier refuses
+# any non-loopback URL. Both sides must share WHATSAPP_BRIDGE_SECRET.
 WHATSAPP_BRIDGE_URL: str = os.getenv("WHATSAPP_BRIDGE_URL", "http://127.0.0.1:7878")
+WHATSAPP_BRIDGE_SECRET: str = os.getenv("WHATSAPP_BRIDGE_SECRET", "")
 TWILIO_SID: str = os.getenv("TWILIO_SID", "")
 TWILIO_TOKEN: str = os.getenv("TWILIO_TOKEN", "")
 TWILIO_FROM: str = os.getenv("TWILIO_FROM", "")
 
-# --- Auth (safety endpoints) ---
-# If set, all safety API endpoints require an Authorization: Bearer <token>
-# header. If empty, auth is skipped (local dev mode). Set this in .env
-# for any non-localhost deployment to prevent contact hijack attacks.
+# --- Auth and browser access ---
+# If set, every /v1 endpoint requires "Authorization: Bearer <token>" and the
+# WebSockets require the "auth.<token>" subprotocol. If empty, auth is
+# skipped, which is only safe while the backend is reachable from this
+# computer alone.
 AEROGRAPH_AUTH_TOKEN: str = os.getenv("AEROGRAPH_AUTH_TOKEN", "")
+
+
+def _csv_env(name: str, default: str) -> list[str]:
+    return [v.strip() for v in os.getenv(name, default).split(",") if v.strip()]
+
+
+# Browser origins allowed to call the API (the dashboard). Comma separated.
+CORS_ORIGINS: list[str] = _csv_env(
+    "AEROGRAPH_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+)
+
+# Speak urgent obstacle alerts on the computer running the backend. Off by
+# default: the dashboard on the phone or browser reads alerts aloud, and
+# speaking on both would talk over each other.
+SERVER_SPEECH: bool = os.getenv("AEROGRAPH_SERVER_SPEECH", "0").strip().lower() in (
+    "1", "true", "yes", "on",
+)
 
 
 # --- Spatial graph / session settings ---
@@ -218,9 +253,10 @@ SESSIONS_DIR: Path = DATA_DIR / "sessions"
 # roughly the same camera viewpoint.
 SCENE_WINDOW_S: float = 3.0
 
-# Maximum gap (seconds) between two detections of the same class before we
-# consider them separate sightings (object left the scene and came back).
-SIGHTING_GAP_S: float = 6.0
+# Upper bound on a single scene's length. Without it a scene grows for as
+# long as detections keep arriving, so a walk through the whole flat ends up
+# as one scene and every object "co-occurs" with every other one.
+SCENE_MAX_DURATION_S: float = float(os.getenv("AEROGRAPH_SCENE_MAX_DURATION_S", "5"))
 
 # Minimum number of frames an object must appear in to be considered a
 # "stable" entry in the scene (filters out flickering / single-frame noise).
@@ -270,7 +306,6 @@ class RuntimeState:
     chroma_ready: bool = False
     clip_loaded: bool = False
     spatial_graph_ready: bool = False
-    camera_streaming: bool = False
     safety_monitor_ready: bool = False
     notifier_bus_ready: bool = False
     telegram_enabled: bool = False

@@ -1,4 +1,4 @@
-// Types mirror the AeroGraph backend contract exactly.
+// Types for the AeroGraph backend API (see backend/API_REFERENCE.md).
 
 export type Bbox = [number, number, number, number] // [x1, y1, x2, y2]
 export type Centroid = [number, number] // [cx, cy]
@@ -8,6 +8,8 @@ export interface Health {
   yolo_loaded: boolean
   chroma_ready: boolean
   clip_loaded: boolean
+  /** "ready", or why visual search is unavailable ("still loading", ...). */
+  visual_search_status: string
   spatial_graph_ready: boolean
   camera_streaming: boolean
   safety_monitor_ready: boolean
@@ -15,6 +17,9 @@ export interface Health {
   telegram_enabled: boolean
   whatsapp_enabled: boolean
   twilio_enabled: boolean
+  /** The server requires an access token. */
+  auth_enabled?: boolean
+  safety_server_speech?: boolean
 }
 
 export interface SessionStart {
@@ -51,8 +56,9 @@ export interface TrackedObject {
   last_seen: number
   last_bbox: Bbox
   last_centroid: Centroid
-  frame_w: number
-  frame_h: number
+  /** Null when the frame size was not recorded (older sessions). */
+  frame_w: number | null
+  frame_h: number | null
   avg_confidence: number
   co_occurred_with: string[]
 }
@@ -64,12 +70,13 @@ export interface ObjectsResponse {
 }
 
 export interface Sighting {
+  class?: string
   first_seen: number
   last_seen: number
   frame_count: number
-  first_bbox: Bbox
+  first_bbox?: Bbox
   last_bbox: Bbox
-  first_centroid: Centroid
+  first_centroid?: Centroid
   last_centroid: Centroid
   avg_confidence: number
   frame_w: number
@@ -81,7 +88,7 @@ export interface Scene {
   start: number
   end: number
   sightings: Record<string, Sighting>
-  persist_counter: number
+  persist_counter?: number
 }
 
 export interface ScenesResponse {
@@ -90,27 +97,44 @@ export interface ScenesResponse {
 }
 
 export type DiffStatus =
-  | 'new'
-  | 'missing'
-  | 'moved'
-  | 'context_changed'
-  | 'unchanged'
+  | "new"
+  | "missing"
+  | "moved"
+  | "context_changed"
+  | "unchanged"
 
-export type DiffCategory = 'anchor' | 'hazard' | 'personal'
+export type DiffCategory = "anchor" | "hazard" | "personal"
 
 export type DiffDirection =
-  | 'left'
-  | 'right'
-  | 'closer'
-  | 'further'
-  | 'in_place'
+  | "left"
+  | "right"
+  | "closer"
+  | "further"
+  | "in_place"
+
+/** Where an object is now, relative to the camera (live diff only). */
+export interface DiffWhere {
+  /** Clock hour, 12 = straight ahead. */
+  clock: number
+  side: string
+  distance: string
+  /** e.g. "ahead of you, a few steps away". */
+  phrase: string
+}
 
 export interface DiffChange {
   object: string
   status: DiffStatus
   category: DiffCategory
-  displacement_m: number | null
+  /** Always null: a single moving camera cannot measure metres. */
+  displacement_m?: number | null
   direction?: DiffDirection
+  /** Moved objects: e.g. "a little to your left". */
+  movement?: string
+  /** Live diff, every status except missing. */
+  where?: DiffWhere
+  gained_neighbors?: string[]
+  lost_neighbors?: string[]
   co_occurrence_before: string[]
   co_occurrence_after: string[]
   note: string
@@ -122,28 +146,41 @@ export interface DiffSummary {
   moved: number
   context_changed: number
   unchanged: number
+  not_in_view?: number
 }
 
 export interface DiffResponse {
   reference_session: Record<string, unknown>
   current_session: Record<string, unknown>
-  location_name: string
+  location_name: string | null
   changes: DiffChange[]
   summary: DiffSummary
-  live?: boolean
+  live?: boolean | null
+  /** Remembered objects outside the live camera view. Never spoken. */
+  not_in_view?: string[]
+  /** Hazards-first summary written for text-to-speech. */
+  spoken?: string
 }
+
+/** "memory": answered from what the camera saw; "llm": by the language model. */
+export type AnswerSource = "memory" | "llm"
 
 export interface QueryResponse {
   answer: string
   session_id: string
   location_name: string
+  source?: AnswerSource
+  intent?: string | null
 }
 
 export interface VoiceQueryResponse {
   answer: string
   transcription: string
   session_id: string
+  /** Only from /v1/query/speak. */
   spoken?: boolean
+  source?: AnswerSource
+  intent?: string | null
 }
 
 export interface VisualSearchResult {
@@ -154,7 +191,7 @@ export interface VisualSearchResult {
     location_name: string
     objects: string // comma-joined, NOT an array
   }
-  distance: number
+  distance: number | null
 }
 
 export interface VisualSearchResponse {
@@ -168,57 +205,69 @@ export interface VisualSearchResponse {
 export interface Detection {
   class: string
   bbox: Bbox
+  centroid?: Centroid
   confidence: number
 }
 
+/** A spoken obstacle alert from the backend"s hazard announcer. */
+export interface AnnounceEvent {
+  type: "announce"
+  priority: "high" | "normal"
+  text: string
+  class: string
+  distance?: string
+  side?: string
+  clock?: number
+  timestamp?: number
+}
+
+/** Events attached to a frame by server-side frame observers. */
+export type StreamEvent = AnnounceEvent | { type: string; [key: string]: unknown }
+
+/** The server's camera: opening, delivering frames, or re-opening after a drop. */
+export type StreamCameraState = "starting" | "connected" | "reconnecting"
+
 export interface StreamStatusMessage {
-  type: 'status'
+  type: "status"
   session_id: string
   streaming: boolean
   include_frame: boolean
+  /** Missing from older backends. */
+  camera?: StreamCameraState
 }
 
 export interface StreamFrameMessage {
-  type: 'frame'
+  type: "frame"
   timestamp: number
   frame_shape: [number, number] // [height, width]
   detections: Detection[]
   roll: number
+  events?: StreamEvent[]
   frame_b64?: string
 }
 
-export type StreamMessage = StreamStatusMessage | StreamFrameMessage
-
-export interface Snapshot {
-  available: boolean
-  detail?: string
-  timestamp?: number
-  frame_shape?: [number, number]
-  detections?: Detection[]
-  roll?: number
-  frame_b64?: string
+/** Sent when an IP camera drops and comes back. */
+export interface StreamCameraMessage {
+  type: "camera"
+  state: StreamCameraState
 }
 
-// ---------------------------------------------------------------------------
-// Safety subsystem
-// ---------------------------------------------------------------------------
-export type SafetyState = "monitoring" | "confirming" | "escalating" | "cooldown" | "disabled"
-
-export interface SafetyStatus {
-  state: SafetyState
-  state_since: number
-  session_id: string
-  location_name: string
-  candidate_active: boolean
-  candidate_seconds: number
-  confirmation_remaining_s: number
-  cooldown_remaining_s: number
-  was_moving_recently: boolean
-  recent_motion_magnitude: number
-  brightness_ema: number
-  current_incident_id: string
+/** Last message before the server closes the stream with 1011. */
+export interface StreamErrorMessage {
+  type: "error"
+  code: "camera_unavailable" | "pipeline_error" | "session_stopped" | string
+  detail: string
 }
 
+export type StreamMessage =
+  | StreamStatusMessage
+  | StreamFrameMessage
+  | StreamCameraMessage
+  | StreamErrorMessage
+
+// ---------------------------------------------------------------------------
+// Safety contacts (status, events and incidents are typed in safety-events.ts)
+// ---------------------------------------------------------------------------
 export type SafetyChannel = "telegram" | "whatsapp" | "call"
 
 export interface SafetyContact {
@@ -230,22 +279,4 @@ export interface SafetyContact {
   channels: SafetyChannel[]
   notes: string
   created_at: number
-}
-
-export interface SafetyIncident {
-  incident_id: string
-  started_at: number
-  trigger: string
-  location_name: string
-  session_id: string
-  outcome: "in_progress" | "cancelled_by_voice" | "cancelled_by_ui" | "escalated_and_sent" | "false_alarm"
-  resolved_at: number | null
-  note?: string
-}
-
-// Safety WebSocket event (partial — matches backend EventBus payload)
-export interface SafetyWsEvent {
-  type: string
-  ts: number
-  [key: string]: unknown
 }

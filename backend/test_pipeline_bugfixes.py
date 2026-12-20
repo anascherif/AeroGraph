@@ -1,8 +1,7 @@
 """Regression tests for the visual_search parameter-name mismatch
 and the LLM failure -> 503 propagation path.
 
-These cover bugs introduced in the pipeline code (not Nemotron's CORS/API
-work) where:
+These cover two pipeline bugs:
 
 1. ``keyframe_index.search_by_text`` accepted ``location_filter=`` but the
    callers (``api/query.py``, ``query_engine.py``) passed ``location_name=``.

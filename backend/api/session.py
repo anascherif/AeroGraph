@@ -1,10 +1,11 @@
 """Session management endpoints for AeroGraph.
 
-POST /session/start               — begin a new capture session
-POST /session/{id}/stop           — finish a session
-GET  /session/{id}/objects        — list deduplicated objects seen
-GET  /session/{id}/scenes         — list raw scenes
-GET  /sessions                    — list every known session
+POST /v1/session/start            begin a new capture session (starts the camera)
+POST /v1/session/{id}/stop        finish a session (ends its live streams; stops the
+                                  camera when no other session records)
+GET  /v1/session/{id}/objects     list deduplicated objects seen
+GET  /v1/session/{id}/scenes      list raw scenes
+GET  /v1/sessions                 list every known session, newest first
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from backend.pipeline import registry
+from backend.security import validate_safe_id
 
 router = APIRouter(prefix="/v1", tags=["session"])
 
@@ -62,6 +64,9 @@ class SessionListResponse(BaseModel):
 def session_start(body: SessionStartRequest) -> SessionStartResponse:
     sg = registry.get_spatial_graph()
     manifest = sg.start_session(body.location_name)
+    # The camera runs for as long as the session records, whether or not a
+    # dashboard is watching: the safety monitor and the memory need frames.
+    registry.get_camera_stream().start_recording(manifest["session_id"])
     return SessionStartResponse(
         session_id=manifest["session_id"],
         location_name=manifest["location_name"],
@@ -71,11 +76,21 @@ def session_start(body: SessionStartRequest) -> SessionStartResponse:
 
 @router.post("/session/{session_id}/stop", response_model=SessionStopResponse)
 def session_stop(session_id: str) -> SessionStopResponse:
+    validate_safe_id(session_id, "session_id")
     sg = registry.get_spatial_graph()
     manifest = sg.stop_session(session_id)
     if manifest is None:
         raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found.")
-    summary = sg._summary(manifest)
+    cam = registry.camera_stream
+    if cam is not None:
+        # The graph session is stopped first, so a stream joining right now
+        # is refused rather than bound to a session that is ending. Streams
+        # already watching it (from any client) get "session_stopped".
+        still_recording = sg.active_session_ids()
+        cam.stop_recording(
+            session_id, next_session_id=still_recording[0] if still_recording else ""
+        )
+    summary = sg.summary(manifest)
     return SessionStopResponse(
         session_id=summary["session_id"],
         location_name=summary["location_name"],
@@ -87,6 +102,7 @@ def session_stop(session_id: str) -> SessionStopResponse:
 
 @router.get("/session/{session_id}/objects", response_model=ObjectListResponse)
 def session_objects(session_id: str) -> ObjectListResponse:
+    validate_safe_id(session_id, "session_id")
     sg = registry.get_spatial_graph()
     manifest = sg.get_manifest(session_id)
     if manifest is None:
@@ -100,6 +116,7 @@ def session_objects(session_id: str) -> ObjectListResponse:
 
 @router.get("/session/{session_id}/scenes", response_model=SceneListResponse)
 def session_scenes(session_id: str) -> SceneListResponse:
+    validate_safe_id(session_id, "session_id")
     sg = registry.get_spatial_graph()
     manifest = sg.get_manifest(session_id)
     if manifest is None:

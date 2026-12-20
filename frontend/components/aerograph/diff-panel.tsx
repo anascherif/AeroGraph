@@ -1,24 +1,24 @@
 "use client"
 
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
-  CircleHelp,
+  Check,
   GitCompareArrows,
+  Loader2,
+  MapPin,
   Minus,
   MoveRight,
   Plus,
+  Shuffle,
   Video,
   Volume2,
 } from "lucide-react"
-import { useMemo, useState } from "react"
-import { toast } from "sonner"
-import { Badge } from "@/components/ui/badge"
+import { useEffect, useId, useMemo, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
 import {
   Select,
   SelectContent,
@@ -26,199 +26,273 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { useAnnounce } from "@/lib/aerograph/announcer"
 import { ApiError, diffCompare, diffLive, diffLocation } from "@/lib/aerograph/client"
+import { formatDateTime } from "@/lib/aerograph/format"
 import { useSessions } from "@/lib/aerograph/hooks"
-import { speak, speakSequence, ttsAvailable } from "@/lib/aerograph/tts"
-import type { DiffChange, DiffResponse, DiffStatus } from "@/lib/aerograph/types"
+import { useSession } from "@/lib/aerograph/session-context"
+import { spokenText } from "@/lib/aerograph/spoken"
+import { speak, useTtsAvailable } from "@/lib/aerograph/tts"
+import type {
+  DiffCategory,
+  DiffChange,
+  DiffResponse,
+  DiffStatus,
+  SessionSummary,
+} from "@/lib/aerograph/types"
+import { useVoice } from "@/lib/aerograph/voice-context"
 import { cn } from "@/lib/utils"
 import { EmptyState } from "./empty-state"
 
 const STATUS_META: Record<
   DiffStatus,
-  { label: string; className: string; icon: typeof Plus }
+  { label: string; plural: string; className: string; icon: typeof Plus }
 > = {
-  new: { label: "New", className: "bg-info/15 text-info", icon: Plus },
-  missing: { label: "Missing", className: "bg-danger/15 text-danger", icon: Minus },
-  moved: { label: "Moved", className: "bg-warning/15 text-warning", icon: MoveRight },
+  missing: { label: "Missing", plural: "missing", className: "bg-danger/15 text-danger", icon: Minus },
+  moved: { label: "Moved", plural: "moved", className: "bg-warning/15 text-warning", icon: MoveRight },
+  new: { label: "New", plural: "new", className: "bg-info/15 text-info", icon: Plus },
   context_changed: {
-    label: "Context changed",
+    label: "Surroundings changed",
+    plural: "with changed surroundings",
     className: "bg-context/15 text-context",
-    icon: GitCompareArrows,
+    icon: Shuffle,
   },
-  unchanged: {
-    label: "Unchanged",
-    className: "bg-success/15 text-success",
-    icon: CircleHelp,
-  },
+  unchanged: { label: "Unchanged", plural: "unchanged", className: "bg-success/15 text-success", icon: Check },
 }
 
-const DIRECTION_ICON = {
-  left: ArrowLeft,
-  right: ArrowRight,
-  closer: ArrowDown,
-  further: ArrowUp,
-  in_place: MoveRight,
+const STATUS_ORDER: DiffStatus[] = ["missing", "moved", "new", "context_changed", "unchanged"]
+
+const CATEGORY_LABEL: Record<DiffCategory, string> = {
+  anchor: "Landmark",
+  hazard: "Hazard",
+  personal: "Personal item",
+}
+
+const DIRECTION_META = {
+  left: { icon: ArrowLeft, label: "to the left" },
+  right: { icon: ArrowRight, label: "to the right" },
+  closer: { icon: ArrowDown, label: "closer" },
+  further: { icon: ArrowUp, label: "further away" },
+  in_place: { icon: MoveRight, label: "a little" },
+}
+
+type Mode = "location" | "sessions" | "live"
+
+const MODES: { value: Mode; label: string; hint: string }[] = [
+  { value: "location", label: "Last visit", hint: "Compare a session with the previous visit to the same place." },
+  { value: "sessions", label: "Two sessions", hint: "Pick any two sessions of the same place." },
+  { value: "live", label: "Live camera", hint: "Compare what the camera sees right now with the last visit." },
+]
+
+/** One line of counts for the screen, e.g. "At kitchen: 1 moved, 2 new." */
+function summarize(result: DiffResponse): string {
+  const parts = STATUS_ORDER.filter((s) => s !== "unchanged" && result.summary[s] > 0).map(
+    (s) => `${result.summary[s]} ${STATUS_META[s].plural}`,
+  )
+  const place = result.location_name
+  if (parts.length === 0) return place ? `Nothing changed at ${place}.` : "Nothing changed."
+  return place ? `At ${place}: ${parts.join(", ")}.` : `${parts.join(", ")}.`
 }
 
 export function DiffPanel() {
   const { data } = useSessions()
+  const { active, selectedSessionId } = useSession()
+  const { readAloud } = useVoice()
+  const canSpeak = useTtsAvailable()
+  const announce = useAnnounce()
   const sessions = useMemo(
-    () =>
-      [...(data?.sessions ?? [])].sort((a, b) => b.started_at - a.started_at),
+    () => [...(data?.sessions ?? [])].sort((a, b) => b.started_at - a.started_at),
     [data],
   )
+  const locations = useMemo(() => [...new Set(sessions.map((s) => s.location_name))], [sessions])
 
-  const [mode, setMode] = useState<"location" | "sessions" | "live">("location")
-  const [current, setCurrent] = useState("")
-  const [reference, setReference] = useState("")
-  const [location, setLocation] = useState("")
+  const [mode, setMode] = useState<Mode>("location")
+  const [current, setCurrent] = useState<string | null>(null)
+  const [reference, setReference] = useState<string | null>(null)
+  const [location, setLocation] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<DiffResponse | null>(null)
 
-  const locations = useMemo(
-    () => [...new Set(sessions.map((s) => s.location_name))],
-    [sessions],
-  )
+  // Preselect the session being recorded (or the one last opened under
+  // Sessions) and its place, so the common case is one press of
+  // "Find changes". Re-applied only when that preferred session changes.
+  const preferredId = active?.sessionId ?? selectedSessionId ?? sessions[0]?.session_id ?? null
+  const preferred = sessions.find((x) => x.session_id === preferredId)
+  const appliedFor = useRef<string | null>(null)
+  useEffect(() => {
+    if (!preferredId || appliedFor.current === preferredId) return
+    const place = active?.sessionId === preferredId ? active.locationName : preferred?.location_name
+    if (!place) return // wait for the session list
+    appliedFor.current = preferredId
+    setCurrent(preferredId)
+    setLocation(place)
+    const earlier = sessions.find(
+      (x) =>
+        x.location_name === place &&
+        x.session_id !== preferredId &&
+        (!preferred || x.started_at < preferred.started_at),
+    )
+    setReference(earlier?.session_id ?? null)
+  }, [preferredId, preferred, sessions, active])
+
+  // A new place needs sessions from that place: otherwise "Find changes"
+  // would compare a walk elsewhere against this place's last visit.
+  function chooseLocation(place: string | null) {
+    setLocation(place)
+    setError(null)
+    if (!place) return
+    const atPlace = sessions.filter((x) => x.location_name === place)
+    const keepCurrent = atPlace.some((x) => x.session_id === current)
+    const newest = keepCurrent ? current : (atPlace[0]?.session_id ?? null)
+    setCurrent(newest)
+    const newestStart = atPlace.find((x) => x.session_id === newest)?.started_at
+    setReference(
+      atPlace.find(
+        (x) => x.session_id !== newest && (newestStart == null || x.started_at < newestStart),
+      )?.session_id ?? null,
+    )
+  }
 
   async function run() {
+    if (busy) return
+    let request: () => Promise<DiffResponse>
+    if (mode === "location") {
+      if (!location || !current) return setError("Choose a place and a session to compare.")
+      request = () => diffLocation(location, current)
+    } else if (mode === "live") {
+      if (!location) return setError("Choose the place the camera is in.")
+      request = () => diffLive(location, active?.sessionId ?? "")
+    } else {
+      if (!reference || !current) return setError("Choose both sessions.")
+      if (reference === current) return setError("Choose two different sessions.")
+      request = () => diffCompare(reference, current)
+    }
     setBusy(true)
-    setResult(null)
+    setError(null)
     try {
-      let res: DiffResponse
-      if (mode === "location") {
-        if (!location || !current) {
-          toast.error("Select a location and a current session")
-          return
-        }
-        res = await diffLocation(location, current)
-      } else if (mode === "live") {
-        if (!location) {
-          toast.error("Select a location to compare the live camera against")
-          return
-        }
-        res = await diffLive(location, current)
-      } else {
-        if (!reference || !current) {
-          toast.error("Select both sessions to compare")
-          return
-        }
-        res = await diffCompare(reference, current)
-      }
+      const res = await request()
       setResult(res)
+      // The server's spoken summary puts hazards first and leaves out
+      // objects that are only out of view.
+      const summary = spokenText(res)
+      if (readAloud && canSpeak) speak(summary, { level: "answer" })
+      else announce(summary)
     } catch (err) {
-      const msg = err instanceof ApiError ? err.message : "Comparison failed"
-      toast.error(msg)
+      const msg = err instanceof ApiError ? err.message : "The comparison didn't work."
+      setError(msg)
+      setResult(null)
     } finally {
       setBusy(false)
     }
   }
 
+  const modeHint = MODES.find((m) => m.value === mode)?.hint
+
   return (
     <div className="flex flex-col gap-6">
-      <div className="rounded-xl border border-border bg-card p-4">
-        <div className="mb-4 inline-flex rounded-lg border border-border p-1">
-          <ModeButton active={mode === "location"} onClick={() => setMode("location")}>
-            Compare to last visit
-          </ModeButton>
-          <ModeButton active={mode === "sessions"} onClick={() => setMode("sessions")}>
-            Compare two sessions
-          </ModeButton>
-          <ModeButton active={mode === "live"} onClick={() => setMode("live")}>
-            <Video className="size-3.5 mr-1 inline-block" aria-hidden />
-            Compare to live camera
-          </ModeButton>
+      <section aria-labelledby="compare-form-title" className="rounded-2xl border border-border bg-card p-5">
+        <h3 id="compare-form-title" className="sr-only">
+          Choose what to compare
+        </h3>
+        <div
+          role="group"
+          aria-label="Compare with"
+          className="inline-flex flex-wrap gap-1 rounded-xl border border-border p-1"
+        >
+          {MODES.map((m) => (
+            <button
+              key={m.value}
+              type="button"
+              aria-pressed={mode === m.value}
+              onClick={() => {
+                setMode(m.value)
+                setError(null)
+              }}
+              className={cn(
+                "inline-flex min-h-11 items-center gap-2 rounded-lg px-4 text-base font-semibold transition-colors",
+                mode === m.value
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:bg-accent hover:text-foreground",
+              )}
+            >
+              {m.value === "live" && <Video className="size-4" aria-hidden />}
+              {m.label}
+            </button>
+          ))}
         </div>
+        <p className="mt-2 text-base text-muted-foreground">{modeHint}</p>
 
-        <div className="grid gap-4 sm:grid-cols-2">
-          {mode === "location" ? (
-            <>
-              <Field label="Location">
-                <Select value={location} onValueChange={setLocation}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="Choose a location" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {locations.map((l) => (
-                      <SelectItem key={l} value={l}>
-                        {l}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
-              <Field label="Current session">
-                <SessionSelect
-                  sessions={sessions}
-                  value={current}
-                  onChange={setCurrent}
-                />
-              </Field>
-            </>
-          ) : mode === "live" ? (
-            <>
-              <Field label="Location">
-                <Select value={location} onValueChange={setLocation}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="Choose a location" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {locations.map((l) => (
-                      <SelectItem key={l} value={l}>
-                        {l}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
-              <Field label="Active session (optional)">
-                <SessionSelect
-                  sessions={sessions}
-                  value={current}
-                  onChange={setCurrent}
-                />
-              </Field>
-            </>
-          ) : (
-            <>
-              <Field label="Reference (earlier) session">
-                <SessionSelect
+        <form
+          className="mt-4"
+          aria-busy={busy}
+          onSubmit={(e) => {
+            e.preventDefault()
+            void run()
+          }}
+        >
+          <div className="grid gap-4 sm:grid-cols-2">
+            {mode === "sessions" ? (
+              <>
+                <SessionField
+                  label="Earlier session"
                   sessions={sessions}
                   value={reference}
                   onChange={setReference}
                 />
-              </Field>
-              <Field label="Current (later) session">
-                <SessionSelect
+                <SessionField
+                  label="Later session"
                   sessions={sessions}
                   value={current}
                   onChange={setCurrent}
                 />
-              </Field>
-            </>
-          )}
-        </div>
+              </>
+            ) : (
+              <>
+                <LocationField locations={locations} value={location} onChange={chooseLocation} />
+                {mode === "location" && (
+                  <SessionField
+                    label="Session to check"
+                    sessions={sessions.filter((s) => !location || s.location_name === location)}
+                    value={current}
+                    onChange={setCurrent}
+                  />
+                )}
+              </>
+            )}
+          </div>
 
-        <Button className="mt-4" size="lg" onClick={run} disabled={busy}>
-          <GitCompareArrows className="size-4" aria-hidden />
-          {busy ? "Comparing…" : mode === "live" ? "Compare live now" : "Detect changes"}
-        </Button>
-      </div>
+          {error && (
+            <p role="alert" className="mt-4 flex items-center gap-2 text-base text-danger">
+              <AlertTriangle className="size-5 shrink-0" aria-hidden />
+              {error}
+            </p>
+          )}
+
+          <Button type="submit" size="lg" className="mt-5" disabled={busy} focusableWhenDisabled>
+            {busy ? (
+              <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />
+            ) : (
+              <GitCompareArrows aria-hidden />
+            )}
+            {busy ? "Comparing…" : "Find changes"}
+          </Button>
+        </form>
+      </section>
 
       {result ? (
         <DiffResult result={result} />
+      ) : sessions.length === 0 ? (
+        <EmptyState
+          icon={GitCompareArrows}
+          title="Nothing to compare yet"
+          description="Record at least one walking session. Comparing needs an earlier visit to the same place."
+        />
       ) : (
         <EmptyState
           icon={mode === "live" ? Video : GitCompareArrows}
-          title={
-            mode === "live"
-              ? "Compare live camera to last visit"
-              : "Compare environment states"
-          }
-          description={
-            mode === "live"
-              ? "Snapshot what the camera sees right now and diff it against your last visit to the same place. Useful for catching what's been moved or left behind in real time."
-              : "Detect what's new, missing, or moved between two visits to the same place. Notes are written to be read aloud."
-          }
+          title="See what changed"
+          description="You'll get a list of what is new, missing or moved, written to be read aloud."
         />
       )}
     </div>
@@ -226,200 +300,224 @@ export function DiffPanel() {
 }
 
 function DiffResult({ result }: { result: DiffResponse }) {
-  const order: DiffStatus[] = [
-    "missing",
-    "moved",
-    "new",
-    "context_changed",
-    "unchanged",
-  ]
+  const canSpeak = useTtsAvailable()
   const changes = [...result.changes].sort(
-    (a, b) => order.indexOf(a.status) - order.indexOf(b.status),
+    (a, b) => STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status),
   )
-  const summaryItems: { key: DiffStatus; value: number }[] = [
-    { key: "new", value: result.summary.new },
-    { key: "missing", value: result.summary.missing },
-    { key: "moved", value: result.summary.moved },
-    { key: "context_changed", value: result.summary.context_changed },
-    { key: "unchanged", value: result.summary.unchanged },
-  ]
-
-  const notableNotes = changes
-    .filter((c) => c.status !== "unchanged")
-    .map((c) => c.note)
+  const notable = changes.filter((c) => c.status !== "unchanged")
+  const unchanged = changes.filter((c) => c.status === "unchanged")
+  const notInView = result.not_in_view ?? []
 
   return (
-    <div className="flex flex-col gap-4">
+    <section aria-labelledby="diff-result-title" className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h3 className="text-lg font-bold">
-          Changes at{" "}
-          <span className="text-primary">{result.location_name}</span>
+        <h3 id="diff-result-title" className="flex items-center gap-2 text-xl font-bold">
+          {result.location_name ? (
+            <>
+              Changes at <span className="text-primary">{result.location_name}</span>
+            </>
+          ) : (
+            "Changes"
+          )}
           {result.live && (
-            <Badge className="ml-2 gap-1 bg-info/15 text-info" variant="outline">
-              <span className="size-1.5 animate-pulse rounded-full bg-info" aria-hidden />
-              LIVE
-            </Badge>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-info/15 px-2.5 py-0.5 text-sm font-semibold text-info">
+              <Video className="size-4" aria-hidden />
+              Live
+            </span>
           )}
         </h3>
-        {ttsAvailable() && notableNotes.length > 0 && (
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => speakSequence(notableNotes)}
-          >
-            <Volume2 className="size-4" aria-hidden />
-            Read all changes
+        {canSpeak && (
+          <Button variant="outline" onClick={() => speak(spokenText(result), { level: "answer" })}>
+            <Volume2 aria-hidden />
+            Read summary aloud
           </Button>
         )}
       </div>
 
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-        {summaryItems.map(({ key, value }) => {
+      <p className="text-lg">{summarize(result)}</p>
+      {notInView.length > 0 && (
+        <p className="-mt-2 text-base text-muted-foreground">
+          Out of view right now, so not counted as missing:{" "}
+          <span className="capitalize">{notInView.join(", ")}</span>.
+        </p>
+      )}
+
+      <dl className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+        {STATUS_ORDER.map((key) => {
+          const value = result.summary[key]
           const meta = STATUS_META[key]
           return (
             <div
               key={key}
               className={cn(
-                "flex flex-col items-center rounded-xl border border-border p-3",
+                "flex flex-col-reverse items-center rounded-xl border border-border p-3 text-center",
                 value > 0 ? meta.className : "text-muted-foreground",
               )}
             >
-              <span className="text-2xl font-bold tabular-nums">{value}</span>
-              <span className="text-xs font-medium">{meta.label}</span>
+              <dt className="text-sm font-semibold">{meta.label}</dt>
+              <dd className="text-3xl font-bold tabular-nums">{value}</dd>
             </div>
           )
         })}
-      </div>
+      </dl>
 
-      <ul className="flex flex-col gap-2">
-        {changes.map((c) => (
-          <ChangeRow key={`${c.object}-${c.status}`} change={c} />
-        ))}
-      </ul>
-    </div>
+      {notable.length > 0 && (
+        <ul className="flex flex-col gap-2" aria-label="Changes">
+          {notable.map((c, i) => (
+            <ChangeRow key={i} change={c} canSpeak={canSpeak} />
+          ))}
+        </ul>
+      )}
+
+      {unchanged.length > 0 && (
+        <details className="rounded-2xl border border-border bg-card p-4">
+          <summary className="cursor-pointer text-base font-semibold">
+            {unchanged.length} unchanged
+          </summary>
+          <p className="mt-2 text-base capitalize text-muted-foreground">
+            {unchanged.map((c) => c.object).join(", ")}
+          </p>
+        </details>
+      )}
+    </section>
   )
 }
 
-function ChangeRow({ change }: { change: DiffChange }) {
+function ChangeRow({ change, canSpeak }: { change: DiffChange; canSpeak: boolean }) {
   const meta = STATUS_META[change.status]
   const Icon = meta.icon
-  const DirIcon = change.direction ? DIRECTION_ICON[change.direction] : null
+  const dir = change.direction ? DIRECTION_META[change.direction] : null
+  // The server's phrase ("a little to your left") says more than the
+  // direction alone; older servers only send the direction.
+  const movement = change.status === "moved" ? (change.movement ?? dir?.label) : undefined
   return (
-    <li className="rounded-xl border border-border bg-card p-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-start gap-3">
-          <span
-            className={cn(
-              "flex size-9 shrink-0 items-center justify-center rounded-lg",
-              meta.className,
-            )}
-            aria-hidden
-          >
-            <Icon className="size-4" />
+    <li className="flex items-start gap-4 rounded-2xl border border-border bg-card p-4">
+      <span
+        className={cn("flex size-10 shrink-0 items-center justify-center rounded-xl", meta.className)}
+        aria-hidden
+      >
+        <Icon className="size-5" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span className="text-lg font-bold capitalize">{change.object}</span>
+          <span className={cn("rounded-full px-2.5 py-0.5 text-sm font-semibold", meta.className)}>
+            {meta.label}
           </span>
-          <div>
-            <p className="flex items-center gap-2 font-bold capitalize">
-              {change.object}
-              <Badge variant="outline" className="capitalize">
-                {change.category}
-              </Badge>
-            </p>
-            <p className="mt-0.5 text-sm text-pretty text-muted-foreground">
-              {change.note}
-            </p>
-            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-              <Badge className={cn("gap-1", meta.className)}>{meta.label}</Badge>
-              {change.direction && DirIcon && (
-                <span className="flex items-center gap-1 text-muted-foreground">
-                  <DirIcon className="size-3.5" aria-hidden />
-                  {change.direction.replace("_", " ")}
-                </span>
-              )}
-              {change.displacement_m != null && (
-                <span className="font-mono text-muted-foreground">
-                  {change.displacement_m.toFixed(2)} m
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
-        {ttsAvailable() && (
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={`Read note for ${change.object} aloud`}
-            onClick={() => speak(change.note)}
-          >
-            <Volume2 className="size-4" aria-hidden />
-          </Button>
+          <span className="text-sm text-muted-foreground">{CATEGORY_LABEL[change.category]}</span>
+        </p>
+        <p className="mt-1 text-pretty text-base">{change.note}</p>
+        {(movement || change.where) && (
+          <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
+            {movement && (
+              <span className="flex items-center gap-1">
+                {dir ? <dir.icon className="size-4" aria-hidden /> : null}
+                Moved {movement}
+              </span>
+            )}
+            {change.where && (
+              <span className="flex items-center gap-1">
+                <MapPin className="size-4" aria-hidden />
+                Now {change.where.phrase}
+              </span>
+            )}
+          </p>
         )}
       </div>
+      {canSpeak && (
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={`Read aloud: ${change.object}`}
+          onClick={() => speak(change.note, { level: "answer" })}
+        >
+          <Volume2 aria-hidden />
+        </Button>
+      )}
     </li>
   )
 }
 
-function ModeButton({
-  active,
-  onClick,
-  children,
-}: {
-  active: boolean
-  onClick: () => void
-  children: React.ReactNode
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={active}
-      className={cn(
-        "rounded-md px-3 py-1.5 text-sm font-medium transition-colors",
-        active
-          ? "bg-primary text-primary-foreground"
-          : "text-muted-foreground hover:text-foreground",
-      )}
-    >
-      {children}
-    </button>
-  )
-}
-
-function Field({
+function FieldShell({
   label,
   children,
 }: {
   label: string
-  children: React.ReactNode
+  children: (labelId: string) => React.ReactNode
 }) {
+  const labelId = useId()
   return (
     <div className="flex flex-col gap-1.5">
-      <Label>{label}</Label>
-      {children}
+      {/* Base UI's Select trigger is a button, so a <label for> would not
+          name it; aria-labelledby does. */}
+      <span id={labelId} className="text-base font-semibold">
+        {label}
+      </span>
+      {children(labelId)}
     </div>
   )
 }
 
-function SessionSelect({
+function LocationField({
+  locations,
+  value,
+  onChange,
+}: {
+  locations: string[]
+  value: string | null
+  onChange: (v: string | null) => void
+}) {
+  return (
+    <FieldShell label="Place">
+      {(labelId) => (
+        <Select value={value} onValueChange={(v) => onChange(v as string | null)}>
+          <SelectTrigger aria-labelledby={labelId} className="w-full">
+            <SelectValue placeholder="Choose a place" />
+          </SelectTrigger>
+          <SelectContent>
+            {locations.map((l) => (
+              <SelectItem key={l} value={l}>
+                {l}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
+    </FieldShell>
+  )
+}
+
+function SessionField({
+  label,
   sessions,
   value,
   onChange,
 }: {
-  sessions: { session_id: string; location_name: string; started_at: number }[]
-  value: string
-  onChange: (v: string) => void
+  label: string
+  sessions: SessionSummary[]
+  value: string | null
+  onChange: (v: string | null) => void
 }) {
+  const items = sessions.map((s) => ({
+    value: s.session_id,
+    label: `${s.location_name} · ${formatDateTime(s.started_at)}`,
+  }))
   return (
-    <Select value={value} onValueChange={onChange}>
-      <SelectTrigger>
-        <SelectValue placeholder="Choose a session" />
-      </SelectTrigger>
-      <SelectContent>
-        {sessions.map((s) => (
-          <SelectItem key={s.session_id} value={s.session_id}>
-            {s.location_name} — {new Date((s.started_at < 1e12 ? s.started_at * 1000 : s.started_at)).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+    <FieldShell label={label}>
+      {(labelId) => (
+        <Select items={items} value={value} onValueChange={(v) => onChange(v as string | null)}>
+          <SelectTrigger aria-labelledby={labelId} className="w-full">
+            <SelectValue placeholder="Choose a session" />
+          </SelectTrigger>
+          <SelectContent>
+            {items.map((item) => (
+              <SelectItem key={item.value} value={item.value}>
+                {item.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
+    </FieldShell>
   )
 }

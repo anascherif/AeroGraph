@@ -3,13 +3,50 @@
 **Base URL:** `http://localhost:8000`  
 **Prefix:** All endpoints under `/v1` unless noted.
 
+### Authentication
+
+Set `AEROGRAPH_AUTH_TOKEN` in `.env` whenever the backend is reachable from another device (for example a phone on the same Wi-Fi). When it is set:
+
+- every `/v1` HTTP endpoint requires `Authorization: Bearer <token>` and answers `401` without it;
+- every WebSocket (`/v1/session/{id}/stream`, `/v1/safety/events`) must offer two subprotocols, `aerograph` and `auth.<token>`, for example `new WebSocket(url, ["aerograph", "auth." + token])`. The server accepts with `aerograph`, so the token is never echoed back. A missing or wrong token is accepted and then closed with code **4401**, so the client can tell a bad token from a network error;
+- the token is never read from the URL: a `?token=` query parameter is ignored.
+
+`GET /health` and `GET /` stay open and return no secrets. When a token is set, `/docs`, `/redoc` and `/openapi.json` answer `404`.
+
+When the token is empty, nothing is checked and anyone who can reach the server can read the wearer's location and camera and control safety alerts; the server logs a warning at startup. Even on one computer, other programs and other users of it can reach `localhost`, so set a token whenever the dashboard is used for real.
+
+Clients should always offer the `aerograph` subprotocol, token or not: a browser that offers subprotocols drops a connection the server accepts without one, and the server always picks `aerograph` when it is offered.
+
+### CORS
+
+Browser origins allowed to call the API come from `AEROGRAPH_CORS_ORIGINS` (comma separated, default `http://localhost:3000,http://127.0.0.1:3000`). Add the address you open the dashboard from, such as `http://192.168.1.20:3000`. Credentialed CORS is off: the API uses a bearer token, not cookies.
+
+### Cross-origin protection
+
+CORS only stops a page from *reading* responses; it does not stop it from *sending* requests. So, token or not:
+
+- a `POST`, `PUT`, `PATCH` or `DELETE` whose `Origin` header is not in `AEROGRAPH_CORS_ORIGINS` (and is not the backend's own address, see below) is refused with `403 {"detail": "Origin not allowed"}`;
+- a WebSocket handshake with such an `Origin` is accepted and closed with code **4403**.
+
+The backend's own address (`Origin` equal to `scheme://Host`) only counts when the `Host` cannot be re-pointed by DNS: `localhost` (or `*.localhost`), a literal IP address such as `192.168.1.20:8000`, or a name listed in `AEROGRAPH_ALLOWED_HOSTS` (comma separated, e.g. `laptop.local`). Otherwise a page at `http://evil.example:8000` whose name is switched to `127.0.0.1` after it loads (DNS rebinding) would pass as same-origin. This guard covers writes and WebSockets; without a token, reads remain open to such a page, so set `AEROGRAPH_AUTH_TOKEN` whenever the backend is reachable by anything but you.
+
+Requests without an `Origin` header (curl, scripts, the phone app) are not affected.
+
+### Request size
+
+Request bodies larger than `AEROGRAPH_MAX_BODY_BYTES` (default 12 MB) are refused with `413` before they are read, whether they declare a `Content-Length` or are sent in chunks. Individual endpoints have smaller limits on top (2 MB for a spoken safety answer).
+
+### Invalid ids
+
+Session ids are generated as `session_<12 hex>`. Any id in a path or body that is not 1-64 letters, digits, `_` or `-` (starting with a letter or digit) is rejected with `400 {"detail": "Invalid session_id."}` before it can reach the file system.
+
 ---
 
 ## 1. Health
 
 ### `GET /health`
 
-Service health check. Returns status of each pipeline component.
+Service health check. Returns the status of each pipeline component. Open without a token; it reports readiness flags only (no paths, names, ids or secrets).
 
 **Response 200:**
 ```json
@@ -18,13 +55,16 @@ Service health check. Returns status of each pipeline component.
   "yolo_loaded": true,
   "chroma_ready": true,
   "clip_loaded": false,
+  "visual_search_status": "still loading, try again in a minute",
   "spatial_graph_ready": true,
   "camera_streaming": false,
   "safety_monitor_ready": true,
+  "safety_server_speech": true,
   "notifier_bus_ready": true,
   "telegram_enabled": false,
   "whatsapp_enabled": true,
-  "twilio_enabled": false
+  "twilio_enabled": false,
+  "auth_enabled": true
 }
 ```
 
@@ -33,15 +73,18 @@ Service health check. Returns status of each pipeline component.
 |-------|------|---------|
 | `status` | string | Always `"ok"` if server responds |
 | `yolo_loaded` | bool | YOLO11n detector loaded and ready |
-| `chroma_ready` | bool | ChromaDB directory exists |
-| `clip_loaded` | bool | CLIP RN50 model loaded (lazy — flips to `true` on first query) |
-| `spatial_graph_ready` | bool | SpatialGraph initialised (JSON manifest loaded) |
-| `camera_streaming` | bool | At least one WebSocket subscriber connected to stream |
-| `safety_monitor_ready` | bool | SafetyMonitor initialised and running in `monitoring` state |
+| `chroma_ready` | bool | ChromaDB is open (visual search finished loading) |
+| `clip_loaded` | bool | CLIP + ChromaDB finished loading. They load on a background thread at startup, so the API is usable before this flips to `true` |
+| `visual_search_status` | string | `"ready"`, or why visual search is unavailable: `disabled by AEROGRAPH_VISUAL_SEARCH=0`, `missing packages: torch, open_clip`, `still loading, try again in a minute`, `failed to load, see the server log` |
+| `spatial_graph_ready` | bool | SpatialGraph initialised (session manifests on disk) |
+| `camera_streaming` | bool | Frames are arriving from the camera right now. `false` while no session records, and also while the loop waits for a camera that is not reachable |
+| `safety_monitor_ready` | bool | SafetyMonitor initialised |
+| `safety_server_speech` | bool | The backend's speaker says the safety prompts (`AEROGRAPH_SAFETY_SERVER_SPEECH`, default on). The dashboard says them itself when this is false or it runs on another machine |
 | `notifier_bus_ready` | bool | NotifierBus (Telegram + WhatsApp + Twilio) constructed on startup |
-| `telegram_enabled` | bool | `TELEGRAM_BOT_TOKEN` env var is set |
-| `whatsapp_enabled` | bool | `WHATSAPP_BRIDGE_URL` points at a reachable Baileys bridge |
+| `telegram_enabled` | bool | `TELEGRAM_BOT_TOKEN` is set |
+| `whatsapp_enabled` | bool | A loopback `WHATSAPP_BRIDGE_URL` and `WHATSAPP_BRIDGE_SECRET` are set. Whether the bridge is running and linked is reported per contact when an alert is sent |
 | `twilio_enabled` | bool | `TWILIO_SID`, `TWILIO_TOKEN`, and `TWILIO_FROM` all set |
+| `auth_enabled` | bool | `AEROGRAPH_AUTH_TOKEN` is set, so `/v1` requires the token |
 
 ---
 
@@ -51,7 +94,7 @@ All endpoints under `/v1/session`.
 
 ### `POST /v1/session/start`
 
-Begin a new capture session at a named location.
+Begin a new capture session at a named location. **The camera starts now** and keeps running while the session records, whether or not a dashboard is connected, so the safety monitor, the obstacle announcer and the spatial memory always see frames. If the camera is not reachable yet (phone app not started), it keeps retrying with backoff until it is, or until the session stops.
 
 **Request:**
 ```json
@@ -69,13 +112,15 @@ Begin a new capture session at a named location.
 }
 ```
 
-**Errors:** 500 if SpatialGraph not initialised.
+**Errors:** 422 if `location_name` is empty or longer than 128 characters; 500 if SpatialGraph is not initialised.
 
 ---
 
 ### `POST /v1/session/{session_id}/stop`
 
-Finish a session. Persists manifest + objects to disk.
+Finish a session. Persists manifest + objects to disk. Every live stream watching this session, from any client, receives a `session_stopped` error and is closed with **4009**. If another session is still recording, the camera switches to it; otherwise the camera stops, even if dashboards are still open. Stopping a session that already stopped returns it unchanged (the first `stopped_at` is kept).
+
+Sessions are saved when a scene closes and every few seconds while recording. Sessions still recording when the server shuts down are stopped and saved; sessions a killed server left recording are closed at the next start, with `stopped_at` set to the end of their last scene.
 
 **Response 200:**
 ```json
@@ -88,7 +133,7 @@ Finish a session. Persists manifest + objects to disk.
 }
 ```
 
-**Errors:** 404 if session not found.
+**Errors:** 400 for an invalid id, 404 if the session is not found.
 
 ---
 
@@ -112,7 +157,7 @@ List deduplicated objects for a session (one entry per physical object, with co-
       "frame_w": 640,
       "frame_h": 480,
       "avg_confidence": 0.92,
-      "co_occurred_with": ["obj_3", "obj_7"]
+      "co_occurred_with": ["bottle", "dining table"]
     }
   ]
 }
@@ -124,7 +169,7 @@ List deduplicated objects for a session (one entry per physical object, with co-
 
 ### `GET /v1/session/{session_id}/scenes`
 
-List raw scenes (3-second windows) with frame-level detections.
+List raw scenes with per-class sightings. A scene closes after 3 s without detections or once it is 5 s long (`AEROGRAPH_SCENE_MAX_DURATION_S`), so `co_occurred_with` only links objects seen within a few seconds of each other.
 
 **Response 200:**
 ```json
@@ -134,34 +179,31 @@ List raw scenes (3-second windows) with frame-level detections.
     {
       "index": 0,
       "start": 1721308800.123,
-      "end": 1721308845.789,
+      "end": 1721308804.9,
       "sightings": {
         "cup": {
-          "first_seen": 1721308800.123,
-          "last_seen": 1721308845.789,
+          "class": "cup",
           "frame_count": 15,
-          "first_bbox": [300, 220, 340, 260],
+          "first_seen": 1721308800.123,
+          "last_seen": 1721308804.9,
           "last_bbox": [305, 225, 345, 265],
-          "first_centroid": [320, 240],
           "last_centroid": [325, 245],
           "avg_confidence": 0.92,
           "frame_w": 640,
           "frame_h": 480
         },
         "bottle": {
-          "first_seen": 1721308810.0,
-          "last_seen": 1721308840.0,
+          "class": "bottle",
           "frame_count": 8,
-          "first_bbox": [400, 180, 450, 250],
+          "first_seen": 1721308801.0,
+          "last_seen": 1721308804.0,
           "last_bbox": [405, 185, 455, 255],
-          "first_centroid": [425, 215],
           "last_centroid": [430, 220],
           "avg_confidence": 0.87,
           "frame_w": 640,
           "frame_h": 480
         }
-      },
-      "persist_counter": 3
+      }
     }
   ]
 }
@@ -173,7 +215,7 @@ List raw scenes (3-second windows) with frame-level detections.
 
 ### `GET /v1/sessions`
 
-List every known session across all locations.
+List every known session across all locations, newest `started_at` first.
 
 **Response 200:**
 ```json
@@ -217,23 +259,23 @@ Diff two explicit sessions.
   "location_name": "kitchen",
   "changes": [
     {
+      "object": "bottle",
+      "status": "new",
+      "category": "hazard",
+      "co_occurrence_before": [],
+      "co_occurrence_after": ["dining table"],
+      "note": "A bottle appeared near the table. Possible hazard, watch your step."
+    },
+    {
       "object": "cup",
       "status": "moved",
       "category": "personal",
-      "displacement_m": 0.42,
-      "direction": "right",
-      "co_occurrence_before": ["fridge"],
-      "co_occurrence_after": ["fridge"],
-      "note": "The cup moved about 0.42 meters to your right."
-    },
-    {
-      "object": "keys",
-      "status": "new",
-      "category": "personal",
       "displacement_m": null,
-      "co_occurrence_before": [],
-      "co_occurrence_after": ["wallet"],
-      "note": "The keys appeared in the current session."
+      "direction": "right",
+      "movement": "about a step to your right",
+      "co_occurrence_before": ["dining table"],
+      "co_occurrence_after": ["dining table"],
+      "note": "Your cup moved about a step to your right."
     }
   ],
   "summary": {
@@ -241,19 +283,39 @@ Diff two explicit sessions.
     "missing": 0,
     "moved": 1,
     "context_changed": 0,
-    "unchanged": 10
-  }
+    "unchanged": 10,
+    "not_in_view": 0
+  },
+  "not_in_view": [],
+  "spoken": "2 changes since this morning. Careful, a bottle is new, near the table. Your cup moved about a step to your right."
 }
 ```
+
+**Change fields:**
+| Field | Present on | Notes |
+|-------|-----------|-------|
+| `object`, `status`, `category`, `note` | all | `note` is one sentence, safe to read aloud |
+| `co_occurrence_before` / `co_occurrence_after` | all | neighbour classes in the reference / current visit |
+| `movement` | `moved` | qualitative phrase, e.g. `"a little to your left"`, `"across the room, to your right"` |
+| `direction` | `moved` | `left`, `right`, `closer`, `further` or `in_place` |
+| `displacement_m` | `moved` | always `null`; kept for compatibility. A single moving camera cannot measure metres, so none are reported |
+| `gained_neighbors` / `lost_neighbors` | `context_changed` | |
+| `where` | live diff only, every status except `missing` | `{ "clock": 12, "side": "ahead", "distance": "few_steps", "phrase": "ahead of you, a few steps away" }`, relative to where the camera faces now |
+
+**Ordering:** hazards that are `new` or `moved` first, then `moved`, `new`, `missing`, `context_changed`, `unchanged` (alphabetical within a group).
+
+**`spoken`:** a few short sentences for text-to-speech: the number of moved/new/missing objects and the first three of them, hazards first (`"Careful, ..."`). Objects in `not_in_view` are never mentioned. With no changes it reads e.g. `"Nothing has changed since this morning."`
 
 **Status values:**
 | Status | Meaning |
 |--------|---------|
-| `new` | Object only in current session |
-| `missing` | Object only in reference session |
-| `moved` | Same object_id, centroid shifted > threshold, **and** shares ≥1 neighbour with reference |
-| `context_changed` | Object present but neighbour set changed significantly (anchors moved/removed) |
+| `new` | Object only in current visit |
+| `missing` | Object only in reference visit (live diff: and it should be inside the current frame) |
+| `moved` | Same class, centroid shifted > threshold, **and** shares ≥1 neighbour with reference |
+| `context_changed` | Object present but neighbour set changed (anchors moved/removed) |
 | `unchanged` | Same position, same neighbours |
+
+`not_in_view` (top-level list and `summary.not_in_view` count) holds remembered objects that are simply outside the live camera frame; it is always empty for stored-vs-stored diffs.
 
 **Errors:** 404 if either session not found.
 
@@ -276,13 +338,49 @@ Auto-find the previous session at a location and diff against current.
 
 ---
 
+### `POST /v1/diff/live`
+
+Diff what the camera sees right now against the most recent stopped session at a location.
+
+**Request:**
+```json
+{
+  "location_name": "kitchen",
+  "session_id": ""
+}
+```
+`session_id` is optional; it defaults to the session the camera is bound to and is excluded from the reference candidates.
+
+**Response:** Same as `/diff/compare`, plus `"live": true`. `current_session` is a synthetic summary with `"session_id": "live_camera"`. Each change except `missing` carries `where`. A remembered object counts as `missing` only when its last position, re-anchored on objects from the same scene that are visible now, falls inside the frame; otherwise it is listed in `not_in_view`.
+
+**Errors:** 400 for an invalid `session_id`, 503 if the camera is not running or its latest frame is more than 5 s old (an old frame would describe the room as it was), 404 if no previous stopped session exists at that location.
+
+In a live diff an object is only `moved` after the camera's own movement is taken out: the shift that most objects of the remembered scene agree on is treated as the camera turning, so pointing the phone another way does not report the whole room as moved. With too few of those objects in view, nothing is called moved.
+
+All three diff endpoints answer 400 for an invalid session id.
+
+---
+
 ## 4. Query
 
 Endpoints under `/v1/query`. Natural-language questions about the environment.
 
 ### `POST /v1/query`
 
-Answer a text question. Uses spatial graph + LLM (glm-5.1 via NVIDIA NIM).
+Answer a text question from spatial memory, using the LLM (glm-5.1 via NVIDIA NIM) only when needed.
+
+- **Memory fast path (no LLM call):** "where is / where's / where did I leave / have you seen / find / is there <thing>" when `<thing>` names an object the detector knows, and questions about the user's own surroundings ("what's around me / in front of me / what do you see / describe the room / where am I"). The object is the noun phrase before any preposition, pronoun or time word ("the cup **on the table**", "my phone **yesterday**", "a chair **near me**"). Everyday words map to detector classes (`phone` → `cell phone`, `mug` → `cup`, `sofa` → `couch`, plurals too). Everyday things the detector cannot see (glasses, keys, wallet, charger, stairs, ...) get an honest `"I can't recognise keys yet. ..."`. Anything else ("where can I sit", "is there a car coming", "what's in front of the TV") goes to the LLM. Answers use clock positions relative to where the camera faced (12 o'clock is straight ahead, the frame spans about 10 to 2), coarse distances (`within reach`, `close by`, `a few steps away`, `across the room`) and recency (`40 seconds ago`). The live camera view is used when it is under 5 s old and bound to the session; otherwise this visit's memory, then earlier visits (same location first).
+  - e.g. `"Your cup is at 2 o'clock, close by, near the laptop."`
+  - e.g. `"I haven't seen your remote during this visit. I last saw it here about 10 minutes ago, near the couch."`
+- **LLM path:** other questions. The context lists each object as `cup (personal): 2 o'clock, close by, seen 40 s ago, near laptop`, plus changes since the last visit when `location_name` is given.
+- **Fallback:** if the LLM errors, returns nothing or takes longer than `AEROGRAPH_LLM_TIMEOUT_S` (default 10 s), the answer comes from memory, prefixed with `"I'm offline right now, so this is from memory. "`. A where-question about something memory cannot answer says so instead: `"I'm offline right now and can't find the dog from memory. ..."`.
+
+Every answer says where it came from:
+
+| Field | Values | Meaning |
+|-------|--------|---------|
+| `source` | `"memory"` \| `"llm"` | `memory`: answered from the spatial memory alone, works offline (fast path, fallback, or no session). `llm`: written by the language model from the memory context |
+| `intent` | `"where"` \| `"around"` \| `null` | The fast-path question type, or `null` for everything else |
 
 **Request:**
 ```json
@@ -297,65 +395,83 @@ Answer a text question. Uses spatial graph + LLM (glm-5.1 via NVIDIA NIM).
 | Field | Required | Default | Notes |
 |-------|----------|---------|-------|
 | `question` | yes | — | 1–500 chars |
-| `session_id` | no | latest session | If empty, uses most recent session |
+| `session_id` | no | recording session | If empty, uses the session that is recording now, else the most recently started one |
 | `location_name` | no | "" | Optional filter for visual search |
 
 **Response 200:**
 ```json
 {
-  "answer": "Your keys are on the kitchen counter, next to the coffee maker.",
+  "answer": "Your keys are at 2 o'clock, close by, near the coffee maker.",
+  "source": "memory",
+  "intent": "where",
   "session_id": "session_f6e5d4c3b2a1",
   "location_name": "kitchen"
 }
 ```
 
 **Notes:**
-- Returns 503 if LLM unavailable (NVIDIA_API_KEY not set or NIM down).
-- Returns 400 if no sessions exist.
+- An unavailable LLM (NVIDIA_API_KEY not set, NIM down, or no answer within `AEROGRAPH_LLM_TIMEOUT_S`) does not cause an error: the answer comes from memory instead, and `source` is `"memory"`.
+- Returns 400 if no sessions exist or `session_id` is invalid, 503 if the spatial graph is not loaded.
 
 ---
 
 ### `POST /v1/query/voice`
 
-Upload audio → transcribe (Groq Whisper → local faster-whisper fallback) → answer.
+Upload audio → transcribe (Groq Whisper → local faster-whisper fallback) → answer. Transcription and the LLM call run in a worker thread, so live streams keep flowing while a question is answered.
 
 **Request:** `multipart/form-data`
 | Field | Type | Required |
 |-------|------|----------|
-| `audio` | file | yes |
+| `audio` | file (max 10 MB; webm, ogg, mp4/m4a, mp3, wav, flac) | yes |
 | `session_id` | string | no |
 | `location_name` | string | no |
 
 **Response 200:**
 ```json
 {
-  "answer": "Your keys are on the kitchen counter.",
+  "answer": "Your keys are at 2 o'clock, close by.",
+  "source": "memory",
+  "intent": "where",
   "transcription": "where are my keys",
   "session_id": "session_f6e5d4c3b2a1"
 }
 ```
 
-**Errors:** 400 empty audio, 422 transcription failed, 503 LLM/STT unavailable.
+**Errors** (all `{"detail": "..."}`):
+| Status | When |
+|--------|------|
+| 400 | Empty audio, no session exists, or invalid `session_id` |
+| 413 | Audio larger than 10 MB |
+| 422 | No speech recognised |
+| 503 | Speech-to-text unavailable (no Groq key and no local model). Secrets are removed from the detail |
+
+The upload is read in chunks and refused with 413 as soon as it passes 10 MB, the same limit as `/v1/safety/voice_audio`. LLM failures fall back to a memory answer, as for `/v1/query`. Transcripts and answers are only logged at DEBUG level.
 
 ---
 
 ### `POST /v1/query/speak`
 
-Upload audio → transcribe → answer → speak aloud (pyttsx3, non-blocking).
+Upload audio → transcribe → answer → speak aloud on the server (non-blocking). The answer interrupts ordinary speech but never an obstacle alert or the safety check.
+
+Server speech has four levels, highest first: `safety` (the "are you okay?" check), `hazard` (obstacle alerts with `AEROGRAPH_SERVER_SPEECH=1`), `answer` (this endpoint) and `normal`. New speech interrupts only a strictly lower level and drops queued lower-level speech; speech of the same or a higher level finishes first.
 
 **Request:** Same as `/voice` (`multipart/form-data`).
 
 **Response 200:**
 ```json
 {
-  "answer": "Your keys are on the kitchen counter.",
+  "answer": "Your keys are at 2 o'clock, close by.",
+  "source": "memory",
+  "intent": "where",
   "transcription": "where are my keys",
   "session_id": "session_f6e5d4c3b2a1",
   "spoken": true
 }
 ```
 
-**Notes:** Audio plays on server machine (not streamed back). Returns immediately after queuing speech.
+**Errors:** same as `/voice`.
+
+**Notes:** Audio plays on the server machine (not streamed back). Returns immediately after queuing speech. Uses SAPI5 on Windows, pyttsx3 elsewhere; with no engine installed the text is only logged and `spoken` is still `true`.
 
 ---
 
@@ -393,7 +509,8 @@ Search CLIP keyframe index by text description (e.g., "red mug on table").
 ```
 
 **Notes:**
-- Returns empty results + error message if CLIP not loaded yet (first query triggers ~2 min download).
+- CLIP + ChromaDB load in the background at server start when `torch`, `open_clip` and `chromadb` are installed (disable with `AEROGRAPH_VISUAL_SEARCH=0`). Until then the response is `{"results": [], "total": 0, "error": "Visual search is not available: <reason>."}`, where the reason is e.g. `missing packages: torch, open_clip`, `still loading, try again in a minute` or `failed to load, see the server log`. The same reason is in `/health` as `visual_search_status`.
+- Returns 503 if the search itself fails.
 - Does not require `session_id`; searches across all locations or filtered by `location_name`.
 
 ---
@@ -404,61 +521,139 @@ Endpoints under `/v1/session/{session_id}/`.
 
 ### `WS /v1/session/{session_id}/stream`
 
-WebSocket. Subscribes to live camera + detection loop for a session.
+WebSocket. Taps into the live camera + detection loop of a recording session. The camera is already running (it starts with the session); this socket only lets a client watch it. Auth: subprotocols `["aerograph", "auth.<token>"]`, see [Authentication](#authentication).
 
 **Query params:**
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `include_frame` | boolean | `false` | If true, includes base64 JPEG (`frame_b64`) in each frame message |
+| `include_frame` | boolean | `false` | If true, each frame message includes a base64 JPEG (`frame_b64`) of that exact frame with boxes drawn |
 
 **Connection:**
-- Validates session exists (closes with code 4004 if not).
-- Gets/creates shared `CameraStream` singleton, binds it to the session.
-- Sends initial status ack, then one message per detection pass (~5 FPS).
+- The server accepts (with subprotocol `aerograph` when offered), then closes with **4401** for a missing or wrong token, **4004** if the session does not exist or **4009** if it exists but is no longer recording. Only a recording session can take over the camera, so an old dashboard tab cannot redirect detections into a stopped session.
+- The shared camera is bound to the session; if several recording sessions are streamed, the most recent connection wins.
+- When the session is stopped (by this client or any other), the socket receives a `session_stopped` error and is closed with **4009**. A stream never keeps the camera on after recording ends.
+- Sends a status ack, then one message per processed frame (up to `AEROGRAPH_STREAM_FPS`, default 8).
+- A slow client skips frames rather than falling behind: it always receives the newest ones. Obstacle alerts (`events`) of skipped frames are moved to the next frame it receives, so none is lost.
 
 **Messages (server → client):**
 
-**Status ack (first message after accept):**
+Status ack (first message):
 ```json
 {
   "type": "status",
   "session_id": "session_a1b2c3d4e5f6",
   "streaming": true,
-  "include_frame": false
+  "include_frame": false,
+  "camera": "connected"
 }
 ```
+`camera` is the camera state when the client joined: `starting` (opening the camera), `connected` (frames are arriving) or `reconnecting` (the camera dropped or is not reachable yet). Later changes arrive as `camera` messages.
 
-**Frame message (repeated):**
+Frame (repeated):
 ```json
 {
   "type": "frame",
   "timestamp": 1721308850.123,
   "frame_shape": [480, 640],
   "detections": [
-    { "class": "cup", "bbox": [300,220,340,260], "confidence": 0.91 },
-    { "class": "bottle", "bbox": [400,180,450,250], "confidence": 0.85 }
+    { "class": "cup", "bbox": [300,220,340,260], "centroid": [320,240], "confidence": 0.91 }
   ],
-  "roll": 0,
-  "frame_b64": "/9j/4AAQSkZJRgABAQ..."  // only if include_frame=true
+  "roll": 1532,
+  "events": [
+    {
+      "type": "announce",
+      "priority": "high",
+      "text": "Chair ahead, within reach",
+      "class": "chair",
+      "distance": "within_reach",
+      "side": "ahead",
+      "clock": 12,
+      "timestamp": 1721308850.123
+    }
+  ],
+  "frame_b64": "/9j/4AAQSkZJRgABAQ..."
 }
 ```
+- `roll`: frame counter since the server started (increases by one per processed frame).
+- `events`: present only when a frame observer produced events for this frame (see below).
+- `frame_b64`: only with `include_frame=true`.
+
+**Obstacle announcements (`events[].type == "announce"`).** The server's hazard announcer watches every frame and emits at most one alert per frame for obstacles in the user's way (hazard-category objects, furniture you can walk into, people and vehicles):
+
+| Field | Values |
+|-------|--------|
+| `priority` | `"high"` (vehicles, anything within reach, or close by straight ahead) or `"normal"` |
+| `text` | Sentence to read aloud, e.g. `"Someone on your left, close by"` |
+| `class` | Detector class |
+| `distance` | `"within_reach"`, `"close"` (close by) or `"few_steps"` (a few steps away). Objects across the room (`"far"`) are not announced |
+| `side` | `"left"`, `"ahead"` or `"right"` |
+| `clock` | Clock direction, 12 is straight ahead (the frame spans about 10 to 2) |
+| `timestamp` | Frame time, Unix seconds |
+
+An object is announced when it appears or first comes within a few steps, and again only if it comes closer or leaves for a while and returns after an 8 s per-class cooldown. There are at least 2.5 s between any two alerts, and the announcer forgets what it said whenever the camera loop restarts. The dashboard reads the `text` aloud (high priority interrupts). Set `AEROGRAPH_SERVER_SPEECH=1` to also speak high-priority alerts on the computer running the backend; it is off by default so the two do not talk over each other.
+
+Camera state (sent when frames start arriving, when an IP camera drops and comes back, or when a recording session is waiting for a camera that is not reachable yet). `connected` means frames are actually arriving, not just that the connection opened:
+```json
+{ "type": "camera", "state": "reconnecting" }
+{ "type": "camera", "state": "connected" }
+```
+After `CAMERA_MAX_READ_FAILURES` empty reads (default 20) the capture is reopened with backoff from 0.5 s up to 8 s. A camera that is not reachable is retried the same way for as long as the session records, so a missing camera shows as `reconnecting`, not as an error. A video file source is played in a loop at its own frame rate and never reports `reconnecting` at its end.
+
+Error (always the last message; the server then closes the socket):
+```json
+{
+  "type": "error",
+  "code": "session_stopped",
+  "detail": "This session was stopped."
+}
+```
+| `code` | Close code | When |
+|--------|------------|------|
+| `session_stopped` | 4009 | The session was stopped, by this client or another one |
+| `pipeline_error` | 1011 | The detection loop failed and could not restart |
+
+A frame that fails to process is skipped, and a detection loop that fails while the session records restarts by itself.
 
 **Close codes:**
 | Code | Reason |
 |------|--------|
-| 4004 | Session not found |
 | 1000 | Normal closure (client disconnected) |
+| 1011 | The pipeline failed (a `pipeline_error` message precedes it) |
+| 4401 | Missing or wrong auth token (only when `AEROGRAPH_AUTH_TOKEN` is set) |
+| 4004 | Session not found |
+| 4009 | Session is not recording: stopped before the client connected (or the server restarted since it started), or stopped while connected (a `session_stopped` message precedes it) |
 
 **Notes:**
-- Single `CameraStream` instance shared across all WS connections (subscriber model).
-- Camera auto-starts on first subscriber, auto-stops when last unsubscribes.
-- `roll` field reserved for future IMU integration (currently 0.0).
+- One `CameraStream` is shared by all connections. The camera runs exactly while a session is recording: opening or closing the dashboard never starts, pauses or extends recording or the safety monitor.
+
+#### Frame observers (server-side hook)
+
+Other backend components can attach per-frame events to the stream without touching the WebSocket code:
+
+```python
+from backend.pipeline import registry
+
+def hazard_observer(detections, frame_shape, ts):
+    # detections: smoothed detections of this frame (same shape as above)
+    # frame_shape: (height, width); ts: frame timestamp (epoch seconds)
+    if any(d["class"] == "knife" for d in detections):
+        return [{"type": "hazard", "class": "knife", "message": "Knife ahead"}]
+    return None
+
+unregister = registry.get_camera_stream().register_observer(hazard_observer)
+```
+
+- Observers run on the detection thread for every processed frame, in registration order. Keep them fast (well under 10 ms) and non-blocking; hand slow work (speech, network) to another thread.
+- Return a list of JSON-serialisable dicts, or `None`. All observers' events for a frame are concatenated into that frame's `events` field.
+- Exceptions are logged and ignored; they never stop the stream.
+- Observers run whether or not anyone is connected, as long as the camera loop is running.
+- `cam.add_start_listener(fn)` calls `fn()` on the detection thread each time a loop starts, before its first frame; use it to reset per-stream state. The obstacle announcer is wired this way in `backend/main.py`.
 
 ---
 
 ### `GET /v1/session/{session_id}/snapshot`
 
-One-shot REST snapshot of latest frame + detections.
+One-shot snapshot of the latest frame + detections.
 
 **Query params:**
 | Param | Type | Default |
@@ -469,23 +664,22 @@ One-shot REST snapshot of latest frame + detections.
 ```json
 {
   "available": true,
-  "timestamp": 1721308850.123,
   "frame_shape": [480, 640],
   "detections": [
-    { "class": "cup", "bbox": [300,220,340,260], "confidence": 0.91 }
+    { "class": "cup", "bbox": [300,220,340,260], "centroid": [320,240], "confidence": 0.91 }
   ],
-  "roll": 0,
   "frame_b64": "/9j/4AAQSkZJRgABAQ..."
 }
 ```
 
-**Response if camera not running:**
+**Response if the camera is not running:**
 ```json
 {
   "available": false,
   "detail": "Detection loop not running."
 }
 ```
+`detail` carries the camera error instead when the camera could not be opened.
 
 ---
 
@@ -494,10 +688,11 @@ One-shot REST snapshot of latest frame + detections.
 | State | When `true` | When `false` |
 |-------|-------------|--------------|
 | `yolo_loaded` | YOLO ONNX loaded at startup | Model export/load failed |
-| `chroma_ready` | ChromaDB path exists | First run, dir not created |
-| `clip_loaded` | First query triggered CLIP load (lazy) | Not yet loaded (startup) |
-| `spatial_graph_ready` | SpatialGraph initialised | JSON load failed |
-| `camera_streaming` | ≥1 WS subscriber connected | No active subscribers |
+| `chroma_ready` | ChromaDB opened by the visual search loader | Still loading, disabled, or missing packages |
+| `clip_loaded` | CLIP + ChromaDB finished loading in the background | Still loading, disabled, or missing packages (see `visual_search_status`) |
+| `spatial_graph_ready` | SpatialGraph initialised | Initialisation failed |
+| `camera_streaming` | Frames arriving from the camera | No session recording, or the camera is not reachable |
+| `auth_enabled` | `AEROGRAPH_AUTH_TOKEN` set | Open API (local only) |
 
 ---
 
@@ -508,37 +703,67 @@ One-shot REST snapshot of latest frame + detections.
 { "detail": "Session 'session_xxx' not found." }
 ```
 
-**503 Service Unavailable:**
+**401 Unauthorized** (token set, header missing or wrong):
 ```json
-{ "detail": "LLM not available. Check NVIDIA_API_KEY." }
+{ "detail": "Missing or invalid Authorization header. Expected: Bearer <token>" }
 ```
+
+**403 Forbidden** (a write from a web page on another origin, see [Cross-origin protection](#cross-origin-protection)):
 ```json
-{ "detail": "CLIP model not available" }
+{ "detail": "Origin not allowed" }
+```
+
+**413 Payload Too Large** (body over `AEROGRAPH_MAX_BODY_BYTES` or an endpoint's own limit):
+```json
+{ "detail": "Request body too large (limit 12 MB)." }
+```
+
+**503 Service Unavailable** (speech-to-text down; the LLM never causes a 503, its failures fall back to memory):
+```json
+{ "detail": "Speech-to-text is unavailable (GROQ_API_KEY is not set; local model: ...)." }
 ```
 
 **400 Bad Request:**
 ```json
-{ "detail": "No active session. Start one first." }
+{ "detail": "No session yet. Start one first." }
+```
+```json
+{ "detail": "Invalid session_id." }
 ```
 
 **422 Unprocessable Entity:**
 ```json
-{ "detail": "Could not transcribe the audio" }
+{ "detail": "No speech recognised. Please try again." }
 ```
 
 ---
 
 ## 8. Environment Variables (`.env`)
 
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `NVIDIA_API_KEY` | Yes (for LLM) | NVIDIA NIM API key for `glm-5.1` |
-| `GROQ_API_KEY` | Yes (for STT) | Groq API key for Whisper transcription |
-| `CAMERA_SOURCE` | No | Camera index or URL (default `0`) |
+See `.env.example` for every variable with comments. The main ones:
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `NVIDIA_API_KEY` | empty | NVIDIA NIM key (free) for open questions. Without it, answers come from memory |
+| `GROQ_API_KEY` | empty | Groq key (free) for speech-to-text; falls back to local faster-whisper if installed |
+| `CAMERA_SOURCE` | `0` | Camera index or IP camera URL |
+| `AEROGRAPH_AUTH_TOKEN` | empty | Shared API token, see [Authentication](#authentication) |
+| `AEROGRAPH_CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Allowed dashboard origins (also the only origins allowed to write or open WebSockets) |
+| `AEROGRAPH_ALLOWED_HOSTS` | empty | Host names at which a page from the backend's own address may write (see [Cross-origin protection](#cross-origin-protection)); `localhost` and IP addresses always may |
+| `AEROGRAPH_SAFETY_SERVER_SPEECH` | `1` | `0` keeps the backend's speaker quiet during safety checks; the dashboard says the prompts instead |
+| `AEROGRAPH_MAX_BODY_BYTES` | `12582912` (12 MB) | Largest request body accepted |
+| `AEROGRAPH_SERVER_SPEECH` | `0` | `1` speaks high-priority obstacle alerts on the backend computer too |
+| `AEROGRAPH_USER_NAME` | empty | Name used in safety alerts to contacts |
+| `AEROGRAPH_VISUAL_SEARCH` | `1` | `0` skips loading CLIP + ChromaDB |
+| `AEROGRAPH_LLM_TIMEOUT_S` | `10` | Seconds to wait for the LLM before answering from memory |
+| `AEROGRAPH_STREAM_FPS` | `8` | Target detection rate |
+| `TELEGRAM_BOT_TOKEN`, `WHATSAPP_BRIDGE_URL`, `WHATSAPP_BRIDGE_SECRET`, `TWILIO_*` | empty | Alert channels, see [Alert fan-out](#alert-fan-out) |
 
 ---
 
 ## 9. Quick curl Examples
+
+With `AEROGRAPH_AUTH_TOKEN` set, add `-H "Authorization: Bearer $AEROGRAPH_AUTH_TOKEN"` to every `/v1` call.
 
 ```bash
 # Health
@@ -569,17 +794,24 @@ curl "http://localhost:8000/v1/session/session_xxx/snapshot?include_frame=true"
 
 ```python
 import asyncio
-import websockets
 import json
+import os
+
+import websockets
 
 async def listen():
     uri = "ws://localhost:8000/v1/session/session_xxx/stream?include_frame=false"
-    async with websockets.connect(uri) as ws:
+    token = os.environ.get("AEROGRAPH_AUTH_TOKEN", "")
+    protocols = ["aerograph"] + ([f"auth.{token}"] if token else [])
+    async with websockets.connect(uri, subprotocols=protocols) as ws:
         print(await ws.recv())  # status ack
         async for msg in ws:
             data = json.loads(msg)
             if data["type"] == "frame":
                 print(f"Frame {data['timestamp']}: {len(data['detections'])} detections")
+                for event in data.get("events", []):
+                    if event["type"] == "announce":
+                        print("Say:", event["text"])
 
 asyncio.run(listen())
 ```
@@ -592,109 +824,120 @@ All endpoints under `/v1/safety`.
 
 ### Overview
 
-The safety subsystem detects body-cam distress signals (motion silence + downward tilt + brightness drop), prompts the user with TTS ("Are you okay?"), waits 30 seconds for a voice/STT response, and escalates to family contacts (Telegram, WhatsApp, optional Twilio voice call) if no confirmation is received.
+The safety subsystem watches the body-worn camera for the signature of a fall, asks the wearer "Are you okay?" (server speech and dashboard banner), waits up to 30 seconds for an answer, and alerts emergency contacts (Telegram, WhatsApp, optional Twilio call) if none comes or if the wearer asks for help.
 
-**State machine:**
+**State machine** (every transition is atomic; a cancel and an escalation can never both win):
 ```
-MONITORING ─(candidate fires)→ CONFIRMING ─(timeout, no "ok")→ ESCALATING ─(notifiers)→ COOLDOWN
-     ↑                                                                  │
-     └─────────────── STT heard "i'm okay" / cancel button ────────────┘
+MONITORING ─(fall signals held 8 s)→ CONFIRMING ─(no answer in 30 s, or "help")→ ESCALATING ─(sends finished)→ COOLDOWN ─(60 s)→ MONITORING
+                                         │                                                        ↑
+                                         └────────── "I'm okay" (voice) / I'm okay button ────────┘
 ```
+Once `escalating` has started the alert cannot be cancelled: messages may already be on their way. The wearer always hears how it ended: who was reached, that nobody could be reached, or that delivery could not be confirmed.
 
-**Detection signals (3-signal fusion, at least 2 must flag):**
-- Motion energy — `cv2.absdiff` between consecutive greyscale frames, rolling 60s window
-- Vertical tilt — Farneback optical flow at 80×80, flags when mean `|vy|` > 4px/frame
-- Brightness drop — EMA of grey-frame mean falls below 40 (out of 255)
+**Detection signals (at least 2 of 3 must hold together for 8 s):**
+- Stillness — mean absolute difference between consecutive grey frames below ~1 grey level for 1 s.
+- Sudden drop — mean *downward* Farneback optical flow on an 80×80 thumbnail above `SAFETY_TILT_VERT_FLOW` (4 px). A fall is a short jolt, so a drop counts as "recent" for `SAFETY_TILT_LATCH_S` (15 s).
+- Darkness — short-term brightness at least `SAFETY_BRIGHTNESS_DROP_PCT` (60%) below a slow running baseline for 3 s (camera face down or covered). Ignored when the baseline itself is very dark.
 
-**Anti-false-alarm guard:** candidate fires only if the user was physically moving within the last 60 seconds (motion energy > threshold in the trailing window). A user who has been sitting still for 5 minutes does not trigger an alert.
+**Anti-false-alarm guard:** a check only starts if the wearer was moving within the last 60 s. Someone sitting still for five minutes does not trigger an alert.
 
-**Contacts** are stored in `data/safety/contacts.json`. **Incidents** are append-only in `data/safety/incidents.json`.
+**Answers.** Cancelling a real alert by mistake is the worst outcome, so an answer cancels only when every word in it comes from a closed vocabulary: an optional leading "no"/"nope"/"yes", one or more affirmative phrases ("I'm okay", "I'm fine", "all good", "ça va", "je vais bien", "c'est bon", "labas", "hamdoulah"), and optionally "thanks", "really" or a reassurance ("no need to call anyone", "don't call anyone", "I don't need help", "nothing's wrong", "false alarm"). A bare "yes" or "okay" cancels only on its own ("okay mom", "okay thanks", "okay okay" do not). Answers longer than 12 words never cancel.
+
+- Words of distress ("help", "I fell", "I can't get up", "call someone", "come get me", "I'm on the floor", "trapped", "stop it", "get off me", "aidez-moi", "au secours", "par terre", "3awenni", "tbib") and negated affirmatives ("I'm not okay", "I don't think I'm fine", "yeah no", "ça va pas", "manich labas", a bare "no") escalate immediately. Once the wearer asked for help in a check, a later "I'm okay" no longer cancels it.
+- Anything else is unclear: other words ("I'm fine, where am I"), hedges ("I'm okay-ish", "kind of", "ça va aller", "bof ça va", "nchallah labas"), cut-off recordings ("okay so", "I'm fine, I'm just", a transcript ending in "—" or "..."), questions ("am I okay", "you okay", a question mark), "stop", "cancel", "never mind", emoji and background speech. The check keeps waiting, the wearer is asked once more, and silence escalates when the window ends.
+- Our own prompts picked up by the microphone (any run of three or more of their words) are removed first and the rest is judged on its own: "Are you okay? Say I'm okay… help!" escalates; the prompt alone is unclear.
+
+The full table of tested phrases is in `backend/test_safety_phrase_table.py`. Answers are transcribed with language detection, so English, French and Tunisian Arabic all work. Speech only counts while a check is pending or, after an alert, for the follow-up, so nothing said earlier can cancel a later alert.
+
+**After an alert.** If the wearer says they are okay after contacts were alerted, they hear that help is already on the way. When at least one contact was reached on Telegram or WhatsApp, they are also offered a follow-up: saying "tell my contacts I'm okay" or pressing the dashboard button (`POST /all_clear`) sends a short text update ("... now says they're okay") to the contacts who got the alert. It is never sent from a plain "I'm okay", is never a phone call, and is recorded on the incident. The request has to stand on its own ("please tell my contacts I'm okay", "I'm okay, tell my contacts I'm okay", "send the all clear"); "did you tell them I'm okay", "send the all clear when I'm home" or "tell them I'm okay, come get me" do not send it. The offer stays open for 30 minutes, or until a new check starts.
+
+**Speech.** Everything the monitor says is published as a `speech` event. The backend says it on its own speaker unless `AEROGRAPH_SAFETY_SERVER_SPEECH=0`; the dashboard says it with the browser's voice when the backend's speaker is off or the dashboard is not on the same machine as the backend (both addresses loopback), so one machine never hears it twice.
+
+**The monitor sees frames whenever the camera loop runs**: while a session is recording, with or without a dashboard open. With no session recording, it is idle.
+
+**Auth.** When `AEROGRAPH_AUTH_TOKEN` is set every endpoint below requires `Authorization: Bearer <token>`. Browsers cannot set headers on a WebSocket, so `WS /v1/safety/events` takes the token as a subprotocol: `new WebSocket(url, ["aerograph", "auth." + token])` (the server answers with `aerograph`). A missing or wrong token is accepted and closed with 4401; a `?token=` query parameter is not accepted. If the monitor failed to start, the socket is accepted and closed with 4005 (a final code: do not retry). Writes and the WebSocket are refused from web pages on other origins (see [Cross-origin protection](#cross-origin-protection)). Mutating endpoints allow 20 requests per minute per client, except `/cancel`, which is never rate limited.
+
+**Storage.** Contacts live in `data/safety/contacts.json`, incidents (newest 1000) in `data/safety/incidents.json`; both are written atomically with owner-only permissions.
 
 ---
 
 ### `GET /v1/safety/status`
 
-Current monitor state and live signal values. Safe to poll from a dashboard every 2–5 seconds.
+Current monitor state and live signal values. Safe to poll every 2–5 seconds; prefer the WebSocket for live updates.
 
 **Response 200:**
 ```json
 {
-  "state": "monitoring",
+  "state": "confirming",
   "state_since": 1721308800.123,
-  "session_id": "session_a1b2c3",
+  "session_id": "session_a1b2c3d4e5f6",
   "location_name": "kitchen",
   "candidate_active": false,
   "candidate_seconds": 0.0,
-  "confirmation_remaining_s": 0.0,
+  "confirmation_s": 30.0,
+  "confirmation_deadline": 1721308830.123,
+  "confirmation_remaining_s": 21.4,
   "cooldown_remaining_s": 0.0,
   "was_moving_recently": true,
   "recent_motion_magnitude": 8.3,
   "brightness_ema": 142.5,
-  "current_incident_id": ""
+  "brightness_baseline": 150.1,
+  "current_incident_id": "inc_3f9a0c1d2e4b",
+  "is_test": false,
+  "follow_up": null,
+  "server_speech": true
 }
 ```
 
-**Fields:**
 | Field | Type | Meaning |
 |-------|------|---------|
 | `state` | string | `"monitoring"` \| `"confirming"` \| `"escalating"` \| `"cooldown"` \| `"disabled"` |
-| `state_since` | float | Unix timestamp when current state began |
-| `session_id` | string | Active capture session (empty if no session running) |
-| `location_name` | string | Location of the active session |
-| `candidate_active` | bool | True if ≥2 signals are flagged and the countdown is running |
-| `candidate_seconds` | float | Seconds elapsed since candidate first fired |
-| `confirmation_remaining_s` | float | Seconds left in the voice confirmation window (0 if not confirming) |
-| `cooldown_remaining_s` | float | Seconds until the monitor re-arms (0 if not in cooldown) |
-| `was_moving_recently` | bool | At least one motion sample above threshold in the last 60s |
-| `recent_motion_magnitude` | float | Peak motion energy in the trailing 60s window |
-| `brightness_ema` | float | Exponential-moving-average of grey-frame brightness (0–255) |
-| `current_incident_id` | string | ID of the incident being processed (empty if idle) |
+| `state_since` | float | Unix time the current state began |
+| `session_id` / `location_name` | string | Active capture session and its place (empty if none) |
+| `candidate_active` / `candidate_seconds` | bool / float | Fall signals are holding, and for how long |
+| `confirmation_s` | float | Length of the answer window |
+| `confirmation_deadline` | float \| null | Unix time the window closes (null unless confirming) |
+| `confirmation_remaining_s` | float | Seconds left to answer (0 unless confirming) |
+| `cooldown_remaining_s` | float | Seconds until the monitor re-arms |
+| `was_moving_recently` | bool | Any motion sample above threshold in the last 60 s |
+| `recent_motion_magnitude` | float | Peak motion energy in that window |
+| `brightness_ema` / `brightness_baseline` | float | Short-term brightness and its running baseline (0–255) |
+| `current_incident_id` | string \| null | Pending incident, or the most recent one |
+| `is_test` | bool | The pending check was started from the dashboard test button |
+| `follow_up` | object \| null | After an alert (for 30 min, or until the next check): `{incident_id, pending, available, sent}`. `pending` while the alert is still sending; `available` when a "they're okay" update can be sent (show the button only then); `sent` once it went out |
+| `server_speech` | bool | The backend's own speaker says the prompts |
+
+If the monitor failed to start the response is `{"state": "disabled", "detail": "..."}`.
 
 ---
 
 ### `WS /v1/safety/events`
 
-WebSocket stream of safety state transitions and alert lifecycle events. Connect to get real-time updates on the dashboard without polling.
+Live state transitions and alert lifecycle. On connect the server sends a snapshot (`data` has the same shape as `GET /status`), then one JSON message per event. Every message has `type` and `ts` (Unix seconds); fields are at the top level, not under `data`.
 
-**Connection:** `ws://localhost:8000/v1/safety/events`
+| `type` | Extra fields | When |
+|--------|--------------|------|
+| `snapshot` | `data` | Once, on connect |
+| `state` | `from`, `to`, `reason`, `incident_id` | Every state change |
+| `candidate_started` | `flagged_signals` | Fall signals started holding |
+| `candidate_reset` | `reason` | They stopped before the 8 s debounce |
+| `confirming` | `incident_id`, `deadline`, `confirmation_s`, `prompt`, `is_test` | The wearer is being asked |
+| `heard` | `incident_id`, `text`, `classification` (`ok` \| `distress` \| `unclear`) | An answer arrived during a check |
+| `escalating` | `incident_id`, `reason`, `contacts_count`, `keyframes_count` | Contacts are being alerted |
+| `escalated` | `incident_id`, `outcome`, `delivered`, `timed_out`, `channels` (`{name: {sent, failed, skipped, timed_out}}`) | Sending finished |
+| `cancelled` | `incident_id`, `outcome`, `heard_text` | The wearer said they are okay |
+| `follow_up_offered` | `incident_id`, `available` | The wearer said "I'm okay" after the alert went out |
+| `all_clear` | `incident_id`, `delivered`, `channels` | The "they're okay" update finished sending |
+| `speech` | `incident_id`, `kind` (`prompt` \| `reprompt` \| `cancelled` \| `alerting` \| `outcome` \| `offer` \| `follow_up`), `text`, `server_spoken` | Something the monitor says to the wearer, published whether or not the backend's speaker says it |
+| `ping` | — | Keep-alive every 15 s when idle; ignore it |
 
-On connect the server sends an initial snapshot:
 ```json
-{"type": "snapshot", "ts": 1721308800.0, "data": {"state": "monitoring", ...}}
-```
-
-**Subsequent events (sent by the server):**
-
-State transition (published whenever `state` changes):
-```json
-{"type": "state", "ts": 1721308900.0, "from": "confirming", "to": "cooldown", "reason": "alert cancelled"}
-```
-
-Candidate detected (≥2 signals flagged, 8s debounce running):
-```json
-{"type": "candidate_started", "ts": 1721308850.0, "flagged_signals": 2}
-```
-
-Candidate reset (signals dropped before debounce elapsed):
-```json
-{"type": "candidate_reset", "ts": 1721308860.0, "reason": "signals no longer sustained"}
-```
-
-Escalation begun:
-```json
-{"type": "escalating", "ts": 1721308900.0, "incident_id": "inc_xxx", "contacts_count": 2, "keyframes_count": 3}
-```
-
-Alert cancelled:
-```json
-{"type": "cancelled", "ts": 1721308900.0, "incident_id": "inc_xxx", "outcome": "cancelled_by_voice", "heard_text": "i'm okay"}
+{"type": "state", "ts": 1721308900.0, "from": "confirming", "to": "cooldown", "reason": "alert cancelled", "incident_id": "inc_3f9a0c1d2e4b"}
 ```
 
 ---
 
 ### `GET /v1/safety/contacts`
-
-List all emergency contacts.
 
 **Response 200:**
 ```json
@@ -704,8 +947,8 @@ List all emergency contacts.
       "id": "c_840302774d74",
       "name": "Mom",
       "phone": "+21612345678",
-      "telegram_user_id": "",
-      "telegram_username": "@mom",
+      "telegram_user_id": "123456789",
+      "telegram_username": "",
       "channels": ["telegram", "whatsapp"],
       "notes": "primary contact",
       "created_at": 1721308800.0
@@ -718,13 +961,11 @@ List all emergency contacts.
 
 ### `POST /v1/safety/contacts`
 
-Add a new emergency contact.
-
 **Request:**
 ```json
 {
   "name": "Mom",
-  "phone": "+21612345678",
+  "phone": "+216 12 345 678",
   "telegram_user_id": "123456789",
   "telegram_username": "",
   "channels": ["telegram", "whatsapp"],
@@ -732,159 +973,146 @@ Add a new emergency contact.
 }
 ```
 
-`channels` is optional. If omitted the contact receives alerts on **all** channels. Valid channel values: `"telegram"`, `"whatsapp"`, `"call"`.
+Rules (violations return **422** with a readable message):
+- `channels` must contain at least one of `"telegram"`, `"whatsapp"`, `"call"`; unknown names are dropped.
+- `telegram` needs `telegram_user_id` (the numeric chat id; the contact must press Start in a chat with the bot once). `telegram_username` only works for public channels and groups.
+- `whatsapp` and `call` need `phone`: 5–15 digits, optionally with spaces, dashes, brackets and a leading `+`.
+- `call` (Twilio) is paid and only used when `TWILIO_*` is configured.
 
-**Response 201:** Returns the created contact object (same shape as above, with `id` and `created_at` populated).
-
-**Response 503:** Safety store unavailable.
+**Response 200:** the created contact (shape as above).
 
 ---
 
 ### `DELETE /v1/safety/contacts/{contact_id}`
 
-Remove a contact.
-
-**Response 200:**
-```json
-{"deleted": true, "contact_id": "c_840302774d74"}
-```
-
-**Response 404:** Contact not found.
+**Response 200:** `{"deleted": true, "contact_id": "c_840302774d74"}` · **400** malformed id · **404** not found.
 
 ---
 
 ### `POST /v1/safety/test_alert`
 
-Trigger the full alert cycle end-to-end, bypassing detection, for a judge demo or smoke test.
+Starts a check immediately, skipping detection. The wearer is asked "Are you okay?" as in a real alert; if nobody answers, contacts receive a message clearly marked **"AeroGraph test alert - no action needed"**.
 
-- Enters `confirming` state immediately (skips the 8s candidate debounce)
-- Plays "Are you okay?" via TTS
-- Waits 30s for a `voice_heard` call with "i'm okay"
-- If no confirmation → escalates → fan-out to contacts → `cooldown`
+**Request:** no body, or `{}` with `Content-Type: application/json`.
 
-**Response 200:**
-```json
-{"triggered": true, "state": "confirming"}
-```
+**Response 200:** `{"triggered": true, "state": "confirming", "incident_id": "inc_3f9a0c1d2e4b"}`
 
-**Response 409:** Monitor is not in `monitoring` state (e.g. already confirming or in cooldown). Use `GET /v1/safety/status` to check.
-
-**Response 503:** Safety monitor not available.
+**Response 409:** the monitor is not in `monitoring` (already checking, escalating, or cooling down).
 
 ---
 
 ### `POST /v1/safety/cancel`
 
-Manually cancel the in-flight confirmation from the dashboard "I'm okay" button. Only works during `confirming` state.
+The "I'm okay" button. Cancels a pending check.
 
-**Response 200:**
-```json
-{"cancelled": true, "state": "cooldown"}
-```
+**Request:** `{"incident_id": "inc_3f9a0c1d2e4b"}` with `Content-Type: application/json`, naming the check the button was shown for, or `{}` when it is not known. With an id, the press can only cancel that check, so a late press never cancels the next one.
 
-**Response 200 (no-op):** Returns `{"cancelled": false, "state": "monitoring"}` if not confirming.
+**Response 200:** `{"cancelled": true, "state": "cooldown"}`, or `{"cancelled": false, "state": "escalating"}` when escalation had already started (too late to cancel). Without an id, `{"cancelled": false, ...}` also means nothing was pending.
+
+**Response 409:** `{"detail": "That safety check already ended"}`: the named check is no longer pending or escalating.
+
+---
+
+### `POST /v1/safety/all_clear`
+
+After an alert went out: send the contacts who received it a short text update saying the wearer now says they're okay. Only offer it when `status.follow_up.available` is true. Sending runs in the background; the result arrives as an `all_clear` event and is spoken to the wearer.
+
+**Request:** `{"incident_id": "inc_3f9a0c1d2e4b"}` or `{}` (JSON).
+
+**Response 200:** `{"queued": true, "sent": false, "delivered": 0, "state": "cooldown"}`. While the alert itself is still sending, the update is queued and goes out right after it.
+
+**Response 409:** no recent alert (or a different one), the update was already sent, or no contact can get one (only phone calls reached them).
 
 ---
 
 ### `POST /v1/safety/voice_heard`
 
-Inject a text transcript into the confirmation listener. Used by:
-- The dashboard "I'm okay" button (sends `"i'm okay"`)
-- An external STT loop that pipes recognized speech
+Pass a transcript of what the wearer said (from any STT): the answer to "Are you okay?", or, after an alert, "tell my contacts I'm okay".
 
-**Request:**
-```json
-{"text": "i'm okay"}
-```
-
-Recognised phrases (case-insensitive):
-`"i'm okay"`, `"i am okay"`, `"im okay"`, `"okay"`, `"ok"`, `"yes"`, `"fine"`, `"cancel"`, `"stop"`, `"i'm fine"`, `"i am fine"`
+**Request:** `{"text": "I'm okay"}` (1–500 characters)
 
 **Response 200:**
 ```json
-{"queued": true, "state": "confirming"}
+{"accepted": true, "handled": true, "classification": "ok", "state": "cooldown"}
 ```
+`accepted` is false when no check was pending and no follow-up was open (the text is then ignored). `handled` is false when the words did nothing: nothing was listening, or after an alert they were neither "I'm okay" nor a follow-up request. `classification` is `ok`, `distress` (escalation starts at once) or `unclear`.
 
-**Response 503:** Safety monitor not available.
+---
+
+### `POST /v1/safety/voice_audio`
+
+Upload a short recording of what the wearer said; the backend transcribes it with its STT (Groq Whisper, local fallback) and handles it like `voice_heard`. Accepted while a check is pending and, after an alert, while the follow-up is open.
+
+**Request:** `multipart/form-data` with field `audio` (webm/ogg/wav, at most 2 MB).
+
+The language is detected, not assumed, so French and Tunisian answers are understood.
+
+**Response 200:** `{"transcription": "I'm okay", "classification": "ok", "handled": true, "state": "cooldown"}` · **409** no check pending and no follow-up open · **413** too large · **503** speech-to-text is not available (no Groq key and no local model); press the button instead.
 
 ---
 
 ### `GET /v1/safety/incidents?limit=50`
-
-Incident log (append-mostly). Each escalation or cancellation appends one record.
 
 **Response 200:**
 ```json
 {
   "incidents": [
     {
-      "incident_id": "inc_1721308900",
+      "incident_id": "inc_3f9a0c1d2e4b",
       "started_at": 1721308800.0,
-      "trigger": "manual test_alert (detection skipped)",
+      "trigger": "2 of 3 fall signals held",
       "location_name": "kitchen",
-      "session_id": "session_a1b2c3",
-      "outcome": "cancelled_by_voice",
-      "resolved_at": 1721308830.0,
-      "note": "heard: \"i'm okay\""
+      "session_id": "session_a1b2c3d4e5f6",
+      "is_test": false,
+      "outcome": "escalated_and_sent",
+      "resolved_at": 1721308842.0,
+      "channels": {
+        "telegram": {"sent": 1, "failed": 0, "skipped": 0, "timed_out": 0,
+                     "details": [{"contact_id": "c_840302774d74", "ok": true, "skipped": false, "timed_out": false, "detail": "sent"}]},
+        "whatsapp": {"sent": 0, "failed": 1, "skipped": 0, "timed_out": 0,
+                     "details": [{"contact_id": "c_840302774d74", "ok": false, "skipped": false, "timed_out": false, "detail": "bridge unreachable (ConnectError)"}]},
+        "twilio": {"sent": 0, "failed": 0, "skipped": 0, "timed_out": 0, "details": []}
+      },
+      "follow_up": {"sent_at": 1721309000.0, "delivered": 1, "channels": {"telegram": {"sent": 1, "...": "..."}}}
     }
   ],
   "total_returned": 1
 }
 ```
 
-`outcome` values: `"in_progress"` | `"cancelled_by_voice"` | `"cancelled_by_ui"` | `"escalated_and_sent"` | `"false_alarm"`
+`outcome`: `in_progress` · `cancelled_by_voice` · `cancelled_by_ui` · `escalated_and_sent` (at least one message delivered) · `escalation_failed` (nothing confirmed delivered) · `escalation_no_contacts` · `error` (see the server log). A send counted as `timed_out` ran out of time and may still have arrived; `note` then says so. `note` is present when there is something to add (what was heard, why sending failed). `follow_up` is present once a "they're okay" update was sent. Details never contain phone numbers or tokens.
 
-**Query params:** `limit` (int, 1–500, default 50)
+**Query params:** `limit` (1–500, default 50).
 
 ---
 
-### Alert Fan-out
+### Alert fan-out
 
-When escalation fires, the server sends to all three notifiers in parallel via `asyncio.gather(return_exceptions=True)`:
+On escalation every channel and every contact is sent in parallel, each with its own time limit (80 s), so a slow upload to one person never delays or hides a message already delivered to another. A channel that is not configured reports its contacts as `skipped`, which is neither a delivery nor a failure. For Telegram the text message is the alert; photos and the voice note follow within a fixed time budget and their failure does not make the alert a failure.
 
 | Channel | Requirement | Content |
 |---------|-------------|---------|
-| **Telegram** | `TELEGRAM_BOT_TOKEN` env var | Text alert + up to 3 keyframe photos (sendMediaGroup) + TTS voice note (sendVoice) |
-| **WhatsApp** | Baileys bridge at `WHATSAPP_BRIDGE_URL` (default `http://127.0.0.1:7878`) | Text + up to 3 base64 JPEG images |
-| **Twilio** | `TWILIO_SID`, `TWILIO_TOKEN`, `TWILIO_FROM` all set | Outbound voice call reading the alert via TwiML `<Say>`. **Dry-run by default** (no real call unless env vars are present). **Note: Tunisia (+216) numbers are not supported for outbound Twilio voice calls.** |
+| **Telegram** | `TELEGRAM_BOT_TOKEN` | Text alert, up to 3 recent camera frames, short spoken voice note |
+| **WhatsApp** | Bridge in `notifier-whatsapp/` on `WHATSAPP_BRIDGE_URL` (must be localhost) with the same `WHATSAPP_BRIDGE_SECRET` on both sides | Text alert and up to 3 frames |
+| **Twilio** (optional, paid) | `TWILIO_SID`, `TWILIO_TOKEN`, `TWILIO_FROM` | Phone call reading the alert twice. Not available for Tunisian (+216) numbers. |
 
-If any notifier fails (network error, missing credentials, crashed), the others continue. No alert is silently dropped — the `GET /v1/safety/incidents` log records the outcome for every incident.
+The message says who (`AEROGRAPH_USER_NAME`, or a neutral phrase), what happened (no answer, or asked for help), when, and the last known place, then asks the contact to call or check on the wearer. The optional follow-up is text only (Telegram, WhatsApp) and never a phone call.
 
 ---
 
-### WebSocket Event Shapes
-
-Connect with JavaScript:
+### Client example
 
 ```javascript
-const ws = new WebSocket("ws://localhost:8000/v1/safety/events");
+const token = localStorage.getItem("aerograph:auth-token")
+const ws = new WebSocket(
+  "ws://localhost:8000/v1/safety/events",
+  token ? ["aerograph", `auth.${token}`] : ["aerograph"],
+)
 ws.onmessage = (evt) => {
-  const msg = JSON.parse(evt.data);
-  if (msg.type === "snapshot") {
-    renderSafetyStatus(msg.data);     // full status object
-  } else if (msg.type === "state") {
-    showStateTransition(msg.from, msg.to, msg.reason);
-  } else if (msg.type === "escalating") {
-    showEscalationAlert(msg.incident_id, msg.contacts_count);
-  } else if (msg.type === "cancelled") {
-    showCancelledBanner(msg.outcome, msg.heard_text);
-  }
-};
-```
-
-Connect with Python:
-
-```python
-import asyncio, websockets, json
-
-async def listen():
-    uri = "ws://localhost:8000/v1/safety/events"
-    async with websockets.connect(uri) as ws:
-        snapshot = json.loads(await ws.recv())
-        print("snapshot:", snapshot["data"]["state"])
-        async for msg in ws:
-            data = json.loads(msg)
-            print(f"event: {data['type']}", data)
-
-asyncio.run(listen())
+  const msg = JSON.parse(evt.data)
+  if (msg.type === "snapshot") render(msg.data)
+  else if (msg.type === "state") showState(msg.to, msg.reason)
+  else if (msg.type === "confirming") startCountdown(msg.deadline)
+  else if (msg.type === "escalated") showOutcome(msg.outcome, msg.channels)
+}
 ```

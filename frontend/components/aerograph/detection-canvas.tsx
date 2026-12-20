@@ -1,9 +1,9 @@
 "use client"
 
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { Detection } from "@/lib/aerograph/types"
 
-// Accessible, distinct box palette (no purple).
+// Distinct box colours that stay readable on the dark background.
 const PALETTE = [
   "#f5b73d", // amber
   "#5cc8ff", // sky
@@ -14,7 +14,7 @@ const PALETTE = [
   "#e6d15c", // yellow
 ]
 
-function colorForClass(name: string): string {
+export function colorForClass(name: string): string {
   let hash = 0
   for (let i = 0; i < name.length; i++) {
     hash = (hash * 31 + name.charCodeAt(i)) >>> 0
@@ -25,36 +25,48 @@ function colorForClass(name: string): string {
 interface Props {
   detections: Detection[]
   frameShape: [number, number] // [height, width]
+  /** Text alternative describing what the boxes show. */
+  label: string
 }
 
 /**
- * Abstract "radar" rendering of detections: bounding boxes on a dark grid,
- * scaled to the frame dimensions. No camera imagery is shown.
+ * Abstract "radar" rendering of detections: boxes on a dark grid, scaled to
+ * the camera frame. No camera imagery is shown.
  */
-export function DetectionCanvas({ detections, frameShape }: Props) {
+export function DetectionCanvas({ detections, frameShape, label }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const [size, setSize] = useState({ w: 0, h: 0 })
   const [fh, fw] = frameShape
+
+  // Redraw when the canvas is resized (window resize, layout changes).
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect
+      setSize((s) => (s.w === width && s.h === height ? s : { w: width, h: height }))
+    })
+    observer.observe(canvas)
+    return () => observer.disconnect()
+  }, [])
 
   useEffect(() => {
     const canvas = canvasRef.current
-    if (!canvas || !fw || !fh) return
+    const { w: W, h: H } = size
+    if (!canvas || !fw || !fh || !W || !H) return
     const ctx = canvas.getContext("2d")
     if (!ctx) return
 
     const dpr = window.devicePixelRatio || 1
-    const rect = canvas.getBoundingClientRect()
-    canvas.width = rect.width * dpr
-    canvas.height = rect.height * dpr
+    canvas.width = Math.round(W * dpr)
+    canvas.height = Math.round(H * dpr)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ctx.clearRect(0, 0, W, H)
 
-    const W = rect.width
-    const H = rect.height
     const sx = W / fw
     const sy = H / fh
 
-    ctx.clearRect(0, 0, W, H)
-
-    // grid
+    // Grid, with the left / ahead / right thirds the text descriptions use.
     ctx.strokeStyle = "rgba(255,255,255,0.06)"
     ctx.lineWidth = 1
     const step = W / 12
@@ -70,18 +82,19 @@ export function DetectionCanvas({ detections, frameShape }: Props) {
       ctx.lineTo(W, y)
       ctx.stroke()
     }
-
-    // center crosshair
-    ctx.strokeStyle = "rgba(255,255,255,0.12)"
+    ctx.strokeStyle = "rgba(255,255,255,0.16)"
+    ctx.setLineDash([6, 6])
     ctx.beginPath()
-    ctx.moveTo(W / 2, 0)
-    ctx.lineTo(W / 2, H)
-    ctx.moveTo(0, H / 2)
-    ctx.lineTo(W, H / 2)
+    ctx.moveTo(W * 0.36, 0)
+    ctx.lineTo(W * 0.36, H)
+    ctx.moveTo(W * 0.64, 0)
+    ctx.lineTo(W * 0.64, H)
     ctx.stroke()
+    ctx.setLineDash([])
 
-    ctx.font =
-      "600 13px var(--font-atkinson), ui-sans-serif, system-ui, sans-serif"
+    // Canvas fonts cannot use CSS variables, so resolve the page font.
+    const family = getComputedStyle(canvas).fontFamily || "system-ui, sans-serif"
+    ctx.font = `700 14px ${family}`
     ctx.textBaseline = "bottom"
 
     for (const d of detections) {
@@ -95,28 +108,21 @@ export function DetectionCanvas({ detections, frameShape }: Props) {
       ctx.fillStyle = `${color}22`
       ctx.fillRect(rx, ry, rw, rh)
       ctx.strokeStyle = color
-      ctx.lineWidth = 2.5
+      ctx.lineWidth = 3
       ctx.strokeRect(rx, ry, rw, rh)
 
-      const label = `${d.class} ${Math.round(d.confidence * 100)}%`
-      const metrics = ctx.measureText(label)
+      const text = d.class
       const padX = 6
-      const labelH = 20
-      const labelW = metrics.width + padX * 2
+      const labelH = 22
+      const labelW = ctx.measureText(text).width + padX * 2
       const ly = ry > labelH ? ry : ry + rh + labelH
+      const lx = Math.min(rx, W - labelW)
       ctx.fillStyle = color
-      ctx.fillRect(rx, ly - labelH, labelW, labelH)
+      ctx.fillRect(lx, ly - labelH, labelW, labelH)
       ctx.fillStyle = "#141414"
-      ctx.fillText(label, rx + padX, ly - 4)
+      ctx.fillText(text, lx + padX, ly - 4)
     }
-  }, [detections, fw, fh])
+  }, [detections, fw, fh, size])
 
-  return (
-    <canvas
-      ref={canvasRef}
-      className="size-full"
-      role="img"
-      aria-label={`Radar view showing ${detections.length} detected objects`}
-    />
-  )
+  return <canvas ref={canvasRef} className="size-full font-sans" role="img" aria-label={label} />
 }

@@ -14,114 +14,108 @@ Built for the [Assistive Innovation Challenge 2026](https://devpost.com).
 
 ## Features
 
-### Memory engine
+### For the person using it (voice first)
 
-- **Continuous Object Detection** — Real-time CV pipeline identifies structural anchors (doors, desks, chairs) and temporary hazards (boxes, obstacles) from a live camera feed.
-- **Spatial Graphing** — Detected objects are embedded into a local vector database, building a mathematical map of the physical space per session.
-- **Temporal Diffing** — On return visits, the system compares live detections against stored maps and flags moved objects, new hazards, and missing items with displacement info.
-- **Voice-Based RAG Querying** — Ask spoken questions like "where did I leave my keys?" and get grounded, directional answers based on retrieved keyframes and metadata.
+- **Obstacle alerts while walking.** Every frame is checked for things in the way: furniture, people, vehicles, hazards. AeroGraph speaks short alerts such as "Chair ahead, within reach" or "Someone on your left, close by", only when something appears or comes closer, never more than one every 2.5 seconds. Urgent alerts interrupt whatever is being read.
+- **"Where is my...?" with directions.** Ask "where did I leave my phone?" and get "Your phone is at 2 o'clock, close by, near the laptop", using clock positions, rough distances and how long ago they were seen. Everyday words work: phone, mug, sofa. Things the detector can't see yet, like keys or glasses, get an honest "I can't recognise keys yet" instead of a guess.
+- **Works offline for the important questions.** "Where is..." and "what's around me?" are answered straight from the local memory, with no cloud call. Open questions go to a language model; if it is slow or unreachable, the answer still comes from memory and says so.
+- **What changed since last time.** Coming back to a room, AeroGraph compares what it sees with the last visit and reads out a short summary, hazards first: new obstacles, moved and missing objects. Objects that are simply out of view are not called missing.
+- **Push-to-talk.** Hold Space (or press Alt+V) on any tab to ask a question; answers are read aloud by default and Esc stops speech.
+- **Safety check.** If the body-worn camera shows the signature of a fall, AeroGraph asks "Are you okay?" and gives 30 seconds to answer by voice or with a large "I'm okay" button. If nobody answers, or the answer asks for help, emergency contacts are alerted on Telegram and WhatsApp (and optionally a Twilio call).
 
-### Safety monitor
+### For family and judges (companion dashboard)
 
-- **Body-Cam Distress Detection** — Three cheap orthogonal signals (motion energy, vertical tilt via optical flow, brightness EMA drop) fused into a debounced candidate. The "was-moving-within-60s" guard suppresses false alarms for someone sitting still reading, versus someone who was walking a minute ago and is now motionless.
-- **Voice-Confirmed Escalation** — 30-second voice confirmation window ("Are you okay? Say I'm okay"). If no reply, the state machine escalates to family contacts.
-- **Three-Tier Multi-Channel Alerting** — Telegram (primary, free, works worldwide), WhatsApp via a local Baileys bridge (free, works in Tunisia), optional Twilio voice call (env-guarded, dry-run by default; Tunisia not currently supported for outbound voice).
-- **Strict Safe-by-Default Channels** — A contact with no channel preference gets Telegram + WhatsApp (reversible, no-cost). Phone calls require explicit opt-in to avoid TCPA-style consent violations.
+- **Live view** with detection boxes, spoken alerts and a camera status that announces drops and reconnects.
+- **Safety** view with the monitor's status, a countdown and a large "I'm okay" button during a check, alert channel status, contacts and the incident log.
+- **Sessions, Compare and Search** tabs to browse past visits, diff two visits and search keyframes by description.
 
-### Platform
+### Engineering
 
-- **Companion Dashboard** — A Next.js + React dashboard for judges and family to see, in real time, what the camera sees, what the assistant is saying, and what the safety state is. The blind user interacts entirely via voice; the dashboard is a secondary view.
-- **Live WebSocket Streams** — Real-time detection frames, snapshots, and safety state events over WebSockets.
-- **Fully Local & Free** — No paid APIs, no GPU required. Runs on a CPU-only laptop.
+- **Recording does not need the dashboard.** The camera starts with a session and keeps running until it stops, so memory, obstacle alerts and the safety monitor work with the dashboard closed.
+- **CPU only, zero budget.** YOLO11n (ONNX) for detection, CLIP + ChromaDB for visual search, all local. The only network services are free tiers: NVIDIA NIM for the language model and Groq for speech-to-text. Without either key the app still runs, answering from memory and transcribing with local faster-whisper if it is installed.
+- **Locked down when shared.** One token (`AEROGRAPH_AUTH_TOKEN`) protects every endpoint and WebSocket, writes and WebSockets from other websites are refused, ids are validated before they touch the disk, oversized bodies are refused before they are read, CORS is limited to the dashboard's origins, and logs keep out transcripts, answers, tokens and phone numbers.
 
 ---
 
 ## Architecture
 
 ```
-Camera Feed (phone/laptop/body-worn)
+Phone IP camera / webcam
          │
          ▼
-┌─────────────────────────────┐
-│  Stage 1: Detection         │  YOLO11n (ONNX, CPU)
-│  - Structural anchors        │
-│  - Temporary hazards        │
-└────────────┬────────────────┘
-             │
-             ▼
-┌─────────────────────────────┐
-│  Stage 2: Spatial Graph      │  ChromaDB (local vector DB)
-│  - Per-session mapping       │
-│  - Object embedding          │
-└────────────┬────────────────┘
-             │
-             ▼
-┌─────────────────────────────┐
-│  Stage 3: Temporal Diff     │  Class + proximity matching
-│  - Moved objects             │
-│  - New hazards               │
-│  - Displacement info         │
-└────────────┬────────────────┘
-             │
-             ▼
-┌─────────────────────────────┐
-│  Stage 4: RAG Query          │  CLIP + NVIDIA NIM (LLM)
-│  - Keyframe retrieval        │
-│  - Natural language          │
-│  - Spoken answer (TTS)       │
-└────────────┬────────────────┘
-             │
-             ▼
-┌─────────────────────────────┐
-│  Stage 5: Safety Monitor    │  Motion + Tilt + Brightness
-│  - Distress candidate        │
-│  - Voice confirmation (30s)  │
-│  - Multi-channel escalation  │
-└─────────────────────────────┘
+┌──────────────────────────────┐
+│ Camera loop (runs while a    │  newest frame only, reconnects with backoff
+│ session records)             │
+└──────────────┬───────────────┘
+               ▼
+┌──────────────────────────────┐
+│ Detection + smoothing        │  YOLO11n ONNX on CPU, flicker filter
+└──┬─────────┬─────────┬───────┘
+   │         │         │
+   ▼         ▼         ▼
+ Spatial   Hazard    Safety monitor        CLIP keyframes
+ memory    announcer (motion, tilt,        → ChromaDB
+ (JSON     → frame    brightness)          (visual search)
+ per       events    → voice check
+ session)  → speech  → Telegram/WhatsApp
+   │
+   ▼
+ Query engine: memory fast path for where/around questions,
+ LLM (NVIDIA NIM) for the rest, memory fallback when it fails.
+ Temporal diff: last visit vs now, spoken hazards-first summary.
 ```
 
 ---
 
 ## Tech Stack
 
-| Component | Tool | Notes |
-|-----------|------|-------|
-| Object Detection | YOLO11n (ONNX) | ~5–15 FPS on CPU |
-| Vector Database | ChromaDB | Embedded, local, no server |
-| Keyframe Embeddings | CLIP ViT-B/32 | Via `open_clip` |
-| LLM Reasoning | NVIDIA NIM (GLM 5.1) | Free tier, OpenAI-compatible |
-| Speech-to-Text | Groq Whisper | Free tier, no credit card |
-| Text-to-Speech | pyttsx3 / espeak-ng | Fully offline |
-| Backend | FastAPI | REST + WebSocket endpoints, `/v1` prefix |
-| Frontend | Next.js 16 + React 19 + shadcn/ui + SWR | Tailwind v4, TypeScript, 6-tab dashboard |
-| WhatsApp Bridge | `@whiskeysockets/baileys` | Node.js HTTP bridge on port 7878, QR-scan auth |
-| Safety Signals | OpenCV (`cv2.absdiff`, Farneback optical flow, EMA) | 3 orthogonal signals fused, CPU-only |
+| Component | Tool | Runs |
+|-----------|------|------|
+| Object detection | YOLO11n (ONNX) | Locally, ~5–15 FPS on CPU |
+| Spatial memory | JSON manifest per session | Locally |
+| Visual search | CLIP + ChromaDB (embedded) | Locally, loads in the background |
+| Language model | NVIDIA NIM (GLM 5.1), OpenAI-compatible | Free cloud API, optional |
+| Speech-to-text | Groq Whisper, faster-whisper fallback | Free cloud API, or locally |
+| Text-to-speech | Browser speech in the dashboard; pyttsx3 / SAPI5 / eSpeak on the server | Locally |
+| Backend | FastAPI | REST + WebSocket, `/v1` prefix |
+| Frontend | Next.js 16 + React 19 + shadcn/ui + SWR | Tailwind v4, TypeScript |
+| WhatsApp bridge | `whatsapp-web.js` | Locally, HTTP on 127.0.0.1:7878 |
+| Safety signals | OpenCV (`absdiff`, Farneback optical flow, EMA) | Locally |
 
 ---
 
 ## Getting Started
 
-**Prerequisites:** Python 3.10+, Node.js 18+, pnpm, a phone with an IP camera app (or laptop webcam).
+**Prerequisites:** Python 3.10+, Node.js 20+, pnpm, and a phone with an IP camera app (or a laptop webcam).
 
 ### 1. Backend
 
 ```bash
-# Clone
 git clone https://github.com/anascherif/AeroGraph.git
 cd AeroGraph
 
-# Install Python dependencies
+# CPU builds of torch (for YOLO and CLIP) come from the PyTorch index, so
+# install them first; on macOS see the note in the file.
+pip install -r backend/requirements-visual.txt
 pip install -r backend/requirements.txt
 
-# Set up environment variables
 cp .env.example .env
-# Edit .env with your API keys (NVIDIA NIM, Groq, Telegram, Twilio — see .env.example)
+# Optional: add NVIDIA_API_KEY and GROQ_API_KEY (both free), set CAMERA_SOURCE.
 
-# Run the server
-uvicorn backend.main:app --reload
+uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-API docs available at `http://localhost:8000/docs` once running. Full reference in `backend/API_REFERENCE.md`.
+**Camera source.** `CAMERA_SOURCE` takes a webcam index (`0`), a phone IP camera URL (for example `http://192.168.1.20:8080/video` from an IP Webcam app on the same Wi-Fi), or a path to a video file. A video file is for demos and testing without a phone: it plays in a loop at its own frame rate, so a recorded walk-through can stand in for a live camera. The camera runs exactly while a session records; stopping the session (from any device) ends every live view watching it and turns the camera off.
+
+API docs at `http://localhost:8000/docs` (hidden once a token is set); full reference in `backend/API_REFERENCE.md`. `GET /health` shows what loaded (detector, visual search, safety channels).
+
+**Security: set an access token.** Without `AEROGRAPH_AUTH_TOKEN` the API trusts anyone who can reach it, and the server logs a warning at startup. That is not only other devices: other programs and other user accounts on the same computer can reach `localhost` too, and could read the wearer's location and camera or interfere with safety alerts. Writes and WebSockets coming from other websites in your browser are refused either way. Set a token before relying on the safety monitor:
+
+1. Generate one: `python -c "import secrets; print(secrets.token_hex(24))"`.
+2. Put it in `.env` as `AEROGRAPH_AUTH_TOKEN=<token>` and restart the backend.
+3. Paste the same token in the dashboard's Connection settings.
+
+**Using it from a phone or another computer.** Start uvicorn with `--host 0.0.0.0`, set the token as above, and add the dashboard's address to `AEROGRAPH_CORS_ORIGINS`, e.g. `http://192.168.1.20:3000`. Only listed origins may send writes or open WebSockets. A page served by the backend itself (its own address) is also allowed, but only at `localhost`, a literal IP address such as `192.168.1.20`, or a host name listed in `AEROGRAPH_ALLOWED_HOSTS`; any other name could be pointed at this computer by a malicious website (DNS rebinding). If you reach the backend by a name such as `laptop.local`, add that name to `AEROGRAPH_ALLOWED_HOSTS`. Reads without a token stay open to any page that rebinds a name to this computer, which is one more reason to set the token.
 
 ### 2. Frontend (companion dashboard)
 
@@ -131,21 +125,44 @@ pnpm install
 pnpm dev
 ```
 
-Open `http://localhost:3000`. The dashboard shows live detections, sessions, diffs, voice query, visual search, and the Safety tab (test controls, contacts, incident log).
+Open `http://localhost:3000`, start a session, and the camera starts. Point the dashboard at another backend address in its API settings, or build with `NEXT_PUBLIC_AEROGRAPH_API`.
 
-### 3. WhatsApp bridge (optional — free Tunisian WhatsApp alerts)
+### 3. WhatsApp alerts (optional, free)
 
 ```bash
+# 1. Generate a shared secret and put it in .env as WHATSAPP_BRIDGE_SECRET
+python -c "import secrets; print(secrets.token_hex(24))"
+
+# 2. Start the bridge (it reads the same .env)
 cd notifier-whatsapp
 npm install
 node index.js
 ```
 
-Scan the QR code printed to the terminal with the WhatsApp account you want to send alerts from. Auth state is persisted under `notifier-whatsapp/auth/`. The bridge exposes `POST /send` on port 7878; the backend's `WHATSAPP_BRIDGE_URL` env var points at it.
+Scan `notifier-whatsapp/qr.png` from WhatsApp > Linked devices on the phone that should send the alerts. The bridge only listens on this machine and refuses requests without the secret; `WHATSAPP_BRIDGE_URL` must stay a localhost address.
 
-### 4. Twilio voice calls (optional — paid, env-guarded)
+### 4. Telegram alerts (optional, free)
 
-Add `TWILIO_SID`, `TWILIO_TOKEN`, `TWILIO_FROM` to `.env`. Without these, Twilio runs in dry-run mode and returns `success=True` without making any real calls. Tunisia is not currently supported for outbound Twilio voice calls.
+Create a bot with @BotFather and set `TELEGRAM_BOT_TOKEN`. Each contact presses Start in a chat with the bot once and gives you their numeric chat id.
+
+### 5. Twilio calls (optional, paid)
+
+Set `TWILIO_SID`, `TWILIO_TOKEN` and `TWILIO_FROM`. Without them the channel is skipped. Outbound calls to Tunisian (+216) numbers are not supported.
+
+### New settings at a glance
+
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `AEROGRAPH_AUTH_TOKEN` | empty | Token for every `/v1` endpoint and WebSocket |
+| `AEROGRAPH_CORS_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Dashboard origins allowed to call the API, send writes and open WebSockets |
+| `AEROGRAPH_ALLOWED_HOSTS` | empty | Host names (comma separated, e.g. `laptop.local`) at which a page from the backend's own address may send writes; `localhost` and IP addresses are always allowed |
+| `AEROGRAPH_SAFETY_SERVER_SPEECH` | `1` | `0` keeps the backend computer quiet during a safety check; the dashboard then says the prompts and outcomes |
+| `AEROGRAPH_MAX_BODY_BYTES` | `12582912` (12 MB) | Largest request body accepted; bigger ones are refused before they are read |
+| `AEROGRAPH_SERVER_SPEECH` | `0` | `1` also speaks urgent obstacle alerts on the backend computer |
+| `AEROGRAPH_USER_NAME` | empty | Name used in alerts to contacts |
+| `AEROGRAPH_VISUAL_SEARCH` | `1` | `0` skips CLIP + ChromaDB to save RAM |
+| `AEROGRAPH_LLM_TIMEOUT_S` | `10` | How long to wait for the LLM before answering from memory |
+| `WHATSAPP_BRIDGE_SECRET` | empty | Shared secret between the backend and the WhatsApp bridge |
 
 ---
 
@@ -155,23 +172,20 @@ All endpoints are versioned under `/v1`. Full schema at `/docs` and in `backend/
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/v1/session/start` | POST | Start a new capture session |
-| `/v1/session/{id}/stop` | POST | Save session to vector DB |
-| `/v1/session/{id}/stream` | WS | Live detection stream (JSON frames) |
-| `/v1/diff/compare` | POST | Compare current session against stored map |
-| `/v1/query` | POST | Ask a question (text) |
+| `/v1/session/start` | POST | Start a session; the camera starts recording |
+| `/v1/session/{id}/stop` | POST | Stop a session; its live streams end and the camera stops unless another session records |
+| `/v1/sessions` | GET | All sessions, newest first |
+| `/v1/session/{id}/objects` / `scenes` | GET | What a session remembers |
+| `/v1/session/{id}/stream` | WS | Live detections and obstacle alerts (`events`) |
+| `/v1/session/{id}/snapshot` | GET | Latest frame and detections |
+| `/v1/diff/compare` / `location` / `live` | POST | What changed between visits, with a spoken summary |
+| `/v1/query` | POST | Ask a question (text); answer with `source` and `intent` |
 | `/v1/query/voice` | POST | Ask a question (audio upload) |
-| `/v1/query/speak` | POST | Speak an answer aloud (TTS) |
-| `/v1/visual_search` | POST | CLIP image search over keyframes |
-| `/health` | GET | Service health check (all subsystems) |
-| `/v1/safety/status` | GET | Current safety state + signals snapshot |
-| `/v1/safety/contacts` | GET/POST | List / add emergency contacts |
-| `/v1/safety/contacts/{id}` | DELETE | Remove a contact |
-| `/v1/safety/test_alert` | POST | Trigger a demo alert (skips detection) |
-| `/v1/safety/cancel` | POST | Cancel an in-progress confirmation |
-| `/v1/safety/voice_heard` | POST | Inject a heard phrase into the STT queue |
-| `/v1/safety/incidents` | GET | Recent incident log |
-| `/v1/safety/events` | WS | Live safety state-event stream |
+| `/v1/query/speak` | POST | Same, and speak the answer on the server |
+| `/v1/query/visual_search` | POST | Search keyframes by description |
+| `/v1/safety/*` | GET/POST/DELETE | Safety status, contacts, test alert, cancel, voice answers, incidents |
+| `/v1/safety/events` | WS | Live safety events |
+| `/health` | GET | Component status (open, no secrets) |
 
 ---
 
@@ -188,10 +202,16 @@ The body-worn camera signature of a fall or distress event — sudden motion sil
 **State machine:**
 
 ```
-MONITORING  ──(candidate fires)──►  CONFIRMING  ──(no "ok" in 30s)──►  ESCALATING  ──►  COOLDOWN ──(60s)──►  MONITORING
-                  ▲                       │
-                  └── STT heard "I'm okay" ─┘
+MONITORING ──(candidate fires)──► CONFIRMING ──(no answer in 30s, or "help")──► ESCALATING ──► COOLDOWN ──(60s)──► MONITORING
+                                       │                                                        ▲
+                                       └──────── "I'm okay" (voice or button) ──────────────────┘
 ```
+
+**Answers.** Cancelling a real alert by mistake is the worst outcome, so an answer cancels only when every word in it belongs to a short reassurance: "I'm okay", "no, I'm fine, thanks", "nope, all good", "I'm fine, no need to call anyone", "ça va", "je vais bien", "labas". Anything else keeps waiting, so "I'm fine, I'm lying on the floor", "it's okay, I'm trapped", "I'm okay-ish", "okay so…" (cut off), "am I okay" and "it's okay to feel sad, said the man on the radio" never cancel. "Stop", "cancel" and "never mind" do not cancel either, because "Stop it!" may be shouted at an attacker; "stop it", "get off me" and "leave me alone" escalate. Words of distress ("help", "I fell", "call my son", "I'm not okay", "yeah no") escalate at once, and once the wearer has asked for help in a check, a later "I'm okay" no longer cancels it. Our own prompt picked up by the microphone is ignored, but "help" said next to it still escalates. Unclear answers are asked again, and the alert goes out when the 30 seconds run out. English, French and Tunisian Arabic answers are understood; the full table of tested phrases is in `backend/test_safety_phrase_table.py`.
+
+Once escalation has started it cannot be cancelled: messages may already be on their way. Every contact and channel is sent in parallel with its own time limit, and an alert only counts as sent when at least one message was actually delivered; a send that ran out of time is recorded as possibly delivered, not as failed. The wearer always hears how it ended. If they then say they're okay, they hear that help is on the way and, when a text channel reached someone, can say "tell my contacts I'm okay" (or press the dashboard button) to send those contacts a short update. Push-to-talk on the dashboard reaches the safety monitor for this too; words that are not about the alert are answered as an ordinary question.
+
+**Who speaks.** The backend says the prompts on its own speaker (turn this off with `AEROGRAPH_SAFETY_SERVER_SPEECH=0`), and every prompt and outcome is also sent to the dashboard. The dashboard says them with the browser's voice when the backend's speaker is off or the dashboard runs on another machine, so one computer never says "Are you okay?" twice. A recording is routed by what was open when it started: a question begun just before a check is still a question.
 
 The confirmation worker runs in a daemon thread and is wrapped in a try/finally watchdog so an unhandled exception recovers to COOLDOWN — the monitor never wedges in CONFIRMING.
 
@@ -201,18 +221,14 @@ State transitions are lock-guarded and source-state-validated: illegal transitio
 
 ## Frontend Dashboard
 
-The dashboard is a secondary view for judges and family. The blind user interacts entirely via voice (`/v1/query/voice`, `/v1/query/speak`).
+The dashboard is a secondary view for family and judges; the person using AeroGraph can do everything by voice.
 
-**Six tabs:**
-
-1. **Live** — Real-time camera feed with bounding boxes
-2. **Sessions** — Browse past walkthroughs
-3. **Compare** — Temporal diff between two sessions
-4. **Ask** — Voice query interface
+1. **Live** — camera feed with boxes, spoken obstacle alerts, session controls
+2. **Sessions** — past visits and what each remembers
+3. **Compare** — what changed between two visits, read aloud
+4. **Ask** — voice and text questions
 5. **Search** — CLIP visual search
-6. **Safety** — Test controls, emergency contacts, incident log with live state updates
-
-Built with Next.js 16, React 19, shadcn/ui, and Tailwind v4 (CSS-first config with custom success/warning/danger tokens). SWR for data fetching.
+6. **Safety** — status, test alert, emergency contacts, incident log
 
 ---
 
@@ -221,64 +237,45 @@ Built with Next.js 16, React 19, shadcn/ui, and Tailwind v4 (CSS-first config wi
 ```
 AeroGraph/
 ├── backend/
-│   ├── main.py                     # FastAPI app entrypoint
-│   ├── config.py                   # Settings: camera, detection, safety, notifiers
-│   ├── api/
-│   │   ├── session.py              # Session start/stop/objects/scenes
-│   │   ├── stream.py               # WebSocket live stream + snapshot
-│   │   ├── diff.py                 # Temporal diff endpoints
-│   │   ├── query.py                # Text/voice query, TTS, visual search
-│   │   └── safety.py               # Safety status, contacts, test_alert, events
+│   ├── main.py                  # App wiring: startup, auth, CORS, obstacle announcer
+│   ├── config.py                # Settings from .env
+│   ├── security.py              # Token auth, safe ids, upload limits, log redaction
+│   ├── api/                     # session, stream, diff, query, safety routers
 │   ├── pipeline/
-│   │   ├── detector.py             # YOLO11n ONNX inference
-│   │   ├── camera_stream.py        # CameraStream singleton (one camera, many subs)
-│   │   ├── spatial_graph.py        # ChromaDB storage + matching
-│   │   ├── temporal_diff.py        # Displacement/hazard comparison
-│   │   ├── keyframe_index.py       # CLIP embedding + retrieval
-│   │   ├── llm_client.py           # NVIDIA NIM API wrapper
-│   │   ├── stt.py                  # Groq Whisper
-│   │   ├── tts.py                  # pyttsx3
-│   │   ├── safety_monitor.py       # Body-cam distress state machine
-│   │   └── safety_store.py         # JSON-backed contacts + incident log
-│   ├── notifiers/
-│   │   ├── base.py                 # AlertPayload, Contact, filter_contacts_for_channel
-│   │   ├── notifier_bus.py         # Parallel fan-out (gather + return_exceptions)
-│   │   ├── telegram.py             # Photos + voice (sendMediaGroup + sendVoice)
-│   │   ├── whatsapp.py             # HTTP client to Baileys bridge
-│   │   └── twilio.py               # Twilio voice calls (dry-run by default)
-│   ├── test_temporal_diff.py       # 4 regression tests
-│   ├── test_pipeline_bugfixes.py   # 2 regression tests
-│   ├── test_api_reference_shape.py # 1 shape-drift test
-│   ├── test_safety.py             # 18 safety regression tests
-│   ├── API_REFERENCE.md           # 890-line full API reference
-│   └── requirements.txt
-├── frontend/
-│   ├── app/                        # Next.js 16 app directory
-│   ├── components/aerograph/       # Dashboard, panels, safety, settings
-│   ├── lib/aerograph/              # Client API functions, hooks, types
-│   └── package.json                # Next.js 16, React 19, shadcn/ui, SWR
-├── notifier-whatsapp/
-│   ├── index.js                    # Baileys HTTP bridge (port 7878)
-│   └── package.json
+│   │   ├── camera_stream.py     # Shared camera loop (runs while recording)
+│   │   ├── detector.py          # YOLO11n ONNX
+│   │   ├── detection_smoother.py
+│   │   ├── hazard_announcer.py  # Spoken obstacle alerts
+│   │   ├── spatial_graph.py     # Per-session memory (JSON)
+│   │   ├── spatial_phrasing.py  # Clock positions, distances, recency in words
+│   │   ├── temporal_diff.py     # Visit-to-visit changes and spoken summary
+│   │   ├── query_engine.py      # Memory fast path, LLM, fallback
+│   │   ├── keyframe_index.py    # CLIP + ChromaDB visual search
+│   │   ├── llm_client.py / stt_engine.py / tts_engine.py
+│   │   └── safety_monitor.py / safety_store.py
+│   ├── notifiers/               # Telegram, WhatsApp bridge client, Twilio
+│   ├── test_*.py                # pytest suite (runs without the heavy model packages)
+│   ├── API_REFERENCE.md
+│   └── requirements.txt / requirements-visual.txt
+├── frontend/                    # Next.js dashboard
+├── notifier-whatsapp/           # Local WhatsApp bridge (whatsapp-web.js)
 ├── .env.example
-├── data/                           # ChromaDB, sessions, safety (gitignored)
-└── README.md
+└── data/                        # Sessions, ChromaDB, safety data (gitignored)
 ```
 
 ---
 
 ## Tests
 
-21 regression tests across 4 test files, all passing on a CPU-only laptop:
+```bash
+python -m pytest backend -q
+```
 
-| Test file | Tests | Coverage |
-|-----------|-------|----------|
-| `test_temporal_diff.py` | 5 statuses + displacement formula + shared-neighbor gate + location autodiff | Temporal diff engine correctness |
-| `test_pipeline_bugfixes.py` | Keyframe + CLIP shape | Pipeline regression fixes |
-| `test_api_reference_shape.py` | API response shapes vs docs | Docs/backend drift detection |
-| `test_safety.py` | 18 tests | Store CRUD, signals, state machine, transitions, audit fixes |
+The suite uses fake cameras, detectors and model clients, so it runs on a plain CPU laptop without torch, ultralytics, chromadb or API keys. It covers the camera lifecycle (recording without a dashboard, reconnects, never opening the camera twice), auth on every router and WebSocket, the obstacle announcer, the query fast path and LLM fallback, temporal diffs, the safety state machine and the API response shapes documented in `backend/API_REFERENCE.md`.
 
-The safety suite includes regression tests for an internal audit that hardened the state machine: invalid state transitions are rejected, incident IDs use uuid4 not millisecond timestamps, the "heard" queue is bounded to prevent memory exhaustion, STT phrase matching uses word boundaries so "ok" no longer matches "Oklahoma", and the confirmation worker recovers to COOLDOWN on unhandled exceptions.
+```bash
+cd frontend && pnpm typecheck
+```
 
 ---
 

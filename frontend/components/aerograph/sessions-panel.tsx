@@ -1,11 +1,13 @@
 "use client"
 
-import { Boxes, Clapperboard, History, MapPin, Radio } from "lucide-react"
-import { Badge } from "@/components/ui/badge"
+import { AlertTriangle, Boxes, Clapperboard, GitCompareArrows, History, MapPin } from "lucide-react"
+import { useEffect, useMemo } from "react"
+import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { useSessions } from "@/lib/aerograph/hooks"
 import { formatDateTime, formatDuration, relativeTime } from "@/lib/aerograph/format"
+import { useSessions } from "@/lib/aerograph/hooks"
+import { useDashboardNav } from "@/lib/aerograph/nav-context"
 import { useSession } from "@/lib/aerograph/session-context"
 import { cn } from "@/lib/utils"
 import { EmptyState } from "./empty-state"
@@ -13,156 +15,175 @@ import { ObjectList } from "./object-list"
 import { ScenesTimeline } from "./scenes-timeline"
 
 export function SessionsPanel() {
-  const { data, error, isLoading } = useSessions()
+  const { data, error, isLoading, mutate } = useSessions()
   const { selectedSessionId, setSelectedSessionId, active } = useSession()
+  const { goTo } = useDashboardNav()
 
-  const sessions = data?.sessions ?? []
-  const sorted = [...sessions].sort((a, b) => b.started_at - a.started_at)
+  const sorted = useMemo(
+    () => [...(data?.sessions ?? [])].sort((a, b) => b.started_at - a.started_at),
+    [data],
+  )
   const selected = sorted.find((s) => s.session_id === selectedSessionId)
 
-  return (
-    <div className="grid gap-4 lg:grid-cols-[340px_1fr]">
-      <div className="flex flex-col gap-3">
-        <div className="flex items-center justify-between">
-          <h3 className="flex items-center gap-2 font-bold">
-            <History className="size-4 text-primary" aria-hidden />
-            Session history
-          </h3>
-          {sessions.length > 0 && (
-            <Badge variant="secondary">{sessions.length}</Badge>
-          )}
+  // Show the newest session rather than an empty detail pane.
+  useEffect(() => {
+    if (!selectedSessionId && sorted.length > 0) setSelectedSessionId(sorted[0].session_id)
+  }, [selectedSessionId, sorted, setSelectedSessionId])
+
+  if (isLoading) {
+    return (
+      <div className="grid gap-6 lg:grid-cols-[22rem_minmax(0,1fr)]" aria-busy="true" aria-label="Loading sessions">
+        <div className="flex flex-col gap-2">
+          {[0, 1, 2].map((i) => (
+            <Skeleton key={i} className="h-24 w-full rounded-2xl" />
+          ))}
         </div>
-
-        {isLoading ? (
-          <div className="flex flex-col gap-2">
-            {[0, 1, 2].map((i) => (
-              <Skeleton key={i} className="h-20 w-full rounded-xl" />
-            ))}
-          </div>
-        ) : error ? (
-          <EmptyState
-            icon={History}
-            title="Could not load sessions"
-            description={error.message ?? "The backend returned an error."}
-          />
-        ) : sorted.length === 0 ? (
-          <EmptyState
-            icon={History}
-            title="No sessions yet"
-            description="Start a walking session to build spatial memory of a location."
-          />
-        ) : (
-          <ul className="flex flex-col gap-2" aria-label="Sessions">
-            {sorted.map((s) => {
-              const isActive = active?.sessionId === s.session_id
-              const isSelected = selectedSessionId === s.session_id
-              return (
-                <li key={s.session_id}>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedSessionId(s.session_id)}
-                    aria-pressed={isSelected}
-                    className={cn(
-                      "w-full rounded-xl border p-3 text-left transition-colors",
-                      isSelected
-                        ? "border-primary bg-primary/10"
-                        : "border-border bg-card hover:bg-accent",
-                    )}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5 font-bold">
-                        <MapPin
-                          className="size-4 text-muted-foreground"
-                          aria-hidden
-                        />
-                        {s.location_name}
-                      </span>
-                      {isActive ? (
-                        <Badge className="gap-1 bg-danger/15 text-danger">
-                          <Radio className="size-3 animate-pulse" aria-hidden />
-                          Live
-                        </Badge>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">
-                          {relativeTime(s.started_at)}
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-2 flex items-center gap-3 text-xs text-muted-foreground">
-                      <span className="flex items-center gap-1">
-                        <Boxes className="size-3.5" aria-hidden />
-                        {s.object_count} objects
-                      </span>
-                      <span className="flex items-center gap-1">
-                        <Clapperboard className="size-3.5" aria-hidden />
-                        {s.scene_count} scenes
-                      </span>
-                      {s.stopped_at && (
-                        <span className="ml-auto font-mono">
-                          {formatDuration(s.started_at, s.stopped_at)}
-                        </span>
-                      )}
-                    </div>
-                  </button>
-                </li>
-              )
-            })}
-          </ul>
-        )}
+        <Skeleton className="h-64 w-full rounded-2xl" />
       </div>
+    )
+  }
 
-      <div>
+  if (error) {
+    return (
+      <EmptyState
+        icon={AlertTriangle}
+        tone="error"
+        title="Couldn't load your sessions"
+        description={error.message ?? "The server returned an error."}
+        action={<Button onClick={() => void mutate()}>Try again</Button>}
+      />
+    )
+  }
+
+  if (sorted.length === 0) {
+    return (
+      <EmptyState
+        icon={History}
+        title="No sessions yet"
+        description="Each walking session builds a memory of one place. Your first one will show up here."
+        action={
+          <Button onClick={() => document.getElementById("location-name")?.focus()}>
+            Start your first session
+          </Button>
+        }
+      />
+    )
+  }
+
+  return (
+    <div className="grid gap-6 lg:grid-cols-[22rem_minmax(0,1fr)]">
+      <section aria-labelledby="history-title" className="flex flex-col gap-3">
+        <h3 id="history-title" className="flex items-center justify-between text-lg font-bold">
+          History
+          <span className="text-sm font-normal text-muted-foreground">
+            {sorted.length} session{sorted.length === 1 ? "" : "s"}
+          </span>
+        </h3>
+        <ul className="flex flex-col gap-2 lg:max-h-[70vh] lg:overflow-y-auto lg:pr-1">
+          {sorted.map((s) => {
+            const isActive = active?.sessionId === s.session_id
+            const isSelected = selectedSessionId === s.session_id
+            return (
+              <li key={s.session_id}>
+                <button
+                  type="button"
+                  onClick={() => setSelectedSessionId(s.session_id)}
+                  aria-current={isSelected ? "true" : undefined}
+                  className={cn(
+                    "w-full rounded-2xl border p-4 text-left transition-colors",
+                    isSelected
+                      ? "border-primary bg-primary/10"
+                      : "border-border bg-card hover:bg-accent",
+                  )}
+                >
+                  <span className="flex items-center justify-between gap-2">
+                    <span className="flex min-w-0 items-center gap-2 text-lg font-bold">
+                      <MapPin className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                      <span className="truncate">{s.location_name}</span>
+                    </span>
+                    {isActive ? (
+                      <span className="shrink-0 rounded-full bg-success/15 px-2.5 py-0.5 text-sm font-semibold text-success">
+                        Recording
+                      </span>
+                    ) : (
+                      <span className="shrink-0 text-sm text-muted-foreground">
+                        {relativeTime(s.started_at)}
+                      </span>
+                    )}
+                  </span>
+                  <span className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
+                    <span>{s.object_count} objects</span>
+                    <span>{s.scene_count} moments</span>
+                    {s.stopped_at != null && <span>{formatDuration(s.started_at, s.stopped_at)}</span>}
+                  </span>
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+      </section>
+
+      {/* The heading only exists once a session is chosen. */}
+      <section
+        aria-labelledby={selected ? "session-detail-title" : undefined}
+        aria-label={selected ? undefined : "Session details"}
+        className="min-w-0"
+      >
         {!selected ? (
           <EmptyState
             icon={History}
-            title="Select a session"
-            description="Choose a session from the list to explore the objects it remembers and the scenes it captured."
+            title="Choose a session"
+            description="Pick a session from the list to see what it remembers."
           />
         ) : (
-          <div className="flex flex-col gap-4">
-            <div className="rounded-xl border border-border bg-card p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="flex items-center gap-2 text-xl font-bold">
-                  <MapPin className="size-5 text-primary" aria-hidden />
+          <div className="flex flex-col gap-5">
+            <div className="flex flex-wrap items-start justify-between gap-4 rounded-2xl border border-border bg-card p-5">
+              <div>
+                <h3 id="session-detail-title" className="flex items-center gap-2 text-2xl font-bold">
+                  <MapPin className="size-6 text-primary" aria-hidden />
                   {selected.location_name}
-                </h2>
-                <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                  <span>{formatDateTime(selected.started_at)}</span>
-                  {selected.stopped_at ? (
-                    <Badge variant="outline">
-                      {formatDuration(selected.started_at, selected.stopped_at)}
-                    </Badge>
-                  ) : (
-                    <Badge className="bg-danger/15 text-danger">In progress</Badge>
-                  )}
-                </div>
+                </h3>
+                <p className="mt-1 text-base text-muted-foreground">
+                  {formatDateTime(selected.started_at)}
+                  {" · "}
+                  {selected.stopped_at != null
+                    ? formatDuration(selected.started_at, selected.stopped_at)
+                    : "still recording"}
+                </p>
               </div>
-              <p className="mt-1 font-mono text-xs text-muted-foreground">
-                {selected.session_id}
-              </p>
+              <Button variant="outline" onClick={() => goTo("compare")}>
+                <GitCompareArrows aria-hidden />
+                What changed?
+              </Button>
             </div>
 
             <Tabs defaultValue="objects">
-              <TabsList>
+              <TabsList variant="line" aria-label="Session details">
                 <TabsTrigger value="objects">
-                  <Boxes className="size-4" aria-hidden />
+                  <Boxes aria-hidden />
                   Objects ({selected.object_count})
                 </TabsTrigger>
                 <TabsTrigger value="scenes">
-                  <Clapperboard className="size-4" aria-hidden />
-                  Scenes ({selected.scene_count})
+                  <Clapperboard aria-hidden />
+                  Moments ({selected.scene_count})
                 </TabsTrigger>
               </TabsList>
               <TabsContent value="objects" className="mt-4">
-                <ObjectList sessionId={selected.session_id} />
+                <ObjectList
+                  sessionId={selected.session_id}
+                  live={active?.sessionId === selected.session_id}
+                />
               </TabsContent>
               <TabsContent value="scenes" className="mt-4">
-                <ScenesTimeline sessionId={selected.session_id} />
+                <ScenesTimeline
+                  sessionId={selected.session_id}
+                  live={active?.sessionId === selected.session_id}
+                />
               </TabsContent>
             </Tabs>
           </div>
         )}
-      </div>
+      </section>
     </div>
   )
 }

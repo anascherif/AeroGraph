@@ -1,309 +1,261 @@
 "use client"
 
 import {
+  Brain,
+  History,
+  Keyboard,
   Loader2,
   MessagesSquare,
   Mic,
   Send,
   Server,
-  Square,
-  User,
   Volume2,
 } from "lucide-react"
 import { useState } from "react"
-import { toast } from "sonner"
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
-import { ApiError, queryText, queryVoice } from "@/lib/aerograph/client"
+import { formatTime } from "@/lib/aerograph/format"
 import { useSession } from "@/lib/aerograph/session-context"
-import { useRecorder } from "@/lib/aerograph/use-recorder"
-import { speak, ttsAvailable } from "@/lib/aerograph/tts"
-import { cn } from "@/lib/utils"
-
-interface Entry {
-  id: string
-  question: string
-  answer: string
-  voice?: boolean
-  spokenOnServer?: boolean
-}
+import { speak, useTtsAvailable } from "@/lib/aerograph/tts"
+import { useVoice } from "@/lib/aerograph/voice-context"
+import { EmptyState } from "./empty-state"
+import { VoiceButton } from "./voice-button"
 
 const SUGGESTIONS = [
   "What's in front of me?",
   "Is there anything on the table?",
   "Where did I leave my cup?",
-  "Are there any hazards nearby?",
+  "Is anything in my way?",
 ]
 
 export function QueryPanel() {
   const { active } = useSession()
-  const recorder = useRecorder()
+  const {
+    log,
+    busy,
+    isRecording,
+    recordingSeconds,
+    ask,
+    readAloud,
+    setReadAloud,
+    serverSpeak,
+    setServerSpeak,
+    scopeLocation,
+    setScopeLocation,
+    voiceSupported,
+  } = useVoice()
   const [question, setQuestion] = useState("")
-  const [location, setLocation] = useState("")
-  const [serverSpeak, setServerSpeak] = useState(false)
-  const [autoSpeak, setAutoSpeak] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [log, setLog] = useState<Entry[]>([])
+  const canSpeak = useTtsAvailable()
 
-  const scope = () => {
-    const opts: { session_id?: string; location_name?: string } = {}
-    if (active) opts.session_id = active.sessionId
-    if (location.trim()) opts.location_name = location.trim()
-    return opts
-  }
-
-  async function ask(q: string) {
-    const text = q.trim()
-    if (!text) return
-    setBusy(true)
-    try {
-      const res = await queryText(text, scope())
-      const entry: Entry = {
-        id: crypto.randomUUID(),
-        question: text,
-        answer: res.answer,
-      }
-      setLog((l) => [entry, ...l])
-      setQuestion("")
-      if (autoSpeak && ttsAvailable()) speak(res.answer)
-    } catch (err) {
-      const msg = err instanceof ApiError ? err.message : "Query failed"
-      toast.error(msg)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function toggleRecording() {
-    if (recorder.isRecording) {
-      const blob = await recorder.stop()
-      if (!blob) {
-        toast.error("No audio captured")
-        return
-      }
-      setBusy(true)
-      try {
-        const res = await queryVoice(blob, { ...scope(), speak: serverSpeak })
-        const entry: Entry = {
-          id: crypto.randomUUID(),
-          question: res.transcription,
-          answer: res.answer,
-          voice: true,
-          spokenOnServer: res.spoken,
-        }
-        setLog((l) => [entry, ...l])
-        if (autoSpeak && !serverSpeak && ttsAvailable()) speak(res.answer)
-      } catch (err) {
-        const msg = err instanceof ApiError ? err.message : "Voice query failed"
-        toast.error(msg)
-      } finally {
-        setBusy(false)
-      }
-    } else {
-      try {
-        await recorder.start()
-      } catch {
-        toast.error("Microphone permission denied")
-      }
-    }
+  async function submit(text: string) {
+    if (busy) return
+    const ok = await ask(text)
+    if (ok) setQuestion("")
   }
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
-      <div className="flex flex-col gap-4">
-        <div className="rounded-xl border border-border bg-card p-4">
-          <Label htmlFor="question" className="mb-1.5 block font-semibold">
-            Ask about the environment
-          </Label>
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <Input
-              id="question"
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              onKeyDown={(e) => {
-                if (
-                  e.key === "Enter" &&
-                  !e.nativeEvent.isComposing &&
-                  e.keyCode !== 229
-                ) {
-                  ask(question)
-                }
-              }}
-              placeholder="e.g. What's on my left?"
-              className="h-11 flex-1 text-base"
-              disabled={busy}
-            />
-            <div className="flex gap-2">
-              <Button
-                className="h-11 flex-1 sm:flex-none"
-                onClick={() => ask(question)}
-                disabled={busy || !question.trim()}
-              >
-                {busy && !recorder.isRecording ? (
-                  <Loader2 className="size-4 animate-spin" aria-hidden />
-                ) : (
-                  <Send className="size-4" aria-hidden />
-                )}
-                Ask
-              </Button>
-              {recorder.supported && (
+    <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
+      <div className="flex flex-col gap-6">
+        <section
+          aria-labelledby="ask-form-title"
+          className="rounded-2xl border border-border bg-card p-5"
+        >
+          <h3 id="ask-form-title" className="sr-only">
+            Your question
+          </h3>
+          <form
+            aria-busy={busy}
+            onSubmit={(e) => {
+              e.preventDefault()
+              void submit(question)
+            }}
+          >
+            <Label htmlFor="question" className="mb-2 block text-base font-semibold">
+              Type a question
+            </Label>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Input
+                id="question"
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                placeholder="What's on my left?"
+                autoComplete="off"
+                readOnly={busy}
+                className="flex-1"
+              />
+              <div className="flex gap-2">
                 <Button
-                  variant={recorder.isRecording ? "destructive" : "outline"}
-                  size="icon"
-                  className="size-11 shrink-0"
-                  onClick={toggleRecording}
-                  disabled={busy && !recorder.isRecording}
-                  aria-label={
-                    recorder.isRecording ? "Stop recording" : "Ask by voice"
-                  }
+                  type="submit"
+                  className="flex-1 sm:flex-none"
+                  disabled={busy || !question.trim()}
+                  focusableWhenDisabled
                 >
-                  {recorder.isRecording ? (
-                    <Square className="size-4 fill-current" aria-hidden />
+                  {busy && !isRecording ? (
+                    <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />
                   ) : (
-                    <Mic className="size-4" aria-hidden />
+                    <Send aria-hidden />
                   )}
+                  Ask
                 </Button>
-              )}
+                <VoiceButton />
+              </div>
             </div>
-          </div>
+          </form>
 
-          {recorder.isRecording && (
-            <p
-              className="mt-2 flex items-center gap-2 text-sm font-medium text-danger"
-              aria-live="assertive"
-            >
-              <span className="size-2 animate-pulse rounded-full bg-danger" />
-              Recording… {recorder.seconds}s — tap the square to send
-            </p>
-          )}
+          <p className="mt-3 text-sm text-muted-foreground" aria-hidden={isRecording}>
+            {isRecording ? (
+              <span className="font-semibold text-danger">
+                Listening… {recordingSeconds}s. Press the button again, or release Space, to send.
+              </span>
+            ) : voiceSupported ? (
+              <>
+                <Keyboard className="mr-1 inline size-4 align-text-bottom" aria-hidden />
+                Or hold Space, or press Alt+V, to ask by voice from any tab.
+              </>
+            ) : (
+              "Voice questions need the dashboard to be opened over https or on this computer (localhost)."
+            )}
+          </p>
 
-          <div className="mt-3 flex flex-wrap gap-2">
+          <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Example questions">
             {SUGGESTIONS.map((s) => (
-              <button
+              <Button
                 key={s}
                 type="button"
-                onClick={() => ask(s)}
+                variant="outline"
+                size="sm"
+                onClick={() => void submit(s)}
                 disabled={busy}
-                className="rounded-full border border-border px-3 py-1 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                focusableWhenDisabled
+                className="rounded-full font-medium"
               >
                 {s}
-              </button>
+              </Button>
             ))}
           </div>
-        </div>
+        </section>
 
-        {log.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border py-14 text-center">
-            <MessagesSquare
-              className="size-8 text-muted-foreground"
-              aria-hidden
+        <section aria-labelledby="answers-title" className="flex flex-col gap-3">
+          <h3 id="answers-title" className="text-lg font-bold">
+            Answers
+          </h3>
+          {log.length === 0 ? (
+            <EmptyState
+              icon={MessagesSquare}
+              title="No questions yet"
+              level={4}
+              compact
+              description="Ask something above, or try one of the examples. Answers are read aloud when that setting is on."
             />
-            <p className="text-sm text-muted-foreground">
-              Answers to your questions appear here.
-            </p>
-          </div>
-        ) : (
-          <ul className="flex flex-col gap-3" aria-live="polite">
-            {log.map((e) => (
-              <li
-                key={e.id}
-                className="rounded-xl border border-border bg-card p-4"
-              >
-                <p className="flex items-center gap-2 text-sm font-semibold text-muted-foreground">
-                  {e.voice ? (
-                    <Mic className="size-4" aria-hidden />
-                  ) : (
-                    <User className="size-4" aria-hidden />
-                  )}
-                  {e.question || "(no transcription)"}
-                </p>
-                <p className="mt-2 text-pretty text-lg leading-relaxed">
-                  {e.answer}
-                </p>
-                <div className="mt-2 flex items-center gap-2">
-                  {e.spokenOnServer && (
-                    <Badge variant="secondary" className="gap-1">
-                      <Server className="size-3" aria-hidden />
-                      Spoken on server
-                    </Badge>
-                  )}
-                  {ttsAvailable() && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => speak(e.answer)}
-                    >
-                      <Volume2 className="size-4" aria-hidden />
-                      Read aloud
-                    </Button>
-                  )}
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
+          ) : (
+            <ol className="flex flex-col gap-3">
+              {log.map((e) => (
+                <li key={e.id} className="rounded-2xl border border-border bg-card p-5">
+                  <p className="flex items-center gap-2 text-base font-semibold text-muted-foreground">
+                    {e.voice ? (
+                      <Mic className="size-4 shrink-0" aria-hidden />
+                    ) : (
+                      <Keyboard className="size-4 shrink-0" aria-hidden />
+                    )}
+                    <span className="sr-only">{e.voice ? "You said:" : "You asked:"}</span>
+                    <span>{e.question || "(couldn't make out the question)"}</span>
+                    <span className="ml-auto shrink-0 text-sm font-normal">
+                      {formatTime(e.askedAt)}
+                    </span>
+                  </p>
+                  <p className="mt-2 text-pretty text-xl leading-relaxed">{e.answer}</p>
+                  <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+                    {e.source && (
+                      <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+                        {e.source === "memory" ? (
+                          <History className="size-4" aria-hidden />
+                        ) : (
+                          <Brain className="size-4" aria-hidden />
+                        )}
+                        {e.source === "memory" ? "From memory" : "From the language model"}
+                      </span>
+                    )}
+                    {e.spokenOnServer && (
+                      <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+                        <Server className="size-4" aria-hidden />
+                        Spoken on the AeroGraph computer
+                      </span>
+                    )}
+                    {canSpeak && (
+                      <Button variant="ghost" size="sm" onClick={() => speak(e.answer, { level: "answer" })}>
+                        <Volume2 aria-hidden />
+                        Read aloud
+                      </Button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ol>
+          )}
+        </section>
       </div>
 
-      <aside className="flex h-fit flex-col gap-4 rounded-xl border border-border bg-card p-4">
-        <div>
-          <h3 className="font-bold">Query scope</h3>
-          <p className="text-xs text-muted-foreground">
-            Where the answer is drawn from.
+      <aside
+        aria-labelledby="ask-settings-title"
+        className="flex h-fit flex-col gap-5 rounded-2xl border border-border bg-card p-5"
+      >
+        <h3 id="ask-settings-title" className="text-lg font-bold">
+          Settings
+        </h3>
+
+        <div className="flex flex-col gap-2">
+          <p className="text-base font-semibold">Answers come from</p>
+          <p className="rounded-xl bg-secondary/60 p-3 text-base">
+            {active ? (
+              <>
+                The session at <span className="font-semibold">{active.locationName}</span> that
+                is recording now.
+              </>
+            ) : (
+              <span className="text-muted-foreground">
+                Everything remembered so far. Name a place below to narrow it down.
+              </span>
+            )}
           </p>
-        </div>
-        <div className="rounded-lg bg-secondary/60 p-3 text-sm">
-          {active ? (
-            <p>
-              Using active session{" "}
-              <span className="font-semibold">{active.locationName}</span>.
-            </p>
-          ) : (
-            <p className="text-muted-foreground">
-              No active session — the backend uses its current context or the
-              location below.
-            </p>
-          )}
-        </div>
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="scope-location">Location (optional)</Label>
+          <Label htmlFor="scope-location" className="mt-1">
+            Only this place (optional)
+          </Label>
           <Input
             id="scope-location"
-            value={location}
-            onChange={(e) => setLocation(e.target.value)}
-            placeholder="e.g. Kitchen"
+            value={scopeLocation}
+            onChange={(e) => setScopeLocation(e.target.value)}
+            placeholder="Kitchen"
+            autoComplete="off"
           />
         </div>
 
-        <div className="border-t border-border pt-3">
-          <h3 className="mb-2 font-bold">Speech</h3>
-          <div className="flex items-center justify-between gap-2 py-1.5">
-            <Label htmlFor="auto-speak" className="cursor-pointer">
+        <div className="flex flex-col gap-4 border-t border-border pt-4">
+          <div className="flex items-start justify-between gap-3">
+            <Label htmlFor="read-aloud" className="block cursor-pointer text-base">
               Read answers aloud
-              <span className="block text-xs font-normal text-muted-foreground">
-                In this browser
+              <span className="mt-1 block text-sm font-normal text-muted-foreground">
+                {canSpeak
+                  ? "Answers and obstacle alerts, in this device's voice. Esc stops it."
+                  : "This browser can't speak."}
               </span>
             </Label>
             <Switch
-              id="auto-speak"
-              checked={autoSpeak}
-              onCheckedChange={setAutoSpeak}
+              id="read-aloud"
+              checked={readAloud && canSpeak}
+              disabled={!canSpeak}
+              onCheckedChange={setReadAloud}
             />
           </div>
-          <div className="flex items-center justify-between gap-2 py-1.5">
-            <Label htmlFor="server-speak" className="cursor-pointer">
-              Speak on server
-              <span className="block text-xs font-normal text-muted-foreground">
-                Voice queries use /speak
+          <div className="flex items-start justify-between gap-3">
+            <Label htmlFor="server-speak" className="block cursor-pointer text-base">
+              Speak on the AeroGraph computer
+              <span className="mt-1 block text-sm font-normal text-muted-foreground">
+                For voice questions, play the answer on the computer&apos;s speaker instead.
               </span>
             </Label>
-            <Switch
-              id="server-speak"
-              checked={serverSpeak}
-              onCheckedChange={setServerSpeak}
-            />
+            <Switch id="server-speak" checked={serverSpeak} onCheckedChange={setServerSpeak} />
           </div>
         </div>
       </aside>

@@ -1,99 +1,169 @@
-"""Query API — the main user-facing endpoint for AeroGraph.
+"""Query API: the main user-facing endpoints for AeroGraph.
 
-POST /v1/query           — answer a text question
-POST /v1/query/voice     — answer a voice question (audio upload)
-POST /v1/query/speak     — answer + speak aloud (text in, audio out)
+POST /v1/query                answer a text question
+POST /v1/query/voice          transcribe an audio question, then answer it
+POST /v1/query/speak          like /voice, and also speak the answer aloud
+POST /v1/query/visual_search  search keyframes by text description
+
+Speech-to-text and the LLM are blocking network calls, so they run in the
+threadpool; the event loop stays free for the live stream WebSockets.
+
+Answers carry ``source`` ("memory" when the spatial memory answered on its
+own, "llm" when the language model did) and ``intent`` ("where", "around"
+or null) so the client can tell an offline answer from a model answer.
 """
 
 from __future__ import annotations
 
 import logging
-import time
-from typing import Optional
+from typing import Literal, Optional
 
-from fastapi import APIRouter, HTTPException, UploadFile, File, Form
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from backend.pipeline import registry
 from backend.pipeline.query_engine import QueryEngine
+from backend.security import (
+    DEFAULT_MAX_UPLOAD_BYTES,
+    read_upload_limited,
+    redact_secrets,
+    validate_safe_id,
+)
 
 logger = logging.getLogger("aerograph.api.query")
 
 router = APIRouter(prefix="/v1/query", tags=["query"])
 
+# Voice questions are a few seconds of compressed audio; anything larger is
+# a client bug or abuse. Same limit as the safety voice-answer upload.
+MAX_AUDIO_BYTES = DEFAULT_MAX_UPLOAD_BYTES
+
 _query_engine: Optional[QueryEngine] = None
 
 
-def _get_keyframe_index():
-    """Lazy-load the CLIP keyframe index (blocks on first call while model loads)."""
-    if registry.keyframe_index is None:
-        from backend.config import CHROMA_PATH, runtime
-        from backend.pipeline.keyframe_index import KeyframeIndex
-        logger.info("Lazy-loading CLIP keyframe index (first query)...")
-        t0 = time.perf_counter()
-        try:
-            registry.keyframe_index = KeyframeIndex(chroma_path=CHROMA_PATH)
-            runtime.clip_loaded = True
-            logger.info("CLIP + ChromaDB ready in %.2fs", time.perf_counter() - t0)
-        except Exception:
-            logger.exception("Failed to load CLIP; visual search will be unavailable.")
-            raise HTTPException(status_code=503, detail="CLIP model not available")
-    return registry.keyframe_index
-
-
 def _get_engine() -> QueryEngine:
+    """Shared engine. It reads the spatial graph and camera from the registry
+    on each call, so it never needs rebuilding."""
     global _query_engine
     if _query_engine is None:
-        # Create engine without CLIP — spatial graph + LLM only
         _query_engine = QueryEngine()
     return _query_engine
 
 
+def _resolve_session(session_id: str) -> str:
+    """The session to answer from: the one given, or the most recent one."""
+    sg = registry.spatial_graph
+    if sg is None:
+        raise HTTPException(status_code=503, detail="Spatial memory is not ready yet.")
+    if session_id:
+        return validate_safe_id(session_id, "session_id")
+    default = sg.default_session_id()
+    if not default:
+        raise HTTPException(status_code=400, detail="No session yet. Start one first.")
+    return default
+
+
+def _answer(question: str, session_id: str, location_name: str) -> dict:
+    """Blocking: run the query engine.
+
+    The engine answers from memory when the LLM is slow, failing or not
+    configured, so there is no LLM error to map here.
+    """
+    result = _get_engine().answer_detailed(
+        question, session_id=session_id, location_name=location_name
+    )
+    logger.debug("Q: %r -> A (%s): %r", question, result.get("source"), result.get("answer"))
+    return result
+
+
+def _transcribe(audio_bytes: bytes, mime_type: str) -> str:
+    """Blocking: speech-to-text, mapping failures to 503 and silence to 422."""
+    from backend.pipeline.stt_engine import transcribe_audio_bytes
+
+    try:
+        text = transcribe_audio_bytes(audio_bytes, mime_type=mime_type)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=redact_secrets(str(exc))) from exc
+    if not text:
+        raise HTTPException(
+            status_code=422, detail="No speech recognised. Please try again."
+        )
+    return text
+
+
+async def _answer_voice(
+    audio: UploadFile, session_id: str, location_name: str
+) -> tuple[str, dict, str]:
+    """Shared body of /voice and /speak. Returns (transcription, result, session_id)."""
+    session_id = _resolve_session(session_id)
+    audio_bytes = await read_upload_limited(audio, MAX_AUDIO_BYTES)
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Empty audio file.")
+
+    transcription = await run_in_threadpool(
+        _transcribe, audio_bytes, audio.content_type or "audio/webm"
+    )
+    result = await run_in_threadpool(_answer, transcription, session_id, location_name)
+    return transcription, result, session_id
+
+
+# ---------------------------------------------------------------------------
+# Models
+# ---------------------------------------------------------------------------
 class TextQueryRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=500)
     session_id: str = Field(default="")
     location_name: str = Field(default="")
 
 
-class TextQueryResponse(BaseModel):
+class AnswerFields(BaseModel):
     answer: str
+    # "memory": answered from the spatial memory alone (works offline).
+    # "llm": written by the language model from the memory context.
+    source: Literal["memory", "llm"]
+    # "where" / "around" for questions answered by the memory fast path.
+    intent: Optional[str] = None
+
+
+class TextQueryResponse(AnswerFields):
     session_id: str
     location_name: str
 
 
-class VoiceQueryResponse(BaseModel):
-    answer: str
+class VoiceQueryResponse(AnswerFields):
     transcription: str
     session_id: str
 
 
+class SpeakQueryResponse(VoiceQueryResponse):
+    spoken: bool
+
+
+class VisualSearchRequest(BaseModel):
+    query_text: str = Field(..., min_length=1, max_length=200)
+    location_name: str = Field(default="")
+    n_results: int = Field(default=5, ge=1, le=20)
+
+
+def _answer_fields(result: dict) -> dict:
+    return {
+        "answer": result["answer"],
+        "source": result.get("source", "memory"),
+        "intent": result.get("intent"),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Endpoints
+# ---------------------------------------------------------------------------
 @router.post("", response_model=TextQueryResponse)
 def query_text(req: TextQueryRequest) -> TextQueryResponse:
-    """Answer a text question about the user's environment."""
-    engine = _get_engine()
-
-    session_id = req.session_id
-    if not session_id:
-        sg = registry.spatial_graph
-        sessions = sg.list_sessions()
-        if sessions:
-            session_id = sessions[0]["session_id"]
-        else:
-            raise HTTPException(status_code=400, detail="No active session. Start one first.")
-
-    try:
-        answer = engine.answer(
-            req.question,
-            session_id=session_id,
-            location_name=req.location_name,
-        )
-    except RuntimeError as e:
-        raise HTTPException(status_code=503, detail=str(e))
-
+    """Answer a text question about the user's surroundings."""
+    session_id = _resolve_session(req.session_id)
+    result = _answer(req.question, session_id, req.location_name)
     return TextQueryResponse(
-        answer=answer,
-        session_id=session_id,
-        location_name=req.location_name,
+        **_answer_fields(result), session_id=session_id, location_name=req.location_name
     )
 
 
@@ -103,105 +173,50 @@ async def query_voice(
     session_id: str = Form(default=""),
     location_name: str = Form(default=""),
 ) -> VoiceQueryResponse:
-    """Answer a voice question.  Uploads audio, transcribes, then answers."""
-    from backend.pipeline.stt_engine import transcribe_audio_bytes
-
-    audio_bytes = await audio.read()
-    if not audio_bytes:
-        raise HTTPException(status_code=400, detail="Empty audio file")
-
-    transcription = transcribe_audio_bytes(audio_bytes, mime_type=audio.content_type or "audio/webm")
-    if not transcription:
-        raise HTTPException(status_code=422, detail="Could not transcribe the audio")
-
-    engine = _get_engine()
-
-    if not session_id:
-        sg = registry.spatial_graph
-        sessions = sg.list_sessions()
-        if sessions:
-            session_id = sessions[0]["session_id"]
-        else:
-            raise HTTPException(status_code=400, detail="No active session")
-
-    answer = engine.answer(
-        transcription,
-        session_id=session_id,
-        location_name=location_name,
-    )
+    """Transcribe an audio question and answer it."""
+    transcription, result, session_id = await _answer_voice(audio, session_id, location_name)
     return VoiceQueryResponse(
-        answer=answer,
-        transcription=transcription,
-        session_id=session_id,
+        **_answer_fields(result), transcription=transcription, session_id=session_id
     )
 
 
-@router.post("/speak")
+@router.post("/speak", response_model=SpeakQueryResponse)
 async def query_speak(
     audio: UploadFile = File(...),
     session_id: str = Form(default=""),
     location_name: str = Form(default=""),
-) -> dict:
-    """Answer a voice question and speak the answer aloud."""
-    from backend.pipeline.stt_engine import transcribe_audio_bytes
+) -> SpeakQueryResponse:
+    """Like ``/voice``, and also speak the answer on the server's speaker."""
     from backend.pipeline.tts_engine import speak_async
 
-    audio_bytes = await audio.read()
-    if not audio_bytes:
-        raise HTTPException(status_code=400, detail="Empty audio file")
-
-    transcription = transcribe_audio_bytes(audio_bytes, mime_type=audio.content_type or "audio/webm")
-    if not transcription:
-        raise HTTPException(status_code=422, detail="Could not transcribe the audio")
-
-    engine = _get_engine()
-
-    if not session_id:
-        sg = registry.spatial_graph
-        sessions = sg.list_sessions()
-        if sessions:
-            session_id = sessions[0]["session_id"]
-        else:
-            raise HTTPException(status_code=400, detail="No active session")
-
-    answer = engine.answer(
-        transcription,
+    transcription, result, session_id = await _answer_voice(audio, session_id, location_name)
+    # The user is waiting for this answer: it replaces queued chatter but
+    # never talks over a hazard warning or the safety check.
+    speak_async(result["answer"], priority="answer")
+    return SpeakQueryResponse(
+        **_answer_fields(result),
+        transcription=transcription,
         session_id=session_id,
-        location_name=location_name,
+        spoken=True,
     )
-
-    # Speak in background (non-blocking)
-    speak_async(answer)
-
-    return {
-        "answer": answer,
-        "transcription": transcription,
-        "session_id": session_id,
-        "spoken": True,
-    }
-
-
-class VisualSearchRequest(BaseModel):
-    query_text: str = Field(..., min_length=1, max_length=200)
-    location_name: str = Field(default="")
-    n_results: int = Field(default=5, ge=1, le=20)
 
 
 @router.post("/visual_search")
 def visual_search(req: VisualSearchRequest) -> dict:
     """Search the keyframe index by text description."""
-    if registry.keyframe_index is None:
+    kfi = registry.keyframe_index
+    if kfi is None:
         return {
             "query": req.query_text,
             "results": [],
             "total": 0,
-            "error": "CLIP model not loaded yet. It will load on first use.",
+            "error": f"Visual search is not available: {registry.keyframe_index_status}.",
         }
-    results = registry.keyframe_index.search_by_text(
-        req.query_text, location_name=req.location_name, n_results=req.n_results
-    )
-    return {
-        "query": req.query_text,
-        "results": results,
-        "total": len(results),
-    }
+    try:
+        results = kfi.search_by_text(
+            req.query_text, location_name=req.location_name, n_results=req.n_results
+        )
+    except Exception as exc:
+        logger.warning("Visual search failed: %s", exc)
+        raise HTTPException(status_code=503, detail="Visual search failed.") from exc
+    return {"query": req.query_text, "results": results, "total": len(results)}

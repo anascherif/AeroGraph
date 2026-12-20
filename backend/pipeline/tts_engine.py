@@ -1,174 +1,174 @@
 """Text-to-speech for AeroGraph.
 
-Uses Windows SAPI5 directly via comtypes (pyttsx3's setProperty('voice') is
-a no-op on recent pyttsx3 + Windows builds because of a known comtypes
-BSTR-comparison bug). We therefore go one layer below pyttsx3 and drive
-ISpeechVoice ourselves.
+All speech goes through one worker thread that owns the speech engine, so
+utterances never overlap and COM objects never cross threads.
 
-Public API (unchanged for callers):
-  speak(text)            block until finished
-  speak_async(text)      fire-and-forget background thread
-  save_to_file(text, p)  render to .wav (used by Telegram notifier)
-  speak_stream(texts)    batched streamed playback
+Backends, picked on first use:
 
-Voice selection: Windows SAPI5 defaults to whatever the OS picked first
-(often French on French-localized installs), which makes the hackathon
-demo speak English in a French accent. We auto-detect the first English
-voice available and pin to it. Override via the TTS_VOICE_ID config
-constant (env: AEROGRAPH_TTS_VOICE_ID).
+* **SAPI5** (Windows, via comtypes). We drive ``SAPI.SpVoice`` directly
+  because pyttsx3's ``setProperty('voice')`` is a no-op on recent Windows
+  builds. Supports instant interruption.
+* **pyttsx3** (macOS NSSpeech, Linux eSpeak) when installed.
+* **silent**: logs the text. Used when no engine is available so the rest
+  of the backend keeps working on headless machines.
 
-COM threading: every worker thread that touches SAPI must call
-comtypes.CoInitialize() BEFORE its first COM call. We do that in the
-public speak/save functions whenever the calling thread differs from the
-main thread, so speak_async() works without the caller needing to know.
+Public API:
+
+* ``speak(text, priority="normal")``: block until the text has been spoken.
+* ``speak_async(text, priority="normal")``: queue the text and return at once.
+* ``save_to_file(text, path)``: render to a 16 kHz mono .wav file.
+* ``stop()``: interrupt current speech and drop everything queued.
+
+Priority levels, highest first: ``"safety"`` (the "are you okay?" check),
+``"hazard"`` (obstacle warnings), ``"answer"`` (replies to the user's
+questions) and ``"normal"``. A new utterance interrupts speech of a strictly
+lower level and drops queued lower-level speech, now stale; it never cuts
+off speech of the same or a higher level, so an obstacle alert cannot talk
+over the safety check. ``True`` and ``False`` are accepted as ``"hazard"``
+and ``"normal"``.
+
+Voice selection: Windows often defaults to the OS language voice (French on
+a French install). We pin the first English voice, or the one named by
+``AEROGRAPH_TTS_VOICE_ID``.
 """
 
 from __future__ import annotations
 
 import logging
+import sys
 import threading
+from collections import deque
+from dataclasses import dataclass, field
 from pathlib import Path
-
-import comtypes
-import comtypes.client
+from typing import Callable, Optional, Union
 
 from backend.config import TTS_VOICE_ID
 
 logger = logging.getLogger("aerograph.tts")
 
-_voice = None         # ISpeechVoice COM object
-_voices_cache = None  # ISpeechObjectTokens collection (cached after init)
-_lock = threading.Lock()
-_main_thread_id = threading.get_ident()
+# Voice-description hints we treat as English (the SAPI ``languages``
+# attribute is empty on some installs).
+_ENGLISH_NAME_HINTS = ("english", "zira", "aria", "david", "eva mobile", "mark mobile")
+
+# SAPI SpeechVoiceSpeakFlags
+_SVSF_ASYNC = 1
+_SVSF_PURGE_BEFORE_SPEAK = 2
+# SpFileStream: SSFMCreateForWrite = 3, SAFT16kHz16BitMono = 22
+_SSFM_CREATE_FOR_WRITE = 3
+_SAFT_16KHZ_16BIT_MONO = 22
 
 
-# Voice-name hints we treat as English. Used as a fallback when the SAPI5
-# `languages` attribute is empty (which happens on some Windows installs).
-_ENGLISH_NAME_HINTS = (
-    "english", "zira", "aria", "david", "eva mobile", "mark mobile",
-)
+PRIORITY_LEVELS: dict[str, int] = {"normal": 0, "answer": 1, "hazard": 2, "safety": 3}
+
+Priority = Union[bool, str, None]
 
 
-def _voice_description(token) -> str:
-    """Get the human-readable description of an ISpeechObjectToken."""
+def priority_level(priority: Priority) -> int:
+    """Numeric level for a priority name (or the legacy True/False)."""
+    if priority is True:
+        return PRIORITY_LEVELS["hazard"]
+    if priority is False or priority is None:
+        return PRIORITY_LEVELS["normal"]
     try:
-        return token.GetDescription() or ""
-    except Exception:
-        return ""
+        return PRIORITY_LEVELS[priority]
+    except KeyError:
+        raise ValueError(
+            f"Unknown speech priority {priority!r}; use one of {sorted(PRIORITY_LEVELS)}"
+        ) from None
 
 
-def _is_english_voice(token) -> bool:
-    """True if the SAPI5 voice's description matches English."""
-    desc = _voice_description(token).lower()
-    return any(hint in desc for hint in _ENGLISH_NAME_HINTS)
+@dataclass
+class _Job:
+    text: str
+    path: Optional[str] = None  # render to file instead of the speaker
+    level: int = 0
+    cancelled: bool = False
+    done: threading.Event = field(default_factory=threading.Event)
+    error: Optional[BaseException] = None
 
 
-def _pick_english_voice_token(voices) -> object | None:
-    """Return the first English voice token, or None."""
-    for i in range(voices.Count):
-        token = voices.Item(i)
-        if _is_english_voice(token):
-            return token
-    return None
+# ---------------------------------------------------------------------------
+# Backends (constructed and used only on the worker thread)
+# ---------------------------------------------------------------------------
+class _SilentBackend:
+    name = "silent"
 
+    def speak(self, text: str, should_stop: Callable[[], bool]) -> None:
+        logger.debug("TTS (no engine available): %s", text)
 
-def _find_voice_by_id(voices, voice_id: str) -> object | None:
-    """Return the voice token whose description matches voice_id, or None."""
-    for i in range(voices.Count):
-        token = voices.Item(i)
-        if voice_id in _voice_description(token):
-            return token
-    return None
+    def save(self, text: str, path: str) -> None:
+        raise RuntimeError("No text-to-speech engine is available on this machine.")
 
-
-def _ensure_com_initialised() -> None:
-    """COM-initialize the current thread if it hasn't been yet.
-
-    Each OS thread that uses COM apartment-threaded objects must call
-    CoInitialize() before its first COM call, otherwise
-    CoCreateInstance raises OSError -2147221008 ('CoInitialize has not
-    been called'). The main thread is initialised by comtypes
-    implicitly; worker threads from speak_async() need this.
-    """
-    if threading.get_ident() == _main_thread_id:
-        return
-    try:
-        # COINIT_MULTITHREADED == 0x0; COINIT_APARTMENTTHREADED == 0x2.
-        # SAPI works with either; apartment is the SAPI default.
-        comtypes.CoInitialize()
-    except OSError:
-        # Already initialised in this thread -> ignore.
+    def interrupt(self) -> None:
         pass
 
 
-def _get_voice():
-    """Return the (cached) English SAPI5 voice, or fall back to system default."""
-    global _voice, _voices_cache
-    if _voice is None:
-        _ensure_com_initialised()
-        _voice = comtypes.client.CreateObject("SAPI.SpVoice")
-        _voices_cache = _voice.GetVoices()
+class _SapiBackend:
+    name = "sapi5"
+
+    def __init__(self) -> None:
+        import comtypes
+        import comtypes.client
+
+        try:
+            comtypes.CoInitialize()
+        except OSError:
+            pass  # already initialised on this thread
+        self._client = comtypes.client
+        self._voice = comtypes.client.CreateObject("SAPI.SpVoice")
+        self._pin_voice()
+
+    def _pin_voice(self) -> None:
+        voices = self._voice.GetVoices()
+        tokens = [voices.Item(i) for i in range(voices.Count)]
+
+        def describe(token) -> str:
+            try:
+                return token.GetDescription() or ""
+            except Exception:
+                return ""
 
         target = None
-        if TTS_VOICE_ID.strip():
-            target = _find_voice_by_id(_voices_cache, TTS_VOICE_ID.strip())
+        wanted = TTS_VOICE_ID.strip()
+        if wanted:
+            target = next((t for t in tokens if wanted in describe(t)), None)
         if target is None:
-            target = _pick_english_voice_token(_voices_cache)
-
-        if target is not None:
-            _voice.Voice = target
-            try:
-                _voice.Rate = 1  # slight speed-up from default 0
-            except Exception:
-                pass
-            logger.info(
-                "TTS: pinned voice to %s",
-                _voice_description(target) or "<unknown>",
+            target = next(
+                (t for t in tokens if any(h in describe(t).lower() for h in _ENGLISH_NAME_HINTS)),
+                None,
             )
-        else:
+        if target is None:
             logger.warning(
-                "TTS: no English voice found; falling back to system default. "
-                "Set AEROGRAPH_TTS_VOICE_ID in .env to force one."
+                "TTS: no English voice found; using the system default. "
+                "Set AEROGRAPH_TTS_VOICE_ID to force one."
             )
-    return _voice
-
-
-def speak(text: str) -> None:
-    """Block until TTS finishes speaking the given text."""
-    if not text.strip():
-        return
-    with _lock:
-        voice = _get_voice()
-        # Flags: 0 = default (sync). Speak() blocks until done on SAPI5.
-        voice.Speak(text, 0)
-
-
-def speak_async(text: str) -> None:
-    """Fire-and-forget TTS in a background thread."""
-    t = threading.Thread(target=speak, args=(text,), daemon=True)
-    t.start()
-
-
-def save_to_file(text: str, path: str | Path) -> None:
-    """Render TTS to a 16 kHz mono .wav file (Telegram voice-note friendly)."""
-    if not text.strip():
-        return
-    with _lock:
-        voice = _get_voice()
-        # ISpeechFileStream: mode 3 = SSFMCreateForFileOverwrite, format
-        # type 22 = SAFT16kHz16BitMono (good for Telegram voice notes).
-        stream = comtypes.client.CreateObject("SAPI.SpFileStream")
+            return
+        self._voice.Voice = target
         try:
-            stream.Format.Type = 22
-            stream.Open(str(path), 3, False)
-            voice.AudioOutputStream = stream
-            voice.Speak(text, 0)
+            self._voice.Rate = 1  # slightly faster than the default 0
+        except Exception:
+            pass
+        logger.info("TTS: pinned voice to %s", describe(target) or "<unknown>")
+
+    def speak(self, text: str, should_stop: Callable[[], bool]) -> None:
+        self._voice.Speak(text, _SVSF_ASYNC)
+        # Poll so a priority message can cut this one off mid-sentence.
+        while not self._voice.WaitUntilDone(100):
+            if should_stop():
+                self._voice.Speak("", _SVSF_ASYNC | _SVSF_PURGE_BEFORE_SPEAK)
+                return
+
+    def save(self, text: str, path: str) -> None:
+        stream = self._client.CreateObject("SAPI.SpFileStream")
+        try:
+            stream.Format.Type = _SAFT_16KHZ_16BIT_MONO
+            stream.Open(str(path), _SSFM_CREATE_FOR_WRITE, False)
+            self._voice.AudioOutputStream = stream
+            self._voice.Speak(text, 0)
         finally:
-            # Restore default audio output (NULL stream == speaker) so
-            # subsequent speak() calls don't accidentally try to write to
-            # the file again.
+            # Point output back at the speaker for later utterances.
             try:
-                voice.AudioOutputStream = None
+                self._voice.AudioOutputStream = None
             except Exception:
                 pass
             try:
@@ -176,20 +176,182 @@ def save_to_file(text: str, path: str | Path) -> None:
             except Exception:
                 pass
 
+    def interrupt(self) -> None:
+        pass  # handled on the worker thread inside speak()
 
-def speak_stream(texts: list[str]) -> None:
-    """Speak a list of text chunks in order (e.g. streamed LLM tokens).
 
-    Batches tokens into sentence-like chunks for more natural pacing.
+class _Pyttsx3Backend:
+    name = "pyttsx3"
+
+    def __init__(self) -> None:
+        import pyttsx3
+
+        self._engine = pyttsx3.init()
+        wanted = TTS_VOICE_ID.strip()
+        if wanted:
+            try:
+                self._engine.setProperty("voice", wanted)
+            except Exception:
+                logger.warning("TTS: could not select voice %r", wanted)
+
+    def speak(self, text: str, should_stop: Callable[[], bool]) -> None:
+        self._engine.say(text)
+        self._engine.runAndWait()
+
+    def save(self, text: str, path: str) -> None:
+        self._engine.save_to_file(text, str(path))
+        self._engine.runAndWait()
+
+    def interrupt(self) -> None:
+        # pyttsx3 documents stop() as callable from another thread.
+        try:
+            self._engine.stop()
+        except Exception:
+            pass
+
+
+def _create_backend():
+    factories = [_SapiBackend, _Pyttsx3Backend] if sys.platform == "win32" else [_Pyttsx3Backend]
+    for factory in factories:
+        try:
+            backend = factory()
+            logger.info("TTS engine: %s", backend.name)
+            return backend
+        except Exception as exc:
+            logger.info("TTS engine %s unavailable: %s", factory.name, exc)
+    logger.warning(
+        "No TTS engine available; speech is only logged at DEBUG level."
+    )
+    return _SilentBackend()
+
+
+# ---------------------------------------------------------------------------
+# Worker
+# ---------------------------------------------------------------------------
+class _SpeechWorker:
+    """Owns the engine and plays jobs one at a time, in arrival order.
+
+    A job of a higher level cancels lower-level jobs: queued ones are
+    dropped and the one playing now is cut short. File renders are never
+    cancelled because a caller is waiting for the file.
     """
-    buffer = ""
-    sentence_end = set(".!?;:")
 
-    for chunk in texts:
-        buffer += chunk
-        if buffer and buffer[-1] in sentence_end:
-            speak(buffer)
-            buffer = ""
+    def __init__(self, backend_factory=_create_backend) -> None:
+        self._backend_factory = backend_factory
+        self._backend = None
+        self._pending: deque[_Job] = deque()
+        self._current: Optional[_Job] = None
+        self._lock = threading.Lock()
+        self._wakeup = threading.Condition(self._lock)
+        self._thread: Optional[threading.Thread] = None
 
-    if buffer.strip():
-        speak(buffer)
+    def submit(self, job: _Job, priority: Priority = "normal") -> _Job:
+        if job.path is None:
+            job.level = priority_level(priority)
+        with self._lock:
+            if job.path is None:
+                self._cancel_locked(lambda other: other.level < job.level)
+            self._pending.append(job)
+            self._ensure_started_locked()
+            self._wakeup.notify()
+        return job
+
+    def clear(self) -> None:
+        """Interrupt current speech and drop queued utterances."""
+        with self._lock:
+            self._cancel_locked(lambda _other: True)
+
+    def _cancel_locked(self, should_cancel: Callable[[_Job], bool]) -> None:
+        kept: deque[_Job] = deque()
+        for queued in self._pending:
+            if queued.path is None and should_cancel(queued):
+                queued.cancelled = True
+                queued.done.set()
+            else:
+                kept.append(queued)
+        self._pending = kept
+        current = self._current
+        if current is not None and current.path is None and not current.cancelled \
+                and should_cancel(current):
+            current.cancelled = True
+            if self._backend is not None:
+                self._backend.interrupt()
+
+    def _ensure_started_locked(self) -> None:
+        if self._thread is None or not self._thread.is_alive():
+            self._thread = threading.Thread(target=self._run, name="tts-worker", daemon=True)
+            self._thread.start()
+
+    def _next_job(self) -> _Job:
+        with self._lock:
+            while not self._pending:
+                self._wakeup.wait()
+            job = self._pending.popleft()
+            self._current = job
+            return job
+
+    def _run(self) -> None:
+        backend = self._backend_factory()
+        with self._lock:
+            self._backend = backend
+        while True:
+            job = self._next_job()
+            try:
+                if job.path is not None:
+                    backend.save(job.text, job.path)
+                elif not job.cancelled:
+                    backend.speak(job.text, lambda job=job: job.cancelled)
+            except Exception as exc:  # reported to the caller; the worker keeps going
+                job.error = exc
+                logger.warning("TTS failed: %s", exc)
+            finally:
+                with self._lock:
+                    self._current = None
+                job.done.set()
+
+    @property
+    def backend_name(self) -> str:
+        return getattr(self._backend, "name", "")
+
+
+_worker = _SpeechWorker()
+
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
+def speak_async(text: str, priority: Priority = "normal") -> None:
+    """Queue ``text`` to be spoken and return immediately.
+
+    ``priority`` is ``"safety"``, ``"hazard"``, ``"answer"`` or ``"normal"``
+    (see the module docstring). Raises ``ValueError`` for an unknown level.
+    """
+    if text and text.strip():
+        _worker.submit(_Job(text=text.strip()), priority=priority)
+
+
+def speak(text: str, priority: Priority = "normal", timeout: float | None = 60.0) -> None:
+    """Speak ``text`` and wait until it has finished (or been interrupted)."""
+    if not text or not text.strip():
+        return
+    job = _worker.submit(_Job(text=text.strip()), priority=priority)
+    job.done.wait(timeout)
+
+
+def save_to_file(text: str, path: str | Path, timeout: float = 30.0) -> None:
+    """Render ``text`` to a 16 kHz mono .wav file (Telegram voice notes).
+
+    Raises ``RuntimeError`` if no engine is available or rendering fails.
+    """
+    if not text or not text.strip():
+        return
+    job = _worker.submit(_Job(text=text.strip(), path=str(path)))
+    if not job.done.wait(timeout):
+        raise RuntimeError("Text-to-speech rendering timed out.")
+    if job.error is not None:
+        raise RuntimeError(f"Text-to-speech rendering failed: {job.error}") from job.error
+
+
+def stop() -> None:
+    """Interrupt current speech and drop queued utterances."""
+    _worker.clear()

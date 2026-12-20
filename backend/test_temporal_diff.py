@@ -2,7 +2,7 @@
 
 Verifies:
 - All 5 statuses (new, missing, moved, context_changed, unchanged) are produced
-- Displacement calculation is correct for same-resolution frames
+- Movement is phrased qualitatively (no false-precision metres)
 - Shared-neighbor check correctly gates "moved" classification
 """
 
@@ -78,8 +78,9 @@ def test_all_five_statuses() -> None:
 
     # chair is MOVED with reasonable displacement
     assert by_obj["chair"]["status"] == "moved"
-    assert "left" in by_obj["chair"]["direction"]  # moved left
-    assert by_obj["chair"]["displacement_m"] > 0.5  # ~0.66m on 640px frame
+    assert by_obj["chair"]["direction"] == "left"
+    assert by_obj["chair"]["displacement_m"] is None
+    assert by_obj["chair"]["movement"] == "a little to your left"
 
     # dining table is CONTEXT_CHANGED (cup gone, bottle appeared)
     assert by_obj["dining table"]["status"] == "context_changed"
@@ -91,10 +92,8 @@ def test_all_five_statuses() -> None:
     shutil.rmtree(tmp)
 
 
-def test_displacement_formula() -> None:
-    """Displacement calculation matches pixel math for same-resolution frames."""
-    from backend.config import PIXELS_PER_METER
-
+def test_moved_is_phrased_not_measured() -> None:
+    """A moved object reports a spoken movement phrase, not metres."""
     tmp = pathlib.Path(tempfile.mkdtemp())
     sg = SpatialGraph(sessions_dir=tmp)
 
@@ -112,10 +111,10 @@ def test_displacement_formula() -> None:
     cur = sg.start_session("kitchen")
     cur_id = cur["session_id"]
     t2 = time.time() + 100
-    # Chair moved left 90px, tv unchanged
+    # Chair moved right by 40 % of the frame width, tv unchanged
     for i in range(20):
         sg.add_detections(cur_id, [
-            {"class": "chair", "bbox": [10, 200, 160, 420], "centroid": [85, 310], "confidence": 0.9},
+            {"class": "chair", "bbox": [356, 200, 506, 420], "centroid": [431, 310], "confidence": 0.9},
             {"class": "tv", "bbox": [200, 50, 450, 200], "centroid": [325, 125], "confidence": 0.91},
         ], (480, 640), timestamp=t2 + i * 0.1)
     sg.stop_session(cur_id)
@@ -125,12 +124,11 @@ def test_displacement_formula() -> None:
 
     chair = next(ch for ch in result["changes"] if ch["object"] == "chair")
     assert chair["status"] == "moved"
-
-    # Expected: 90px shift / 120 px/m = 0.75m
-    expected_m = 90.0 / PIXELS_PER_METER
-    actual_m = chair["displacement_m"]
-    assert abs(actual_m - expected_m) < 0.02, \
-        f"Expected ~{expected_m:.2f}m, got {actual_m}m"
+    assert chair["displacement_m"] is None
+    assert chair["direction"] == "right"
+    assert chair["movement"] == "about a step to your right"
+    assert chair["note"] == "The chair moved about a step to your right."
+    assert "meter" not in chair["note"]
 
     shutil.rmtree(tmp)
 
@@ -210,8 +208,8 @@ def test_location_autodiff() -> None:
 if __name__ == "__main__":
     test_all_five_statuses()
     print("test_all_five_statuses PASSED")
-    test_displacement_formula()
-    print("test_displacement_formula PASSED")
+    test_moved_is_phrased_not_measured()
+    print("test_moved_is_phrased_not_measured PASSED")
     test_shared_neighbor_gate()
     print("test_shared_neighbor_gate PASSED")
     test_location_autodiff()
