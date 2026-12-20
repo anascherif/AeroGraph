@@ -592,109 +592,103 @@ All endpoints under `/v1/safety`.
 
 ### Overview
 
-The safety subsystem detects body-cam distress signals (motion silence + downward tilt + brightness drop), prompts the user with TTS ("Are you okay?"), waits 30 seconds for a voice/STT response, and escalates to family contacts (Telegram, WhatsApp, optional Twilio voice call) if no confirmation is received.
+The safety subsystem watches the body-worn camera for the signature of a fall, asks the wearer "Are you okay?" (server speech and dashboard banner), waits up to 30 seconds for an answer, and alerts emergency contacts (Telegram, WhatsApp, optional Twilio call) if none comes or if the wearer asks for help.
 
-**State machine:**
+**State machine** (every transition is atomic; a cancel and an escalation can never both win):
 ```
-MONITORING ─(candidate fires)→ CONFIRMING ─(timeout, no "ok")→ ESCALATING ─(notifiers)→ COOLDOWN
-     ↑                                                                  │
-     └─────────────── STT heard "i'm okay" / cancel button ────────────┘
+MONITORING ─(fall signals held 8 s)→ CONFIRMING ─(no answer in 30 s, or "help")→ ESCALATING ─(sends finished)→ COOLDOWN ─(60 s)→ MONITORING
+                                         │                                                        ↑
+                                         └────────── "I'm okay" (voice) / I'm okay button ────────┘
 ```
+Once `escalating` has started the alert cannot be cancelled: messages may already be on their way.
 
-**Detection signals (3-signal fusion, at least 2 must flag):**
-- Motion energy — `cv2.absdiff` between consecutive greyscale frames, rolling 60s window
-- Vertical tilt — Farneback optical flow at 80×80, flags when mean `|vy|` > 4px/frame
-- Brightness drop — EMA of grey-frame mean falls below 40 (out of 255)
+**Detection signals (at least 2 of 3 must hold together for 8 s):**
+- Stillness — mean absolute difference between consecutive grey frames below ~1 grey level for 1 s.
+- Sudden drop — mean *downward* Farneback optical flow on an 80×80 thumbnail above `SAFETY_TILT_VERT_FLOW` (4 px). A fall is a short jolt, so a drop counts as "recent" for `SAFETY_TILT_LATCH_S` (15 s).
+- Darkness — short-term brightness at least `SAFETY_BRIGHTNESS_DROP_PCT` (60%) below a slow running baseline for 3 s (camera face down or covered). Ignored when the baseline itself is very dark.
 
-**Anti-false-alarm guard:** candidate fires only if the user was physically moving within the last 60 seconds (motion energy > threshold in the trailing window). A user who has been sitting still for 5 minutes does not trigger an alert.
+**Anti-false-alarm guard:** a check only starts if the wearer was moving within the last 60 s. Someone sitting still for five minutes does not trigger an alert.
 
-**Contacts** are stored in `data/safety/contacts.json`. **Incidents** are append-only in `data/safety/incidents.json`.
+**Answers.** A clear affirmative ("I'm okay", "yes", "I'm fine", "false alarm", "cancel") cancels. Anything that asks for help or negates being okay ("help", "I'm not okay", "I fell", "I can't get up", "call someone", a bare "no") escalates immediately, even if it also contains "okay" or "stop". Other speech, including an echo of the prompt, is ignored. Speech only counts while a check is pending, so nothing said earlier can cancel a later alert.
+
+**The monitor only sees frames while the camera loop runs**, which today means while at least one client is connected to `WS /v1/session/{id}/stream`.
+
+**Auth.** When `AEROGRAPH_AUTH_TOKEN` is set every endpoint below requires `Authorization: Bearer <token>`. Browsers cannot set headers on a WebSocket, so `WS /v1/safety/events` accepts the token as a subprotocol: `new WebSocket(url, ["aerograph", "auth." + token])` (the server answers with `aerograph`); a `?token=` query parameter also works but ends up in access logs. Mutating endpoints allow 20 requests per minute per client, except `/cancel`, which is never rate limited.
+
+**Storage.** Contacts live in `data/safety/contacts.json`, incidents (newest 1000) in `data/safety/incidents.json`; both are written atomically with owner-only permissions.
 
 ---
 
 ### `GET /v1/safety/status`
 
-Current monitor state and live signal values. Safe to poll from a dashboard every 2–5 seconds.
+Current monitor state and live signal values. Safe to poll every 2–5 seconds; prefer the WebSocket for live updates.
 
 **Response 200:**
 ```json
 {
-  "state": "monitoring",
+  "state": "confirming",
   "state_since": 1721308800.123,
-  "session_id": "session_a1b2c3",
+  "session_id": "session_a1b2c3d4e5f6",
   "location_name": "kitchen",
   "candidate_active": false,
   "candidate_seconds": 0.0,
-  "confirmation_remaining_s": 0.0,
+  "confirmation_s": 30.0,
+  "confirmation_deadline": 1721308830.123,
+  "confirmation_remaining_s": 21.4,
   "cooldown_remaining_s": 0.0,
   "was_moving_recently": true,
   "recent_motion_magnitude": 8.3,
   "brightness_ema": 142.5,
-  "current_incident_id": ""
+  "brightness_baseline": 150.1,
+  "current_incident_id": "inc_3f9a0c1d2e4b",
+  "is_test": false
 }
 ```
 
-**Fields:**
 | Field | Type | Meaning |
 |-------|------|---------|
 | `state` | string | `"monitoring"` \| `"confirming"` \| `"escalating"` \| `"cooldown"` \| `"disabled"` |
-| `state_since` | float | Unix timestamp when current state began |
-| `session_id` | string | Active capture session (empty if no session running) |
-| `location_name` | string | Location of the active session |
-| `candidate_active` | bool | True if ≥2 signals are flagged and the countdown is running |
-| `candidate_seconds` | float | Seconds elapsed since candidate first fired |
-| `confirmation_remaining_s` | float | Seconds left in the voice confirmation window (0 if not confirming) |
-| `cooldown_remaining_s` | float | Seconds until the monitor re-arms (0 if not in cooldown) |
-| `was_moving_recently` | bool | At least one motion sample above threshold in the last 60s |
-| `recent_motion_magnitude` | float | Peak motion energy in the trailing 60s window |
-| `brightness_ema` | float | Exponential-moving-average of grey-frame brightness (0–255) |
-| `current_incident_id` | string | ID of the incident being processed (empty if idle) |
+| `state_since` | float | Unix time the current state began |
+| `session_id` / `location_name` | string | Active capture session and its place (empty if none) |
+| `candidate_active` / `candidate_seconds` | bool / float | Fall signals are holding, and for how long |
+| `confirmation_s` | float | Length of the answer window |
+| `confirmation_deadline` | float \| null | Unix time the window closes (null unless confirming) |
+| `confirmation_remaining_s` | float | Seconds left to answer (0 unless confirming) |
+| `cooldown_remaining_s` | float | Seconds until the monitor re-arms |
+| `was_moving_recently` | bool | Any motion sample above threshold in the last 60 s |
+| `recent_motion_magnitude` | float | Peak motion energy in that window |
+| `brightness_ema` / `brightness_baseline` | float | Short-term brightness and its running baseline (0–255) |
+| `current_incident_id` | string \| null | Pending incident, or the most recent one |
+| `is_test` | bool | The pending check was started from the dashboard test button |
+
+If the monitor failed to start the response is `{"state": "disabled", "detail": "..."}`.
 
 ---
 
 ### `WS /v1/safety/events`
 
-WebSocket stream of safety state transitions and alert lifecycle events. Connect to get real-time updates on the dashboard without polling.
+Live state transitions and alert lifecycle. On connect the server sends a snapshot (`data` has the same shape as `GET /status`), then one JSON message per event. Every message has `type` and `ts` (Unix seconds); fields are at the top level, not under `data`.
 
-**Connection:** `ws://localhost:8000/v1/safety/events`
+| `type` | Extra fields | When |
+|--------|--------------|------|
+| `snapshot` | `data` | Once, on connect |
+| `state` | `from`, `to`, `reason`, `incident_id` | Every state change |
+| `candidate_started` | `flagged_signals` | Fall signals started holding |
+| `candidate_reset` | `reason` | They stopped before the 8 s debounce |
+| `confirming` | `incident_id`, `deadline`, `confirmation_s`, `prompt`, `is_test` | The wearer is being asked |
+| `heard` | `incident_id`, `text`, `classification` (`ok` \| `distress` \| `unclear`) | An answer arrived during a check |
+| `escalating` | `incident_id`, `reason`, `contacts_count`, `keyframes_count` | Contacts are being alerted |
+| `escalated` | `incident_id`, `outcome`, `delivered`, `channels` (`{name: {sent, failed, skipped}}`) | Sending finished |
+| `cancelled` | `incident_id`, `outcome`, `heard_text` | The wearer said they are okay |
+| `ping` | — | Keep-alive every 15 s when idle; ignore it |
 
-On connect the server sends an initial snapshot:
 ```json
-{"type": "snapshot", "ts": 1721308800.0, "data": {"state": "monitoring", ...}}
-```
-
-**Subsequent events (sent by the server):**
-
-State transition (published whenever `state` changes):
-```json
-{"type": "state", "ts": 1721308900.0, "from": "confirming", "to": "cooldown", "reason": "alert cancelled"}
-```
-
-Candidate detected (≥2 signals flagged, 8s debounce running):
-```json
-{"type": "candidate_started", "ts": 1721308850.0, "flagged_signals": 2}
-```
-
-Candidate reset (signals dropped before debounce elapsed):
-```json
-{"type": "candidate_reset", "ts": 1721308860.0, "reason": "signals no longer sustained"}
-```
-
-Escalation begun:
-```json
-{"type": "escalating", "ts": 1721308900.0, "incident_id": "inc_xxx", "contacts_count": 2, "keyframes_count": 3}
-```
-
-Alert cancelled:
-```json
-{"type": "cancelled", "ts": 1721308900.0, "incident_id": "inc_xxx", "outcome": "cancelled_by_voice", "heard_text": "i'm okay"}
+{"type": "state", "ts": 1721308900.0, "from": "confirming", "to": "cooldown", "reason": "alert cancelled", "incident_id": "inc_3f9a0c1d2e4b"}
 ```
 
 ---
 
 ### `GET /v1/safety/contacts`
-
-List all emergency contacts.
 
 **Response 200:**
 ```json
@@ -704,8 +698,8 @@ List all emergency contacts.
       "id": "c_840302774d74",
       "name": "Mom",
       "phone": "+21612345678",
-      "telegram_user_id": "",
-      "telegram_username": "@mom",
+      "telegram_user_id": "123456789",
+      "telegram_username": "",
       "channels": ["telegram", "whatsapp"],
       "notes": "primary contact",
       "created_at": 1721308800.0
@@ -718,13 +712,11 @@ List all emergency contacts.
 
 ### `POST /v1/safety/contacts`
 
-Add a new emergency contact.
-
 **Request:**
 ```json
 {
   "name": "Mom",
-  "phone": "+21612345678",
+  "phone": "+216 12 345 678",
   "telegram_user_id": "123456789",
   "telegram_username": "",
   "channels": ["telegram", "whatsapp"],
@@ -732,159 +724,125 @@ Add a new emergency contact.
 }
 ```
 
-`channels` is optional. If omitted the contact receives alerts on **all** channels. Valid channel values: `"telegram"`, `"whatsapp"`, `"call"`.
+Rules (violations return **422** with a readable message):
+- `channels` must contain at least one of `"telegram"`, `"whatsapp"`, `"call"`; unknown names are dropped.
+- `telegram` needs `telegram_user_id` (the numeric chat id; the contact must press Start in a chat with the bot once). `telegram_username` only works for public channels and groups.
+- `whatsapp` and `call` need `phone`: 5–15 digits, optionally with spaces, dashes, brackets and a leading `+`.
+- `call` (Twilio) is paid and only used when `TWILIO_*` is configured.
 
-**Response 201:** Returns the created contact object (same shape as above, with `id` and `created_at` populated).
-
-**Response 503:** Safety store unavailable.
+**Response 200:** the created contact (shape as above).
 
 ---
 
 ### `DELETE /v1/safety/contacts/{contact_id}`
 
-Remove a contact.
-
-**Response 200:**
-```json
-{"deleted": true, "contact_id": "c_840302774d74"}
-```
-
-**Response 404:** Contact not found.
+**Response 200:** `{"deleted": true, "contact_id": "c_840302774d74"}` · **400** malformed id · **404** not found.
 
 ---
 
 ### `POST /v1/safety/test_alert`
 
-Trigger the full alert cycle end-to-end, bypassing detection, for a judge demo or smoke test.
+Starts a check immediately, skipping detection. The wearer is asked "Are you okay?" as in a real alert; if nobody answers, contacts receive a message clearly marked **"AeroGraph test alert - no action needed"**.
 
-- Enters `confirming` state immediately (skips the 8s candidate debounce)
-- Plays "Are you okay?" via TTS
-- Waits 30s for a `voice_heard` call with "i'm okay"
-- If no confirmation → escalates → fan-out to contacts → `cooldown`
+**Response 200:** `{"triggered": true, "state": "confirming", "incident_id": "inc_3f9a0c1d2e4b"}`
 
-**Response 200:**
-```json
-{"triggered": true, "state": "confirming"}
-```
-
-**Response 409:** Monitor is not in `monitoring` state (e.g. already confirming or in cooldown). Use `GET /v1/safety/status` to check.
-
-**Response 503:** Safety monitor not available.
+**Response 409:** the monitor is not in `monitoring` (already checking, escalating, or cooling down).
 
 ---
 
 ### `POST /v1/safety/cancel`
 
-Manually cancel the in-flight confirmation from the dashboard "I'm okay" button. Only works during `confirming` state.
+The "I'm okay" button. Cancels a pending check.
 
-**Response 200:**
-```json
-{"cancelled": true, "state": "cooldown"}
-```
-
-**Response 200 (no-op):** Returns `{"cancelled": false, "state": "monitoring"}` if not confirming.
+**Response 200:** `{"cancelled": true, "state": "cooldown"}`, or `{"cancelled": false, "state": "..."}` when nothing was pending or escalation had already started.
 
 ---
 
 ### `POST /v1/safety/voice_heard`
 
-Inject a text transcript into the confirmation listener. Used by:
-- The dashboard "I'm okay" button (sends `"i'm okay"`)
-- An external STT loop that pipes recognized speech
+Pass a transcript of the wearer's answer (from any STT).
 
-**Request:**
-```json
-{"text": "i'm okay"}
-```
-
-Recognised phrases (case-insensitive):
-`"i'm okay"`, `"i am okay"`, `"im okay"`, `"okay"`, `"ok"`, `"yes"`, `"fine"`, `"cancel"`, `"stop"`, `"i'm fine"`, `"i am fine"`
+**Request:** `{"text": "I'm okay"}` (1–500 characters)
 
 **Response 200:**
 ```json
-{"queued": true, "state": "confirming"}
+{"accepted": true, "classification": "ok", "state": "cooldown"}
 ```
+`accepted` is false when no check was pending (the text is then ignored). `classification` is `ok`, `distress` (escalation starts at once) or `unclear`.
 
-**Response 503:** Safety monitor not available.
+---
+
+### `POST /v1/safety/voice_audio`
+
+Upload a short recording of the wearer's answer; the backend transcribes it with its STT (Groq Whisper, local fallback) and handles it like `voice_heard`.
+
+**Request:** `multipart/form-data` with field `audio` (webm/ogg/wav, at most 2 MB).
+
+**Response 200:** `{"transcription": "I'm okay", "classification": "ok", "state": "cooldown"}` · **409** no check pending · **413** too large.
 
 ---
 
 ### `GET /v1/safety/incidents?limit=50`
-
-Incident log (append-mostly). Each escalation or cancellation appends one record.
 
 **Response 200:**
 ```json
 {
   "incidents": [
     {
-      "incident_id": "inc_1721308900",
+      "incident_id": "inc_3f9a0c1d2e4b",
       "started_at": 1721308800.0,
-      "trigger": "manual test_alert (detection skipped)",
+      "trigger": "2 of 3 fall signals held",
       "location_name": "kitchen",
-      "session_id": "session_a1b2c3",
-      "outcome": "cancelled_by_voice",
-      "resolved_at": 1721308830.0,
-      "note": "heard: \"i'm okay\""
+      "session_id": "session_a1b2c3d4e5f6",
+      "is_test": false,
+      "outcome": "escalated_and_sent",
+      "resolved_at": 1721308842.0,
+      "channels": {
+        "telegram": {"sent": 1, "failed": 0, "skipped": 0,
+                     "details": [{"contact_id": "c_840302774d74", "ok": true, "skipped": false, "detail": "sent"}]},
+        "whatsapp": {"sent": 0, "failed": 1, "skipped": 0,
+                     "details": [{"contact_id": "c_840302774d74", "ok": false, "skipped": false, "detail": "bridge unreachable (ConnectError)"}]},
+        "twilio": {"sent": 0, "failed": 0, "skipped": 0, "details": []}
+      }
     }
   ],
   "total_returned": 1
 }
 ```
 
-`outcome` values: `"in_progress"` | `"cancelled_by_voice"` | `"cancelled_by_ui"` | `"escalated_and_sent"` | `"false_alarm"`
+`outcome`: `in_progress` · `cancelled_by_voice` · `cancelled_by_ui` · `escalated_and_sent` (at least one message delivered) · `escalation_failed` (nothing delivered) · `escalation_no_contacts` · `error` (see the server log). `note` is present when there is something to add (what was heard, why sending failed). Details never contain phone numbers or tokens.
 
-**Query params:** `limit` (int, 1–500, default 50)
+**Query params:** `limit` (1–500, default 50).
 
 ---
 
-### Alert Fan-out
+### Alert fan-out
 
-When escalation fires, the server sends to all three notifiers in parallel via `asyncio.gather(return_exceptions=True)`:
+On escalation all channels are tried in parallel; one failing never blocks the others. A channel that is not configured reports its contacts as `skipped`, which is neither a delivery nor a failure.
 
 | Channel | Requirement | Content |
 |---------|-------------|---------|
-| **Telegram** | `TELEGRAM_BOT_TOKEN` env var | Text alert + up to 3 keyframe photos (sendMediaGroup) + TTS voice note (sendVoice) |
-| **WhatsApp** | Baileys bridge at `WHATSAPP_BRIDGE_URL` (default `http://127.0.0.1:7878`) | Text + up to 3 base64 JPEG images |
-| **Twilio** | `TWILIO_SID`, `TWILIO_TOKEN`, `TWILIO_FROM` all set | Outbound voice call reading the alert via TwiML `<Say>`. **Dry-run by default** (no real call unless env vars are present). **Note: Tunisia (+216) numbers are not supported for outbound Twilio voice calls.** |
+| **Telegram** | `TELEGRAM_BOT_TOKEN` | Text alert, up to 3 recent camera frames, short spoken voice note |
+| **WhatsApp** | Bridge in `notifier-whatsapp/` on `WHATSAPP_BRIDGE_URL` (must be localhost) with the same `WHATSAPP_BRIDGE_SECRET` on both sides | Text alert and up to 3 frames |
+| **Twilio** (optional, paid) | `TWILIO_SID`, `TWILIO_TOKEN`, `TWILIO_FROM` | Phone call reading the alert twice. Not available for Tunisian (+216) numbers. |
 
-If any notifier fails (network error, missing credentials, crashed), the others continue. No alert is silently dropped — the `GET /v1/safety/incidents` log records the outcome for every incident.
+The message says who (`AEROGRAPH_USER_NAME`, or a neutral phrase), what happened (no answer, or asked for help), when, and the last known place, then asks the contact to call or check on the wearer.
 
 ---
 
-### WebSocket Event Shapes
-
-Connect with JavaScript:
+### Client example
 
 ```javascript
-const ws = new WebSocket("ws://localhost:8000/v1/safety/events");
+const token = localStorage.getItem("aerograph:auth-token")
+const ws = new WebSocket(
+  "ws://localhost:8000/v1/safety/events",
+  token ? ["aerograph", `auth.${token}`] : undefined,
+)
 ws.onmessage = (evt) => {
-  const msg = JSON.parse(evt.data);
-  if (msg.type === "snapshot") {
-    renderSafetyStatus(msg.data);     // full status object
-  } else if (msg.type === "state") {
-    showStateTransition(msg.from, msg.to, msg.reason);
-  } else if (msg.type === "escalating") {
-    showEscalationAlert(msg.incident_id, msg.contacts_count);
-  } else if (msg.type === "cancelled") {
-    showCancelledBanner(msg.outcome, msg.heard_text);
-  }
-};
-```
-
-Connect with Python:
-
-```python
-import asyncio, websockets, json
-
-async def listen():
-    uri = "ws://localhost:8000/v1/safety/events"
-    async with websockets.connect(uri) as ws:
-        snapshot = json.loads(await ws.recv())
-        print("snapshot:", snapshot["data"]["state"])
-        async for msg in ws:
-            data = json.loads(msg)
-            print(f"event: {data['type']}", data)
-
-asyncio.run(listen())
+  const msg = JSON.parse(evt.data)
+  if (msg.type === "snapshot") render(msg.data)
+  else if (msg.type === "state") showState(msg.to, msg.reason)
+  else if (msg.type === "confirming") startCountdown(msg.deadline)
+  else if (msg.type === "escalated") showOutcome(msg.outcome, msg.channels)
+}
 ```
