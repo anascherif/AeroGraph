@@ -68,7 +68,9 @@ export function SearchPanel() {
     goTo("sessions")
   }
 
-  const warmingUp = health && !health.clip_loaded
+  // "ready", or the reason scene search can't run yet.
+  const searchStatus = health?.visual_search_status ?? "ready"
+  const loading = searchStatus.includes("loading")
 
   return (
     <div className="flex flex-col gap-6">
@@ -133,11 +135,12 @@ export function SearchPanel() {
           </div>
         </form>
 
-        {warmingUp && (
+        {health && searchStatus !== "ready" && (
           <p className="mt-4 flex items-start gap-2 rounded-xl bg-warning/15 p-3 text-base text-foreground">
             <AlertTriangle className="mt-0.5 size-5 shrink-0 text-warning" aria-hidden />
-            The first search loads the scene matcher, which can take about two minutes. If it
-            comes back empty, try again shortly.
+            {loading
+              ? "The scene matcher is still loading on the server. Try again in a minute."
+              : `Scene search is not available on this server (${searchStatus}).`}
           </p>
         )}
       </section>
@@ -167,7 +170,7 @@ export function SearchPanel() {
           title="No matching moments"
           description={
             result.error
-              ? "The scene matcher is still loading. Try again in a minute."
+              ? result.error
               : `Nothing looked like “${result.query}”. Try fewer or broader words.`
           }
         />

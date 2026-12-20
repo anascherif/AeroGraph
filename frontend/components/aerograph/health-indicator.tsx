@@ -11,8 +11,18 @@ interface Item {
   key: keyof Health
   label: string
   hint: string
-  /** Wording when the flag is false. */
-  off: string
+  /** Wording when the item is not ready. */
+  off: string | ((health: Health) => string)
+  /** Defaults to the flag named by `key`. */
+  isReady?: (health: Health) => boolean
+}
+
+function visualSearchProblem(health: Health): string {
+  const status = health.visual_search_status ?? ""
+  if (status.startsWith("disabled")) return "Turned off"
+  if (status.includes("loading")) return "Loading…"
+  if (status.includes("missing")) return "Not installed"
+  return "Unavailable"
 }
 
 const GROUPS: { title: string; items: Item[] }[] = [
@@ -22,10 +32,11 @@ const GROUPS: { title: string; items: Item[] }[] = [
       { key: "yolo_loaded", label: "Object detector", hint: "Recognises things in view", off: "Not loaded" },
       { key: "chroma_ready", label: "Memory store", hint: "Keeps past scenes", off: "Not ready" },
       {
-        key: "clip_loaded",
+        key: "visual_search_status",
         label: "Scene search",
-        hint: "Loads on the first search, which can take about two minutes",
-        off: "Loads on first use",
+        hint: "Finds moments by description; loads in the background at start-up",
+        off: visualSearchProblem,
+        isReady: (h) => (h.visual_search_status ?? "ready") === "ready",
       },
       { key: "spatial_graph_ready", label: "Spatial map", hint: "Where things are relative to each other", off: "Not ready" },
       { key: "camera_streaming", label: "Camera", hint: "Runs while a session is open", off: "Off" },
@@ -90,8 +101,9 @@ export function HealthIndicator() {
             <section key={group.title} aria-label={group.title} className="flex flex-col gap-1">
               <h3 className="text-sm font-semibold text-muted-foreground">{group.title}</h3>
               <ul className="flex flex-col">
-                {group.items.map(({ key, label, hint, off }) => {
-                  const ok = Boolean(health?.[key])
+                {group.items.map(({ key, label, hint, off, isReady }) => {
+                  const ok = health ? (isReady ? isReady(health) : Boolean(health[key])) : false
+                  const offText = typeof off === "function" ? (health ? off(health) : "") : off
                   return (
                     <li key={key} className="flex items-start justify-between gap-3 py-1.5">
                       <span className="flex flex-col">
@@ -109,7 +121,7 @@ export function HealthIndicator() {
                         ) : (
                           <CircleDashed className="size-4" aria-hidden />
                         )}
-                        {ok ? "Ready" : off}
+                        {ok ? "Ready" : offText}
                       </span>
                     </li>
                   )
