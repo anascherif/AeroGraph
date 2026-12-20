@@ -40,11 +40,8 @@ def _app() -> FastAPI:
     def private() -> dict:
         return {"ok": True}
 
-    @app.websocket("/ws")
+    @app.websocket("/ws", dependencies=[Depends(security.require_auth)])
     async def ws_endpoint(ws: WebSocket) -> None:
-        if not security.websocket_authorized(ws):
-            await ws.close(code=4001)
-            return
         await ws.accept(subprotocol=security.websocket_subprotocol(ws))
         await ws.send_json({"hello": True})
         await ws.close()
@@ -68,7 +65,7 @@ def test_require_auth_enforced_when_token_set(monkeypatch) -> None:
     assert ok.status_code == 200
 
 
-def test_websocket_auth_via_subprotocol_and_query(monkeypatch) -> None:
+def test_websocket_auth_via_subprotocol(monkeypatch) -> None:
     from starlette.websockets import WebSocketDisconnect
 
     monkeypatch.setattr(config, "AEROGRAPH_AUTH_TOKEN", "letmein-123456")
@@ -80,12 +77,28 @@ def test_websocket_auth_via_subprotocol_and_query(monkeypatch) -> None:
         assert ws.accepted_subprotocol == "aerograph"
         assert ws.receive_json() == {"hello": True}
 
-    with client.websocket_connect("/ws?token=letmein-123456") as ws:
-        assert ws.receive_json() == {"hello": True}
+    # Wrong, missing, or URL tokens: accepted, then closed with 4401.
+    for path, protocols in [
+        ("/ws", ["aerograph", "auth.wrong"]),
+        ("/ws", ["aerograph"]),
+        ("/ws", None),
+        ("/ws?token=letmein-123456", None),
+    ]:
+        kwargs = {"subprotocols": protocols} if protocols else {}
+        with client.websocket_connect(path, **kwargs) as ws:
+            if protocols:
+                assert ws.accepted_subprotocol == "aerograph"
+            with pytest.raises(WebSocketDisconnect) as exc:
+                ws.receive_json()
+        assert exc.value.code == security.WS_UNAUTHORIZED, (path, protocols)
 
-    with pytest.raises(WebSocketDisconnect):
-        with client.websocket_connect("/ws", subprotocols=["aerograph", "auth.wrong"]) as ws:
-            ws.receive_json()
+
+def test_websocket_open_without_configured_token(monkeypatch) -> None:
+    monkeypatch.setattr(config, "AEROGRAPH_AUTH_TOKEN", "")
+    client = TestClient(_app())
+    with client.websocket_connect("/ws", subprotocols=["aerograph"]) as ws:
+        assert ws.accepted_subprotocol == "aerograph"
+        assert ws.receive_json() == {"hello": True}
 
 
 # ---------------------------------------------------------------------------

@@ -164,12 +164,6 @@ VISUAL_SEARCH_ENABLED: bool = os.getenv("AEROGRAPH_VISUAL_SEARCH", "1").strip().
     "0", "false", "no", "off",
 )
 
-# Pixels per meter approximation for displacement estimation.
-# Tunable — assumes a roughly 640px-wide frame from a phone camera a few meters
-# away. Adjust during demo calibration.
-PIXELS_PER_METER: float = 120.0
-
-
 # --- Live stream settings ---
 
 # Target frame rate for the detection loop.  On CPU-only with YOLO11n @
@@ -223,11 +217,29 @@ TWILIO_SID: str = os.getenv("TWILIO_SID", "")
 TWILIO_TOKEN: str = os.getenv("TWILIO_TOKEN", "")
 TWILIO_FROM: str = os.getenv("TWILIO_FROM", "")
 
-# --- Auth (safety endpoints) ---
-# If set, all safety API endpoints require an Authorization: Bearer <token>
-# header. If empty, auth is skipped (local dev mode). Set this in .env
-# for any non-localhost deployment to prevent contact hijack attacks.
+# --- Auth and browser access ---
+# If set, every /v1 endpoint requires "Authorization: Bearer <token>" and the
+# WebSockets require the "auth.<token>" subprotocol. If empty, auth is
+# skipped, which is only safe while the backend is reachable from this
+# computer alone.
 AEROGRAPH_AUTH_TOKEN: str = os.getenv("AEROGRAPH_AUTH_TOKEN", "")
+
+
+def _csv_env(name: str, default: str) -> list[str]:
+    return [v.strip() for v in os.getenv(name, default).split(",") if v.strip()]
+
+
+# Browser origins allowed to call the API (the dashboard). Comma separated.
+CORS_ORIGINS: list[str] = _csv_env(
+    "AEROGRAPH_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+)
+
+# Speak urgent obstacle alerts on the computer running the backend. Off by
+# default: the dashboard on the phone or browser reads alerts aloud, and
+# speaking on both would talk over each other.
+SERVER_SPEECH: bool = os.getenv("AEROGRAPH_SERVER_SPEECH", "0").strip().lower() in (
+    "1", "true", "yes", "on",
+)
 
 
 # --- Spatial graph / session settings ---
@@ -293,7 +305,6 @@ class RuntimeState:
     chroma_ready: bool = False
     clip_loaded: bool = False
     spatial_graph_ready: bool = False
-    camera_streaming: bool = False
     safety_monitor_ready: bool = False
     notifier_bus_ready: bool = False
     telegram_enabled: bool = False

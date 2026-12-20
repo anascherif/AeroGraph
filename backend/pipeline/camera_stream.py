@@ -13,9 +13,12 @@ Threads
   detections, feeds the spatial graph, keyframe index, safety monitor and
   frame observers, then broadcasts a :class:`FrameResult` to subscribers.
 
-The loop starts with the first subscriber and stops when the last one
-leaves. Starting and stopping never block the caller: a new loop waits for
-the previous one to release the camera before opening it again.
+The loop runs while a session is recording (see :meth:`start_recording`)
+or while at least one WebSocket client is subscribed, whichever is longer.
+Recording does not depend on a dashboard being open: the safety monitor and
+the spatial memory keep seeing frames with nobody watching. Starting and
+stopping never block the caller: a new loop waits for the previous one to
+release the camera before opening it again.
 """
 
 from __future__ import annotations
@@ -95,6 +98,25 @@ class FrameResult:
 StreamItem = Union[FrameResult, dict]
 
 
+def _reopen_with_backoff(
+    reopen: Callable[[], Any],
+    stop_event: threading.Event,
+    backoff_min_s: float,
+    backoff_max_s: float,
+) -> Any:
+    """Call ``reopen`` with exponential backoff until it returns a capture.
+
+    Returns ``None`` if ``stop_event`` is set first.
+    """
+    backoff = backoff_min_s
+    while not stop_event.wait(backoff):
+        cap = reopen()
+        if cap is not None:
+            return cap
+        backoff = min(backoff * 2, backoff_max_s)
+    return None
+
+
 class _LatestFrameReader(threading.Thread):
     """Reads frames continuously and keeps only the newest one."""
 
@@ -172,21 +194,20 @@ class _LatestFrameReader(threading.Thread):
                 self._cond.notify_all()
 
     def _reconnect(self) -> Any:
-        backoff = self._backoff_min_s
-        while not self._stop_event.wait(backoff):
-            cap = self._reopen()
-            if cap is not None:
-                logger.info("Camera reconnected.")
-                return cap
-            backoff = min(backoff * 2, self._backoff_max_s)
-        return None
+        cap = _reopen_with_backoff(
+            self._reopen, self._stop_event, self._backoff_min_s, self._backoff_max_s
+        )
+        if cap is not None:
+            logger.info("Camera reconnected.")
+        return cap
 
 
 class CameraStream:
     """Shared camera + detection loop with a subscriber fan-out.
 
     Subscribers call :meth:`subscribe` to get a queue of :data:`StreamItem`
-    and :meth:`unsubscribe` when done. Neither call blocks.
+    and :meth:`unsubscribe` when done. The session API calls
+    :meth:`start_recording` / :meth:`stop_recording`. None of these block.
     """
 
     def __init__(
@@ -218,6 +239,9 @@ class CameraStream:
         self._stop_event = threading.Event()
 
         self._session_id = ""
+        # True while a session is recording: keeps the loop alive with no
+        # subscribers and makes it retry a camera that is not reachable yet.
+        self._recording = False
         self._last_error = ""
 
         self._frame_lock = threading.Lock()
@@ -226,6 +250,7 @@ class CameraStream:
         self._latest_ts = 0.0
 
         self._observers: list[FrameObserver] = []
+        self._start_listeners: list[Callable[[], None]] = []
         self._observers_lock = threading.Lock()
 
         self._roll_counter = 0
@@ -243,21 +268,19 @@ class CameraStream:
             q: queue.Queue[StreamItem] = queue.Queue(maxsize=SUBSCRIBER_QUEUE_SIZE)
             self._subscribers[sub_id] = q
             n = len(self._subscribers)
-            if self._thread is None or not self._thread.is_alive() or self._stop_event.is_set():
-                self._start_locked()
+            self._ensure_running_locked()
         logger.info("Subscriber %d added (total: %d)", sub_id, n)
         return sub_id, q
 
     def unsubscribe(self, sub_id: int) -> None:
-        """Remove a subscriber; signal the loop to stop if none remain.
+        """Remove a subscriber; stop the loop if nothing else needs it.
 
         Does not wait for the camera to be released.
         """
         with self._lock:
             self._subscribers.pop(sub_id, None)
             n = len(self._subscribers)
-            if n == 0:
-                self._stop_event.set()
+            self._stop_if_idle_locked()
         logger.info("Subscriber %d removed (remaining: %d)", sub_id, n)
 
     @property
@@ -273,6 +296,42 @@ class CameraStream:
         with self._lock:
             self._session_id = session_id
         logger.info("Stream bound to session %s", session_id)
+
+    def start_recording(self, session_id: str) -> None:
+        """Record ``session_id`` and keep the camera running until stopped."""
+        with self._lock:
+            self._session_id = session_id
+            self._recording = True
+            self._ensure_running_locked()
+        logger.info("Recording session %s", session_id)
+
+    def stop_recording(self, session_id: str, *, next_session_id: str = "") -> None:
+        """Stop recording ``session_id``.
+
+        If ``next_session_id`` is given (another session is still recording),
+        the camera switches to it. Otherwise the camera stops once no
+        subscriber is left. Stopping a session the camera is not bound to
+        changes nothing.
+        """
+        with self._lock:
+            if self._session_id != session_id:
+                return
+            if next_session_id:
+                self._session_id = next_session_id
+            else:
+                self._session_id = ""
+                self._recording = False
+                self._stop_if_idle_locked()
+        logger.info(
+            "Stopped recording %s%s",
+            session_id,
+            f"; now recording {next_session_id}" if next_session_id else "",
+        )
+
+    @property
+    def recording(self) -> bool:
+        with self._lock:
+            return self._recording
 
     @property
     def session_id(self) -> str:
@@ -308,9 +367,34 @@ class CameraStream:
 
         return unregister
 
+    def add_start_listener(self, fn: Callable[[], None]) -> Callable[[], None]:
+        """Call ``fn()`` each time a detection loop starts, before its first frame.
+
+        Runs on the detection thread, so per-stream state used by observers
+        (for example an announcer's memory of what it already said) can be
+        reset without locking. Returns a function that removes the listener.
+        """
+        with self._observers_lock:
+            self._start_listeners.append(fn)
+
+        def remove() -> None:
+            with self._observers_lock:
+                if fn in self._start_listeners:
+                    self._start_listeners.remove(fn)
+
+        return remove
+
     # ------------------------------------------------------------------
     # Loop control
     # ------------------------------------------------------------------
+    def _ensure_running_locked(self) -> None:
+        if self._thread is None or not self._thread.is_alive() or self._stop_event.is_set():
+            self._start_locked()
+
+    def _stop_if_idle_locked(self) -> None:
+        if not self._subscribers and not self._recording:
+            self._stop_event.set()
+
     def _start_locked(self) -> None:
         """Launch a new detection loop. Caller holds ``self._lock``."""
         previous = self._thread
@@ -329,6 +413,8 @@ class CameraStream:
     def shutdown(self, timeout: float = 3.0) -> None:
         """Stop the loop and wait for the camera to be released (app shutdown)."""
         with self._lock:
+            self._recording = False
+            self._session_id = ""
             self._stop_event.set()
             thread = self._thread
         if thread is not None:
@@ -368,6 +454,10 @@ class CameraStream:
             # be opened once.
             previous.join(timeout=5.0)
 
+        if stop_event.is_set():
+            return
+        self._notify_start_listeners()
+
         cap = self._open_capture()
         if cap is None:
             self._last_error = (
@@ -375,10 +465,23 @@ class CameraStream:
                 "and that the phone camera app is running on the same network."
             )
             logger.error(self._last_error)
-            self._broadcast(
-                {"type": "error", "code": "camera_unavailable", "detail": self._last_error}
+            if not self.recording:
+                self._broadcast(
+                    {"type": "error", "code": "camera_unavailable", "detail": self._last_error}
+                )
+                return
+            # A session is recording, so the camera is needed even with
+            # nobody watching: keep trying until it shows up or recording stops.
+            self._on_camera_state("reconnecting")
+            cap = _reopen_with_backoff(
+                self._open_capture,
+                stop_event,
+                self._reader_options["backoff_min_s"],
+                self._reader_options["backoff_max_s"],
             )
-            return
+            if cap is None:
+                return
+            self._on_camera_state("connected")
 
         self._last_error = ""
         logger.info("Camera opened (%r)", self._source)
@@ -414,6 +517,15 @@ class CameraStream:
 
     def _on_camera_state(self, state: str) -> None:
         self._broadcast({"type": "camera", "state": state})
+
+    def _notify_start_listeners(self) -> None:
+        with self._observers_lock:
+            listeners = list(self._start_listeners)
+        for fn in listeners:
+            try:
+                fn()
+            except Exception:
+                logger.exception("Stream start listener %r failed", fn)
 
     # ------------------------------------------------------------------
     # Per-frame pipeline

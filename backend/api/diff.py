@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from backend.pipeline import registry
 from backend.pipeline.temporal_diff import TemporalDiff
+from backend.security import validate_safe_id
 
 router = APIRouter(prefix="/v1", tags=["diff"])
 
@@ -23,18 +24,21 @@ router = APIRouter(prefix="/v1", tags=["diff"])
 # ---------------------------------------------------------------------------
 # Request / response models
 # ---------------------------------------------------------------------------
+# Session ids become file names in the spatial graph, so each endpoint
+# rejects anything other than a generated id with a 400.
 class DiffCompareRequest(BaseModel):
     reference_session_id: str = Field(..., min_length=1)
     current_session_id: str = Field(..., min_length=1)
 
 
 class DiffLocationRequest(BaseModel):
-    location_name: str = Field(..., min_length=1)
+    location_name: str = Field(..., min_length=1, max_length=128)
     current_session_id: str = Field(..., min_length=1)
 
 
 class DiffLiveRequest(BaseModel):
-    location_name: str = Field(..., min_length=1)
+    location_name: str = Field(..., min_length=1, max_length=128)
+    # Empty means the session the camera is recording.
     session_id: str = Field(default="")
 
 
@@ -58,6 +62,8 @@ def _get_diff() -> TemporalDiff:
 
 @router.post("/diff/compare", response_model=DiffResponse)
 def diff_compare(body: DiffCompareRequest) -> DiffResponse:
+    validate_safe_id(body.reference_session_id, "reference_session_id")
+    validate_safe_id(body.current_session_id, "current_session_id")
     diff = _get_diff()
     result = diff.compare(body.reference_session_id, body.current_session_id)
     if result is None:
@@ -71,6 +77,7 @@ def diff_compare(body: DiffCompareRequest) -> DiffResponse:
 
 @router.post("/diff/location", response_model=DiffResponse)
 def diff_location(body: DiffLocationRequest) -> DiffResponse:
+    validate_safe_id(body.current_session_id, "current_session_id")
     diff = _get_diff()
     result = diff.compare_by_location(body.location_name, body.current_session_id)
     if result is None:
@@ -91,10 +98,9 @@ def diff_live(body: DiffLiveRequest) -> DiffResponse:
       * the camera stream has produced at least one frame
       * at least one previous *stopped* session exists at ``location_name``
     """
-    cam = registry.get_camera_stream()
-    if cam is None:
-        raise HTTPException(status_code=503, detail="Camera stream not initialised.")
-    snap = cam.get_live_snapshot()
+    if body.session_id:
+        validate_safe_id(body.session_id, "session_id")
+    snap = registry.get_camera_stream().get_live_snapshot()
     if snap is None:
         raise HTTPException(
             status_code=503,

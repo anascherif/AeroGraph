@@ -47,6 +47,9 @@ logger = logging.getLogger("aerograph.security")
 # first, so the token itself is never echoed back.
 WS_SUBPROTOCOL = "aerograph"
 WS_AUTH_PREFIX = "auth."
+# Close code for a missing or wrong token (mirrors HTTP 401). The socket is
+# accepted first so the browser sees this code instead of a failed handshake.
+WS_UNAUTHORIZED = 4401
 
 
 def configured_token() -> str:
@@ -73,15 +76,19 @@ async def require_auth(conn: HTTPConnection) -> None:
     """FastAPI dependency: enforce the shared token when one is configured.
 
     Works for HTTP routes (``Authorization: Bearer``) and, when attached at
-    router level, for WebSocket routes too (subprotocol or ``token`` query
-    parameter, see ``websocket_authorized``).
+    router level, for WebSocket routes too (``auth.<token>`` subprotocol, see
+    ``websocket_authorized``). A rejected WebSocket is accepted and then
+    closed with ``WS_UNAUTHORIZED`` so the client can tell a bad token from
+    a network failure.
     """
     expected = configured_token()
     if not expected:
         return
     if conn.scope.get("type") == "websocket":
-        if not websocket_authorized(conn):  # type: ignore[arg-type]
-            raise WebSocketException(code=4001, reason="unauthorized")
+        if not websocket_authorized(conn):
+            ws: WebSocket = conn  # type: ignore[assignment]
+            await ws.accept(subprotocol=websocket_subprotocol(ws))
+            raise WebSocketException(code=WS_UNAUTHORIZED, reason="unauthorized")
         return
     supplied = bearer_token(conn.headers.get("Authorization", ""))
     if supplied is None:
@@ -103,16 +110,20 @@ def _offered_subprotocols(ws: HTTPConnection) -> list[str]:
     return [p.strip() for p in raw.split(",") if p.strip()]
 
 
-def websocket_subprotocol(ws: WebSocket) -> Optional[str]:
-    """The subprotocol to accept with, if the client offered ours."""
+def websocket_subprotocol(ws: HTTPConnection) -> Optional[str]:
+    """The subprotocol to accept with, if the client offered ours.
+
+    A browser that offered subprotocols drops the connection if the server
+    accepts without picking one, so every WebSocket accept goes through this.
+    """
     return WS_SUBPROTOCOL if WS_SUBPROTOCOL in _offered_subprotocols(ws) else None
 
 
 def websocket_authorized(ws: HTTPConnection) -> bool:
     """True if the WebSocket handshake carries a valid token (or none is needed).
 
-    The token may arrive as an ``auth.<token>`` subprotocol (preferred) or,
-    for older clients, a ``token`` query parameter.
+    The token only travels as an ``auth.<token>`` subprotocol, never in the
+    URL, where it would end up in access logs and browser history.
     """
     expected = configured_token()
     if not expected:
@@ -121,7 +132,7 @@ def websocket_authorized(ws: HTTPConnection) -> bool:
         if proto.startswith(WS_AUTH_PREFIX):
             if tokens_match(proto[len(WS_AUTH_PREFIX):], expected):
                 return True
-    return tokens_match(ws.query_params.get("token"), expected)
+    return False
 
 
 # ---------------------------------------------------------------------------

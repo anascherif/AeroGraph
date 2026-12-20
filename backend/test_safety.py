@@ -768,9 +768,16 @@ def test_api_requires_token_everywhere_when_configured(api, monkeypatch) -> None
     auth = {"Authorization": "Bearer " + "t" * 32}
     assert client.get("/v1/safety/status", headers=auth).status_code == 200
 
-    with pytest.raises(WebSocketDisconnect):
+    with pytest.raises(WebSocketDisconnect) as exc:
         with client.websocket_connect("/v1/safety/events") as ws:
             ws.receive_json()
+    assert exc.value.code == 4401
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with client.websocket_connect(
+            "/v1/safety/events", subprotocols=["aerograph", "auth.wrong"]
+        ) as ws:
+            ws.receive_json()
+    assert exc.value.code == 4401
     with client.websocket_connect(
         "/v1/safety/events", subprotocols=["aerograph", "auth." + "t" * 32]
     ) as ws:

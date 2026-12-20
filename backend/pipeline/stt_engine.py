@@ -10,6 +10,7 @@ import io
 import logging
 
 from backend.config import GROQ_API_KEY, GROQ_STT_MODEL
+from backend.security import redact_secrets
 
 logger = logging.getLogger("aerograph.stt")
 
@@ -109,19 +110,21 @@ def transcribe_audio_bytes(
     if GROQ_API_KEY:
         try:
             text = _transcribe_groq(audio_bytes, mime_type, language)
-            logger.info("Groq STT: %r", text)
+            logger.debug("Groq STT: %r", text)
             return text
         except Exception as exc:
             groq_error = exc
-            logger.warning("Groq STT failed (%s); trying the local model.", exc)
+            logger.warning(
+                "Groq STT failed (%s); trying the local model.", redact_secrets(str(exc))
+            )
 
     try:
         text = _transcribe_local(audio_bytes, language)
     except Exception as exc:
-        logger.warning("Local STT failed: %s", exc)
+        logger.warning("Local STT failed: %s", redact_secrets(str(exc)))
         reason = f"Groq: {groq_error}" if groq_error else "GROQ_API_KEY is not set"
         raise RuntimeError(
             f"Speech-to-text is unavailable ({reason}; local model: {exc})."
         ) from exc
-    logger.info("Local STT: %r", text)
+    logger.debug("Local STT: %r", text)
     return text

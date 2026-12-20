@@ -116,8 +116,8 @@ class TemporalDiff:
             live=False,
         )
         return self._result(
-            reference_session=self.sg._summary(ref),
-            current_session=self.sg._summary(cur),
+            reference_session=self.sg.summary(ref),
+            current_session=self.sg.summary(cur),
             location_name=ref.get("location_name") or cur.get("location_name"),
             changes=changes,
             not_in_view=not_in_view,
@@ -185,7 +185,7 @@ class TemporalDiff:
             "live": True,
         }
         return self._result(
-            reference_session=self.sg._summary(ref),
+            reference_session=self.sg.summary(ref),
             current_session=cur_summary,
             location_name=location_name,
             changes=changes,
