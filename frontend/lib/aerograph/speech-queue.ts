@@ -19,6 +19,21 @@ export function levelRank(level: SpeechLevel): number {
   return SPEECH_LEVELS.indexOf(level)
 }
 
+/**
+ * How callers say how important an utterance is. The level names are
+ * preferred; older forms still work: `true` or "high" mean a hazard alert,
+ * `false` means normal priority, and nothing means an answer.
+ */
+export type SpeakPriority = SpeechLevel | "high" | boolean
+export type SpeakOptions = { level?: SpeakPriority } | SpeakPriority
+
+export function toSpeechLevel(options?: SpeakOptions | null): SpeechLevel {
+  const value = typeof options === "object" && options !== null ? options.level : options
+  if (value === true || value === "high") return "hazard"
+  if (value === false) return "normal"
+  return value ?? "answer"
+}
+
 export interface SpeechEngine {
   /** Start speaking; call `done` once when the utterance ends or fails. */
   speak(text: string, done: () => void): void

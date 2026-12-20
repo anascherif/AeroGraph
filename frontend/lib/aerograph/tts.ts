@@ -2,28 +2,15 @@
 
 import { useEffect, useState } from "react"
 import {
+  type SpeakOptions,
   type SpeakResult,
   type SpeechLevel,
   SpeechQueue,
   type SpeechState,
+  toSpeechLevel,
 } from "./speech-queue"
 
-export type { SpeakResult, SpeechLevel, SpeechState } from "./speech-queue"
-
-/**
- * How important an utterance is. The level names are preferred; the older
- * forms still work: `true` or "high" mean a hazard alert, `false` means
- * normal priority.
- */
-export type SpeakPriority = SpeechLevel | "high" | boolean
-export type SpeakOptions = { level?: SpeakPriority } | SpeakPriority
-
-function toLevel(options: SpeakOptions | undefined): SpeechLevel {
-  const value = typeof options === "object" && options !== null ? options.level : options
-  if (value === true || value === "high") return "hazard"
-  if (value === false) return "normal"
-  return value ?? "answer"
-}
+export type { SpeakOptions, SpeakResult, SpeechLevel, SpeechState } from "./speech-queue"
 
 export function ttsAvailable(): boolean {
   return typeof window !== "undefined" && "speechSynthesis" in window
@@ -63,7 +50,7 @@ function browserQueue(): SpeechQueue | null {
  * or "normal". Returns "dropped" when nothing will be said.
  */
 export function speak(text: string, options?: SpeakOptions): SpeakResult {
-  return browserQueue()?.speak(text, toLevel(options)) ?? "dropped"
+  return browserQueue()?.speak(text, toSpeechLevel(options)) ?? "dropped"
 }
 
 /**
