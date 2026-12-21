@@ -31,6 +31,8 @@ safety_store: Any = None
 safety_monitor: Any = None
 # Object identities (pipeline.identity.IdentityWorker); needs CLIP.
 identity_worker: Any = None
+memory_store: Any = None
+object_memory: Any = None
 notifier_bus: Any = None
 
 _camera_lock = threading.Lock()

@@ -1,8 +1,8 @@
 """Deleting sessions on request and expiring old ones.
 
-A session leaves data in two places: its JSON manifest (what was seen, where
-and when) and, when visual search is on, CLIP embeddings of its keyframes in
-ChromaDB. Both go together.
+A session leaves data in three places: its JSON manifest (what was seen,
+where and when), CLIP embeddings of its keyframes in ChromaDB when visual
+search is on, and its sightings in the object memory. All go together.
 """
 
 from __future__ import annotations
@@ -33,6 +33,12 @@ def delete_session_data(session_id: str) -> Optional[dict]:
             removed = index.delete_session(session_id)
         except Exception:
             logger.exception("Could not remove keyframes of deleted session %s", session_id)
+    store = registry.memory_store
+    if store is not None:
+        try:
+            store.delete_session(session_id)
+        except Exception:
+            logger.exception("Could not remove the object memory of deleted session %s", session_id)
     return {"session_id": session_id, "keyframes_removed": removed}
 
 

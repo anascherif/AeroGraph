@@ -79,6 +79,7 @@ _dashboard_dir = os.getenv("AEROGRAPH_DASHBOARD_DIR", "").strip()
 DASHBOARD_DIR: Path | None = (PROJECT_ROOT / _dashboard_dir) if _dashboard_dir else None
 # Follows DATA_DIR unless set explicitly, so one variable moves all data.
 CHROMA_PATH: Path = PROJECT_ROOT / os.getenv("CHROMA_PATH", str(DATA_DIR / "chroma"))
+MEMORY_DB_PATH: Path = DATA_DIR / "memory.sqlite3"
 SAFETY_DIR: Path = DATA_DIR / "safety"
 
 

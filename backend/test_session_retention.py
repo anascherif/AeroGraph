@@ -116,6 +116,23 @@ def test_delete_session_data_works_without_visual_search(tmp_path: Path, monkeyp
     assert retention.delete_session_data(sid) == {"session_id": sid, "keyframes_removed": 0}
 
 
+def test_delete_session_data_also_drops_its_object_memory(tmp_path: Path, monkeypatch) -> None:
+    from backend.pipeline.memory_store import MemoryStore
+
+    sg = SpatialGraph(sessions_dir=tmp_path)
+    store = MemoryStore(tmp_path / "memory.sqlite3")
+    monkeypatch.setattr(registry, "spatial_graph", sg)
+    monkeypatch.setattr(registry, "keyframe_index", None)
+    monkeypatch.setattr(registry, "memory_store", store)
+    sid = _stopped(sg)
+    oid = store.add_object("kitchen", "cup", "cup 1", "m", ts=1.0)
+    store.add_sighting(oid, sid, 2.0, "left", "close", [])
+
+    retention.delete_session_data(sid)
+
+    assert store.objects("kitchen") == []
+
+
 def test_purge_expired_deletes_old_sessions_and_their_keyframes(tmp_path: Path, monkeypatch) -> None:
     sg = SpatialGraph(sessions_dir=tmp_path)
     kf = FakeKeyframes()
