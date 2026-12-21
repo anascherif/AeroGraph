@@ -268,6 +268,10 @@ DINOv3 License, which each user accepts on Hugging Face) or, without it,
 
 ## License
 
-[MIT](LICENSE). Note that Ultralytics YOLO, which AeroGraph downloads and runs,
-is licensed under AGPL-3.0; check that its terms fit how you distribute
-AeroGraph.
+AeroGraph's own code is [MIT](LICENSE). The detector it downloads and runs,
+Ultralytics YOLO, is **AGPL-3.0**: running AeroGraph for yourself asks nothing
+of you, but if you distribute it with YOLO (a Docker image, for example) or
+let others use a modified version over a network, you must offer its complete
+source. A closed-source product needs an Ultralytics Enterprise licence or
+another detector. All parts and models are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
