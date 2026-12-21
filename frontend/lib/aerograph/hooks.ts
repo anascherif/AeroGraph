@@ -4,6 +4,9 @@ import { useCallback } from "react"
 import useSWR, { useSWRConfig } from "swr"
 import {
   getHealth,
+  getMemoryObjects,
+  getMemoryPlaces,
+  getPersonalItems,
   getSessionObjects,
   getSessionScenes,
   listSessions,
@@ -55,4 +58,21 @@ export function useSessionScenes(sessionId: string | null, live = false) {
     () => getSessionScenes(sessionId as string),
     { refreshInterval: live ? 5000 : 0 },
   )
+}
+
+export function useMemoryPlaces() {
+  const { key } = useApiConfig()
+  return useSWR(["memory-places", key], getMemoryPlaces, { refreshInterval: 15000 })
+}
+
+export function useMemoryObjects(place: string | null) {
+  const { key } = useApiConfig()
+  return useSWR(place ? ["memory-objects", place, key] : null, () => getMemoryObjects(place!), {
+    refreshInterval: 15000,
+  })
+}
+
+export function usePersonalItems() {
+  const { key } = useApiConfig()
+  return useSWR(["memory-personal", key], getPersonalItems, { refreshInterval: 15000 })
 }

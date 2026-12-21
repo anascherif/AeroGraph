@@ -8,6 +8,7 @@ const DASHBOARD_TABS = [
   "compare",
   "ask",
   "search",
+  "memory",
   "safety",
 ] as const
 

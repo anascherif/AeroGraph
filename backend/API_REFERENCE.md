@@ -1139,3 +1139,83 @@ ws.onmessage = (evt) => {
   else if (msg.type === "escalated") showOutcome(msg.outcome, msg.channels)
 }
 ```
+
+---
+
+## 12. Phone and memory
+
+All routes here need the token like the rest of `/v1`.
+
+### `WS /v1/camera/push`
+
+Only when `CAMERA_SOURCE=phone`; otherwise closed with code `4409`. The phone
+sends one JPEG per binary message and gets `{"type": "ack", "ok": bool}`
+back before sending the next. The first frame starts a walk and 120 s
+without frames ends it. The same socket carries events to the phone, as
+JSON text messages after each ack and every 200 ms while idle:
+
+| `type` | Fields | Meaning |
+|---|---|---|
+| `walk` | `state` (`started`/`ended`), `session_id` | a walk began or ended |
+| `place` | `name`, `how` (`told`/`recognised`) | where the walk is |
+| `place_unknown` | | the room wasn't recognised; the phone asks |
+| `changes` | `text` | what changed since the last visit, said on arrival |
+| `announce` | `text`, `priority`, `class`, `side`, `distance` | an obstacle warning |
+| `nearby` | `items` [`{class, side, distance}`], `ts` | the closest things, twice a second, for the sonar |
+
+### `POST /v1/phone/command` and `POST /v1/phone/command_text`
+
+A spoken command (multipart `audio`) or typed (`{"text": "..."}`). Response:
+
+```json
+{"transcription": "where are my keys", "intent": "where", "arg": "keys",
+ "speech": "I think I saw your keys on your left in the kitchen, about 10 minutes ago.",
+ "client_action": null}
+```
+
+`intent` is one of `around`, `changed`, `where`, `story`, `remember`,
+`forget`, `where_am_i`, `set_place`, `sonar_on`, `sonar_off`, `quieter`,
+`louder`, `help`, `okay` or `question`. `client_action` tells the phone what
+to do itself: `sonar_on`, `sonar_off`, `quieter`, `louder`,
+`help_countdown` (5 s to cancel, then `POST /v1/safety/help`), `ask_place`,
+or `teach` (a spoken "remember this as my X": the phone asks for it to be
+held up, then sends the typed command, which takes the pictures). Only an
+utterance that is wholly a call for help ("help", "call for help", "I need
+help") is `help`; "help me find my keys" is a search.
+
+### `POST /v1/safety/fall` and `POST /v1/safety/help`
+
+Body `{"source": "phone-accelerometer"}` (lower case letters, digits and
+`-`). `fall` starts the usual "Are you okay?" check (409 if one can't start
+now); `help` alerts the emergency contacts at once without asking, escalates
+a check already waiting, and is not held back by the cooldown of an earlier
+alert. Both are rate limited like `test_alert`.
+
+### `GET /v1/memory/places`
+
+`{"places": [{"name": "bedroom", "objects": 12}]}`
+
+### `GET /v1/memory/objects?place=bedroom`
+
+```json
+{"objects": [{"id": 3, "label": "cup 1", "name": "blue mug", "cls": "cup",
+  "usual_anchor": "near the desk", "last_seen": 1766354400.0,
+  "last_where": "near the desk in the bedroom"}]}
+```
+
+### `PATCH /v1/memory/objects/{id}`
+
+`{"name": "blue mug"}` names a thing so it can be asked for by name; `""`
+clears it. 404 for an unknown id.
+
+### `DELETE /v1/memory/objects/{id}`
+
+Forgets it, with its fingerprints and sightings. 404 for an unknown id.
+
+### `GET /v1/memory/personal` and `DELETE /v1/memory/personal/{name}`
+
+The things the person taught ("remember this as my keys"):
+`{"items": [{"name": "keys", "last_seen": 1766354400.0, "last_where": "on your right in the kitchen"}]}`.
+`last_seen` is null until one is spotted. Deleting forgets it (404 if unknown).
+
+People are never stored in the memory, so they never appear here.

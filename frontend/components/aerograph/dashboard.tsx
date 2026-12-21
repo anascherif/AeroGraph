@@ -1,6 +1,7 @@
 "use client"
 
 import {
+  Brain,
   GitCompareArrows,
   History,
   MessagesSquare,
@@ -26,6 +27,7 @@ import { ApiSettings } from "./api-settings"
 import { DiffPanel } from "./diff-panel"
 import { HealthIndicator } from "./health-indicator"
 import { LivePanel } from "./live-panel"
+import { MemoryPanel } from "./memory-panel"
 import { PanelHeader } from "./panel-header"
 import { QueryPanel } from "./query-panel"
 import { SafetyBanner } from "./safety-banner"
@@ -43,6 +45,7 @@ const TABS: { value: DashboardTab; label: string; icon: typeof Radar }[] = [
   { value: "compare", label: "Compare", icon: GitCompareArrows },
   { value: "ask", label: "Ask", icon: MessagesSquare },
   { value: "search", label: "Search", icon: ScanSearch },
+  { value: "memory", label: "Memory", icon: Brain },
   { value: "safety", label: "Safety", icon: ShieldCheck },
 ]
 
@@ -161,7 +164,7 @@ function DashboardShell() {
         >
           <TabsList
             aria-label="Dashboard sections"
-            className="grid w-full grid-cols-6 gap-1 rounded-xl p-1 lg:w-auto lg:inline-grid"
+            className="grid w-full grid-cols-7 gap-1 rounded-xl p-1 lg:w-auto lg:inline-grid"
           >
             {TABS.map(({ value, label, icon: Icon }) => (
               <TabsTrigger key={value} value={value} className="gap-2 rounded-lg px-2 sm:px-4">
@@ -212,6 +215,14 @@ function DashboardShell() {
               description="Describe a scene in your own words to find moments that looked like it."
             />
             <SearchPanel />
+          </TabsContent>
+          <TabsContent value="memory" keepMounted className="mt-8">
+            <PanelHeader
+              tab="memory"
+              title="Memory"
+              description="The things AeroGraph remembers across walks, and the things taught to it by name."
+            />
+            <MemoryPanel />
           </TabsContent>
           <TabsContent value="safety" keepMounted className="mt-8">
             <PanelHeader

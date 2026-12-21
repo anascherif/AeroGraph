@@ -25,6 +25,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 
 from backend.api.diff import router as diff_router
+from backend.api.memory import router as memory_router
 from backend.api.phone import router as phone_router
 from backend.api.query import router as query_router
 from backend.api.safety import router as safety_router
@@ -591,6 +592,7 @@ app.include_router(diff_router, dependencies=_protected)
 app.include_router(query_router, dependencies=_protected)
 app.include_router(stream_router, dependencies=_protected)
 app.include_router(phone_router, dependencies=_protected)
+app.include_router(memory_router, dependencies=_protected)
 app.include_router(safety_router)  # protects itself, including its WebSocket
 
 

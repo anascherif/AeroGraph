@@ -314,3 +314,27 @@ export interface SafetyContact {
   notes: string
   created_at: number
 }
+
+/** GET /v1/memory/places */
+export interface MemoryPlace {
+  name: string
+  objects: number
+}
+
+/** GET /v1/memory/objects?place= */
+export interface MemoryObject {
+  id: number
+  label: string
+  name: string | null
+  cls: string
+  usual_anchor: string | null
+  last_seen: number
+  last_where: string
+}
+
+/** GET /v1/memory/personal */
+export interface PersonalItem {
+  name: string
+  last_seen: number | null
+  last_where: string
+}

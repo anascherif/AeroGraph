@@ -15,6 +15,9 @@ import type {
   VoiceQueryResponse,
   SafetyContact,
   CommandResult,
+  MemoryObject,
+  MemoryPlace,
+  PersonalItem,
 } from "./types"
 import type {
   AnswerClassification,
@@ -309,3 +312,22 @@ export const phoneCommand = (audio: Blob) => {
 
 export const phoneCommandText = (text: string) =>
   request<CommandResult>("/v1/phone/command_text", { method: "POST", body: JSON.stringify({ text }) })
+
+export const getMemoryPlaces = () => request<{ places: MemoryPlace[] }>("/v1/memory/places")
+
+export const getMemoryObjects = (place: string) =>
+  request<{ objects: MemoryObject[] }>(`/v1/memory/objects?place=${encodeURIComponent(place)}`)
+
+/** Name a remembered thing so it can be asked for by name; "" clears the name. */
+export const renameMemoryObject = (id: number, name: string) =>
+  request<MemoryObject>(`/v1/memory/objects/${id}`, { method: "PATCH", body: JSON.stringify({ name }) })
+
+export const forgetMemoryObject = (id: number) =>
+  request<{ deleted: boolean; label: string }>(`/v1/memory/objects/${id}`, { method: "DELETE" })
+
+export const getPersonalItems = () => request<{ items: PersonalItem[] }>("/v1/memory/personal")
+
+export const forgetPersonalItem = (name: string) =>
+  request<{ deleted: boolean; name: string }>(`/v1/memory/personal/${encodeURIComponent(name)}`, {
+    method: "DELETE",
+  })

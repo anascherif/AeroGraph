@@ -312,6 +312,22 @@ class ObjectMemory:
         return None
 
 
+def describe_stored(store: MemoryStore, obj: StoredObject,
+                    counts: Optional[Counter] = None) -> tuple[str, Optional[str]]:
+    """(where it was last seen, where it usually is): 'near the desk in the
+    bedroom', 'near the desk'. Needs only the store, not a loaded model."""
+    counts = counts if counts is not None else Counter(o.cls for o in store.objects(obj.place))
+    last = store.sightings(obj.id, limit=1)
+    near = ObjectMemory._anchor_phrase(last[0].anchors[0], counts) if last and last[0].anchors else ""
+    where = " ".join(p for p in (near, place_phrase(obj.place)) if p)
+    usual = ObjectMemory._anchor_phrase(obj.usual_anchor, counts) if obj.usual_anchor else None
+    return where, usual
+
+
+def side_phrase(side: str) -> str:
+    return _SIDE_PHRASES.get(side, "")
+
+
 def _spoken_ref(obj: StoredObject, counts: Counter) -> str:
     if obj.name:
         return f"your {obj.name}"
