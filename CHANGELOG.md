@@ -55,7 +55,10 @@ All notable changes are listed here. The format follows
   load, or the weaker DINOv2 was used instead of DINOv3. They now load in turn.
 - On Windows, deleting a walk (or expiring an old one) failed while the
   dashboard was reading its file; it now waits a moment and deletes it.
-- The Docker backend crashed at start because OpenCV needed libGL.
+- The Docker backend crashed at start because OpenCV needed libGL, and then
+  ran without a detector because the model could not be moved to its volume.
+- A fresh install had no object memory: ChromaDB 0.5 forced a version of
+  tokenizers that transformers refuses. Now ChromaDB 0.6.3.
 - `scipy` was used but not listed in the requirements; a clean dashboard
   install failed on pnpm 11.
 - Answers no longer say a path is safe or clear: memory can be out of date.

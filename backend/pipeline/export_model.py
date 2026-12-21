@@ -15,6 +15,7 @@ side-by-side. The detector picks the file matching ``config.YOLO_IMGSZ``.
 from __future__ import annotations
 
 import logging
+import shutil
 from pathlib import Path
 
 from backend.config import MODELS_DIR, YOLO_IMGSZ
@@ -65,7 +66,8 @@ def ensure_onnx_model(pt_name: str = "yolo11n.pt") -> Path:
     # ultralytics always names the output yolo11n.onnx; rename to imgsz-specific.
     legacy = Path.cwd() / "yolo11n.onnx"
     if not onnx_path.exists() and legacy.exists():
-        legacy.replace(onnx_path)
+        # Not a rename: in Docker the models folder is a volume, another disk.
+        shutil.move(legacy, onnx_path)
 
     if not onnx_path.exists():
         raise FileNotFoundError(

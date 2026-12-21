@@ -106,6 +106,12 @@ jobs:
           done
           cat health.json
           python3 -c "import json; h = json.load(open('health.json')); assert h['status'] == 'ok' and h['yolo_loaded'] and h['safety_monitor_ready'], h"
+          for i in $(seq 1 24); do
+            docker logs backend 2>&1 | grep -q "Object memory ready (facebook" && break
+            sleep 5
+          done
+          docker logs backend 2>&1 | grep "Object memory ready (facebook"
+          curl -fsS http://localhost:8000/health | grep '"clip_loaded":true'
           curl -fsS http://localhost:3000/ | grep -q AeroGraph
       - name: Container logs
         if: failure()
