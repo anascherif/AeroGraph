@@ -28,6 +28,9 @@ PLACE_MIN_FRAMES = 3
 PLACE_FRAMES = 5
 PLACE_FRAME_GAP_S = 0.5
 PLACE_GIVE_UP_S = 15.0
+ARRIVAL_DELAY_S = 8.0
+ARRIVAL_MAX_ITEMS = 3
+REQUEST_MAX_ITEMS = 6
 
 
 class AutoWalk:
@@ -45,6 +48,7 @@ class AutoWalk:
         relabel: Optional[Callable[[str, str], None]] = None,
         place_min_sim: float = 0.80,
         place_margin: float = 0.03,
+        changes_text: Optional[Callable[[str, str, int], Optional[tuple[str, bool]]]] = None,
     ) -> None:
         # place_scores returns None while visual search is still loading.
         self._sg = spatial_graph
@@ -68,6 +72,9 @@ class AutoWalk:
         self._place_frames: list[np.ndarray] = []
         self._last_place_frame = float("-inf")
         self._place_settled = False
+        self._changes_text = changes_text
+        self._place_known_at: Optional[float] = None
+        self._arrival_done = False
 
     @property
     def session_id(self) -> str:
@@ -102,6 +109,8 @@ class AutoWalk:
         self._place_frames = []
         self._last_place_frame = float("-inf")
         self._place_settled = bool(place) or self._place_scores is None
+        self._place_known_at = ts if place else None
+        self._arrival_done = False
         self._camera.start_recording(self._session_id)
         self._link.publish({"type": "walk", "state": "started", "session_id": self._session_id})
         if place:
@@ -118,8 +127,37 @@ class AutoWalk:
                 return
             self._begin_memory()
             frames = self._place_frames_due(now)
+            arrival = self._arrival_due(now)
         if frames is not None:
             self._recognise_place(frames, now)
+        if arrival is not None:
+            self._say_arrival_changes(*arrival)
+
+    def _arrival_due(self, now: float) -> Optional[tuple[str, str]]:
+        if (self._arrival_done or self._changes_text is None or self._place_known_at is None
+                or now - self._place_known_at < ARRIVAL_DELAY_S):
+            return None
+        self._arrival_done = True
+        return self._session_id, self._place
+
+    def _say_arrival_changes(self, session_id: str, place: str) -> None:
+        try:
+            found = self._changes_text(session_id, place, ARRIVAL_MAX_ITEMS)
+        except Exception:
+            logger.exception("Could not compare with the last visit")
+            return
+        if found is not None and found[1] and found[0]:
+            self._link.publish({"type": "changes", "text": found[0]})
+
+    def what_changed(self) -> str:
+        with self._lock:
+            sid, place = self._session_id, self._place
+        if not sid or not place:
+            return "I don't know where you are yet. Say, for example, I'm in the kitchen."
+        found = self._changes_text(sid, place, REQUEST_MAX_ITEMS) if self._changes_text else None
+        if found is None:
+            return "This is my first visit here, so I have nothing to compare with yet."
+        return found[0]
 
     def _place_frames_due(self, now: float) -> Optional[list[np.ndarray]]:
         if self._place_settled or now - self._started_at < PLACE_AFTER_S:
@@ -192,6 +230,8 @@ class AutoWalk:
             if memory is not None and memory.is_walking(self._session_id):
                 memory.end_walk(self._session_id)
             self._place = name
+            if self._place_known_at is None:
+                self._place_known_at = self._last_frame
             self._begin_memory()
         self._link.publish({"type": "place", "name": name, "how": how})
 

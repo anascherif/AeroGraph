@@ -61,6 +61,7 @@ class _Walk:
     prev_anchors: dict[int, list[str]]
     prev_seen: set[int]
     had_previous_walk: bool
+    previous_ts: Optional[float] = None
     anchors_now: dict[int, Counter] = field(default_factory=lambda: defaultdict(Counter))
     seen_now: set[int] = field(default_factory=set)
     seen_labels: set[str] = field(default_factory=set)
@@ -117,9 +118,16 @@ class ObjectMemory:
             prev_anchors=prev_anchors,
             prev_seen=by_session.get(previous, set()) if previous else set(),
             had_previous_walk=previous is not None,
+            previous_ts=latest[previous] if previous else None,
         )
         with self._lock:
             self._walks[session_id] = walk
+
+    def previous_walk_ts(self, session_id: str) -> Optional[float]:
+        """When the place's previous walk last saw something; None on a first visit."""
+        with self._lock:
+            walk = self._walks.get(session_id)
+        return walk.previous_ts if walk else None
 
     def is_walking(self, session_id: str) -> bool:
         with self._lock:
@@ -215,8 +223,15 @@ class ObjectMemory:
                 and last.side == sp.AHEAD
                 and last.distance in HAZARD_BANDS
             )
+            if obj.name:
+                spoken = f"your {obj.name}"
+            elif counts.get(obj.cls, 0) > 1:
+                spoken = obj.label.replace(obj.cls, sp.spoken_name(obj.cls), 1)
+            else:
+                spoken = sp.object_reference(obj.cls)
             return {
                 "label": obj.name or obj.label,
+                "spoken": spoken,
                 "cls": obj.cls,
                 "status": status,
                 "before": before,
@@ -286,6 +301,41 @@ class ObjectMemory:
                 anchor = self._anchor_phrase(obj.usual_anchor, counts)
                 return f"{anchor} {where}".strip()
         return None
+
+
+_SPOKEN_ORDER = {"out_of_place": 0, "moved": 1, "missing": 2, "new": 3, "back": 4}
+
+
+def _change_sentence(c: dict[str, Any]) -> str:
+    ref, before, now = c["spoken"], c.get("before", ""), c.get("now", "")
+    status = c["status"]
+    if status == "moved":
+        text = f"{ref} moved: it was {before}, now it's {now}."
+    elif status == "out_of_place":
+        text = f"{ref} is not {before} where it usually is; it's {now}."
+    elif status == "missing":
+        text = f"I don't see {ref} {before}."
+    elif status == "new":
+        text = f"there's a new {sp.spoken_name(c['cls'])} {now}."
+    else:
+        text = f"{ref} is back, {now}."
+    if c.get("hazard"):
+        return "Careful, " + text
+    if c.get("confidence") == "unsure":
+        return "I think " + text
+    return sp.capitalize_first(text)
+
+
+def spoken_memory_changes(changes: list[dict[str, Any]], max_items: int = 3, when: str = "") -> str:
+    """A few sentences, hazards first, then out of place, moved, missing, new, back."""
+    if not changes:
+        return ""
+    ordered = sorted(changes, key=lambda c: (0 if c.get("hazard") else 1, _SPOKEN_ORDER.get(c["status"], 9)))
+    parts = [_change_sentence(c) for c in ordered[:max_items]]
+    if len(ordered) > max_items:
+        parts.append("Say what changed for more.")
+    text = " ".join(parts)
+    return f"{sp.capitalize_first(when)}: {text}" if when else text
 
 
 def _dist(a: tuple[float, float], b: tuple[float, float]) -> float:

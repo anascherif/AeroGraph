@@ -323,8 +323,20 @@ def _start_auto_walks(cam) -> Callable[[], None]:
         if index is not None:
             index.relabel_session(session_id, place)
 
+    def changes_for(session_id: str, place: str, max_items: int):
+        from backend.pipeline.camera_stream import LIVE_MAX_AGE_S
+        from backend.pipeline.temporal_diff import TemporalDiff
+        from backend.pipeline.what_changed import changes_text
+
+        snapshot = cam.get_live_snapshot()
+        if snapshot is not None and time.time() - float(snapshot.get("timestamp") or 0.0) > LIVE_MAX_AGE_S:
+            snapshot = None
+        return changes_text(registry.object_memory, TemporalDiff(registry.spatial_graph),
+                            snapshot, session_id, place, max_items)
+
     walk = AutoWalk(
         registry.spatial_graph, cam, lambda: registry.object_memory, phone_link.phone_link,
+        changes_text=changes_for,
         record_dir=DATA_DIR / "recordings" if RECORD_WALK else None,
         place_scores=place_scores, relabel=relabel,
         place_min_sim=PLACE_MIN_SIM, place_margin=PLACE_MARGIN,

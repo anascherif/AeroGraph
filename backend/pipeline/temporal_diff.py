@@ -621,6 +621,13 @@ def _spoken_change(change: dict[str, Any]) -> str:
     return sp.capitalize_first(text) + "."
 
 
+def has_spoken_changes(result: Optional[dict[str, Any]]) -> bool:
+    """True if :func:`spoken_summary` would mention at least one change."""
+    return bool(result) and any(
+        c.get("status") in _SPOKEN_STATUSES for c in result.get("changes", [])
+    )
+
+
 def spoken_summary(
     result: Optional[dict[str, Any]],
     max_items: int = 3,
