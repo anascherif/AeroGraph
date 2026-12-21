@@ -51,8 +51,11 @@ All notable changes are listed here. The format follows
   the dashboard itself.
 
 ### Fixed
-- Two models loading at the same moment could break the DINOv3 import, and
-  the weaker DINOv2 was used without need.
+- Models loading at the same moment could break each other: CLIP failed to
+  load, or the weaker DINOv2 was used instead of DINOv3. They now load in turn.
+- On Windows, deleting a walk (or expiring an old one) failed while the
+  dashboard was reading its file; it now waits a moment and deletes it.
+- The Docker backend crashed at start because OpenCV needed libGL.
 - `scipy` was used but not listed in the requirements; a clean dashboard
   install failed on pnpm 11.
 - Answers no longer say a path is safe or clear: memory can be out of date.

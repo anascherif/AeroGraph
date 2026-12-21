@@ -228,3 +228,24 @@ def test_session_routes_begin_and_end_the_object_memory_walk(client, tmp_path, m
     assert memory.is_walking(sid) and memory.place(sid) == "kitchen"
     c.post(f"/v1/session/{sid}/stop")
     assert not memory.is_walking(sid)
+
+
+def test_a_session_file_being_read_is_deleted_a_moment_later(tmp_path, monkeypatch) -> None:
+    """Windows refuses to delete a file that a dashboard request has open."""
+    from pathlib import Path
+
+    from backend.pipeline.spatial_graph import SpatialGraph
+
+    graph = SpatialGraph(sessions_dir=tmp_path)
+    sid = graph.start_session("hall")["session_id"]
+    graph.stop_session(sid)
+    real, refusals = Path.unlink, iter([True, True])
+
+    def unlink(self, *a, **kw):
+        if next(refusals, False):
+            raise PermissionError(32, "in use by another process")
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert graph.delete_session(sid) is True
+    assert not (tmp_path / f"{sid}.json").exists()

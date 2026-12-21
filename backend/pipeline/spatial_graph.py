@@ -104,6 +104,19 @@ class SessionIsRecording(RuntimeError):
     """Raised when deleting a session that is still recording."""
 
 
+def _unlink_soon(path: Path, tries: int = 20, wait_s: float = 0.05) -> None:
+    """Delete ``path``, waiting out a reader: Windows refuses to delete a file
+    while a request that lists the sessions has it open."""
+    for left in range(tries - 1, -1, -1):
+        try:
+            path.unlink()
+            return
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(wait_s)
+
+
 class SpatialGraph:
     """Per-session spatial memory backed by JSON manifest files.
 
@@ -229,7 +242,7 @@ class SpatialGraph:
             # it cannot recreate the file after it is removed.
             with self._write_lock:
                 try:
-                    path.unlink()
+                    _unlink_soon(path)
                 except FileNotFoundError:
                     return False
             self._summary_cache.pop(session_id, None)
