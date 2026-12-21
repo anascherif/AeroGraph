@@ -101,6 +101,7 @@ jobs:
           docker run -d --name dashboard -p 3000:3000 aerograph-dashboard:ci
           for i in $(seq 1 60); do
             curl -fs http://localhost:8000/health > health.json && break
+            [ "$(docker inspect -f '{{.State.Running}}' backend)" = true ] || exit 1
             sleep 5
           done
           cat health.json

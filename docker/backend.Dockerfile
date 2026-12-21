@@ -13,7 +13,11 @@ WORKDIR /app
 # much larger CUDA build from PyPI.
 COPY backend/requirements-visual.txt backend/requirements.txt backend/
 RUN pip install -r backend/requirements-visual.txt \
- && pip install -r backend/requirements.txt
+ && pip install -r backend/requirements.txt \
+ && pip uninstall -y opencv-python opencv-python-headless \
+ && pip install --no-deps opencv-python-headless==4.10.0.84
+# ultralytics depends on opencv-python, which needs libGL and shares its files
+# with the headless build: without the last two lines "import cv2" fails here.
 
 COPY backend/ backend/
 
