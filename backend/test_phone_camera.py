@@ -78,6 +78,14 @@ def test_phone_source_uses_the_shared_pushed_frames() -> None:
     assert cam._open_capture() is phone_camera.phone_frames
 
 
+def _next(ws, kind: str) -> dict:
+    """The next message of one type; walk and nearby events may come between."""
+    while True:
+        msg = ws.receive_json()
+        if msg["type"] == kind:
+            return msg
+
+
 def test_push_socket_feeds_frames_and_acknowledges_each(app_env, monkeypatch) -> None:  # noqa: F811
     main, _ = app_env
     frames = phone_camera.PushedFrames(read_timeout_s=0.05)
@@ -85,9 +93,9 @@ def test_push_socket_feeds_frames_and_acknowledges_each(app_env, monkeypatch) ->
     monkeypatch.setattr(phone_camera, "phone_source_configured", lambda: True)
     with TestClient(main.app) as client, client.websocket_connect("/v1/camera/push") as ws:
         ws.send_bytes(_jpeg())
-        assert ws.receive_json() == {"type": "ack", "ok": True}
+        assert _next(ws, "ack") == {"type": "ack", "ok": True}
         ws.send_bytes(b"junk")
-        assert ws.receive_json() == {"type": "ack", "ok": False}
+        assert _next(ws, "ack") == {"type": "ack", "ok": False}
     ok, frame = frames.read()
     assert ok and frame.shape == (240, 320, 3)
 
@@ -99,3 +107,22 @@ def test_push_socket_is_closed_when_the_phone_is_not_the_camera(app_env, monkeyp
         with pytest.raises(WebSocketDisconnect) as info:
             ws.receive_json()
     assert info.value.code == 4409
+
+
+def test_push_socket_sends_events_after_the_ack(app_env, monkeypatch) -> None:  # noqa: F811
+    from backend.pipeline import phone_link
+
+    main, _ = app_env
+    link = phone_link.PhoneLink()
+    monkeypatch.setattr(phone_link, "phone_link", link)
+    monkeypatch.setattr(phone_camera, "phone_frames", phone_camera.PushedFrames(read_timeout_s=0.05))
+    monkeypatch.setattr(phone_camera, "phone_source_configured", lambda: True)
+    with TestClient(main.app) as client, client.websocket_connect("/v1/camera/push") as ws:
+        link.publish({"type": "place", "name": "kitchen", "how": "recognised"})
+        ws.send_bytes(_jpeg())
+        assert _next(ws, "ack") == {"type": "ack", "ok": True}
+        assert _next(ws, "place") == {"type": "place", "name": "kitchen", "how": "recognised"}
+        link.publish({"type": "changes", "text": "Your cup moved."})
+        assert _next(ws, "changes") == {"type": "changes", "text": "Your cup moved."}
+        assert link.connected
+    assert not link.connected

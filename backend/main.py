@@ -40,6 +40,7 @@ from backend.config import (
     DETECTION_CONFIDENCE,
     MEMORY_DB_PATH,
     MODELS_DIR,
+    RECORD_WALK,
     REID_ENABLED,
     REID_INTERVAL_S,
     RETENTION_CHECK_INTERVAL_S,
@@ -51,13 +52,15 @@ from backend.config import (
     reid_new_threshold,
     runtime,
 )
-from backend.pipeline import registry, retention
+from backend.pipeline import phone_camera, phone_link, registry, retention
 from backend.security import (
     ServerErrorMiddleware,
     install_request_guards,
     redact_secrets,
     require_auth,
 )
+
+NEARBY_INTERVAL_S = 0.5
 
 logger = logging.getLogger("aerograph")
 logging.basicConfig(
@@ -262,6 +265,9 @@ def _attach_hazard_announcer(cam) -> Callable[[], None]:
     ) -> list[dict]:
         frame_h, frame_w = frame_shape
         events = announcer.update(detections, frame_w, frame_h, ts)
+        if events and phone_camera.phone_source_configured():
+            for event in events:
+                phone_link.phone_link.publish(event)
         if SERVER_SPEECH:
             for event in events:
                 if event.get("priority") == "high":
@@ -274,6 +280,53 @@ def _attach_hazard_announcer(cam) -> Callable[[], None]:
     def detach() -> None:
         unregister()
         remove_listener()
+
+    return detach
+
+
+def _attach_phone_link(cam) -> Callable[[], None]:
+    """Send the phone what is nearby, twice a second, for its sonar."""
+    last = {"ts": float("-inf")}
+
+    def observe(detections: list[dict], frame_shape: tuple[int, int], ts: float) -> list[dict]:
+        if ts - last["ts"] < NEARBY_INTERVAL_S or not phone_camera.phone_source_configured():
+            return []
+        last["ts"] = ts
+        frame_h, frame_w = frame_shape
+        phone_link.phone_link.publish(
+            {"type": "nearby", "items": phone_link.nearby_items(detections, frame_w, frame_h), "ts": ts}
+        )
+        return []
+
+    return cam.register_observer(observe)
+
+
+def _start_auto_walks(cam) -> Callable[[], None]:
+    """With the phone as the camera, walks start and stop by themselves."""
+    from backend.pipeline.auto_walk import AutoWalk
+
+    if not phone_camera.phone_source_configured() or registry.spatial_graph is None:
+        return lambda: None
+    walk = AutoWalk(
+        registry.spatial_graph, cam, lambda: registry.object_memory, phone_link.phone_link,
+        record_dir=DATA_DIR / "recordings" if RECORD_WALK else None,
+    )
+    registry.auto_walk = walk
+    stop = threading.Event()
+
+    def run() -> None:
+        while not stop.wait(1.0):
+            try:
+                walk.tick()
+            except Exception:
+                logger.exception("Automatic walk check failed")
+
+    threading.Thread(target=run, name="auto-walk", daemon=True).start()
+
+    def detach() -> None:
+        stop.set()
+        walk.stop()
+        registry.auto_walk = None
 
     return detach
 
@@ -409,6 +462,8 @@ async def lifespan(_app: FastAPI):
     cam = registry.get_camera_stream()
     detach_announcer = _attach_hazard_announcer(cam)
     detach_identities = _attach_identity_worker(cam)
+    detach_phone_link = _attach_phone_link(cam)
+    stop_auto_walks = _start_auto_walks(cam)
     retention_task = (
         asyncio.create_task(_retention_loop())
         if RETENTION_DAYS > 0 and registry.spatial_graph is not None
@@ -419,6 +474,8 @@ async def lifespan(_app: FastAPI):
 
     if retention_task is not None:
         retention_task.cancel()
+    stop_auto_walks()
+    detach_phone_link()
     detach_announcer()
     detach_identities()
     await run_in_threadpool(cam.shutdown)

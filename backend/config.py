@@ -80,6 +80,9 @@ DASHBOARD_DIR: Path | None = (PROJECT_ROOT / _dashboard_dir) if _dashboard_dir e
 # Follows DATA_DIR unless set explicitly, so one variable moves all data.
 CHROMA_PATH: Path = PROJECT_ROOT / os.getenv("CHROMA_PATH", str(DATA_DIR / "chroma"))
 MEMORY_DB_PATH: Path = DATA_DIR / "memory.sqlite3"
+# Debug only, privacy-sensitive: save the phone's frames of each walk as a
+# video in DATA_DIR/recordings, to tune thresholds on real footage.
+RECORD_WALK: bool = os.getenv("AEROGRAPH_RECORD_WALK", "0").strip().lower() in ("1", "true", "yes", "on")
 SAFETY_DIR: Path = DATA_DIR / "safety"
 
 

@@ -190,6 +190,20 @@ class SpatialGraph:
         )
         return copy.deepcopy(snapshot)
 
+    def rename_session(self, session_id: str, location_name: str) -> bool:
+        """Change a session's place name (active or stopped). False if unknown."""
+        with self._lock:
+            manifest = self._active.get(session_id)
+            if manifest is None:
+                manifest = self._load(session_id)
+                if manifest is None:
+                    return False
+            manifest["location_name"] = location_name
+            snapshot, version = self._snapshot_locked(manifest)
+        self._write(snapshot, version)
+        logger.info("Session %s is now at %s", session_id, location_name)
+        return True
+
     def stop_all(self) -> list[str]:
         """Stop and save every active session (server shutdown)."""
         stopped = [sid for sid in self.active_session_ids() if self.stop_session(sid)]

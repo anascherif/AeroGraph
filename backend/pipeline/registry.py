@@ -33,6 +33,7 @@ safety_monitor: Any = None
 identity_worker: Any = None
 memory_store: Any = None
 object_memory: Any = None
+auto_walk: Any = None
 notifier_bus: Any = None
 
 _camera_lock = threading.Lock()

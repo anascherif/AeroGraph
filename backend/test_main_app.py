@@ -311,3 +311,47 @@ def test_identity_memory_starts_with_the_fingerprint_model(app_env, monkeypatch)
         assert registry.object_memory.model_name == "dino-fake"
         assert registry.identity_worker is not None
     assert registry.object_memory is None and registry.identity_worker is None
+
+
+class _ObserverCam:
+    def __init__(self) -> None:
+        self.observers = []
+
+    def register_observer(self, fn):
+        self.observers.append(fn)
+        return lambda: self.observers.remove(fn)
+
+    def add_start_listener(self, fn):
+        return lambda: None
+
+
+def test_phone_gets_warnings_and_what_is_nearby(monkeypatch) -> None:
+    from backend import main
+    from backend.pipeline import phone_camera, phone_link
+
+    link = phone_link.PhoneLink()
+    monkeypatch.setattr(phone_link, "phone_link", link)
+    monkeypatch.setattr(phone_camera, "phone_source_configured", lambda: True)
+    cam = _ObserverCam()
+    main._attach_hazard_announcer(cam)
+    main._attach_phone_link(cam)
+    chair = [{"class": "chair", "confidence": 0.9, "bbox": [200, 60, 440, 479], "centroid": [320, 270]}]
+    for fn in cam.observers:
+        fn(chair, (480, 640), 10.0)
+    events = link.drain()
+    assert [e["type"] for e in events].count("announce") == 1
+    nearby = [e for e in events if e["type"] == "nearby"]
+    assert nearby and nearby[0]["items"][0]["class"] == "chair"
+    for fn in cam.observers:
+        fn(chair, (480, 640), 10.2)
+    assert [e for e in link.drain() if e["type"] == "nearby"] == []
+
+
+def test_phone_source_starts_automatic_walks(app_env, monkeypatch) -> None:
+    from backend.pipeline import phone_camera
+
+    main, _cam = app_env
+    monkeypatch.setattr(phone_camera, "phone_source_configured", lambda: True)
+    with TestClient(main.app):
+        assert registry.auto_walk is not None
+    assert registry.auto_walk is None

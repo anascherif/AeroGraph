@@ -50,6 +50,10 @@ class PushedFrames:
             self._cond.notify_all()
         return True
 
+    def latest(self) -> Optional[np.ndarray]:
+        with self._cond:
+            return self._frame
+
     def read(self) -> tuple[bool, Optional[np.ndarray]]:
         with self._cond:
             if not self._cond.wait_for(lambda: self._seq > self._read_seq, timeout=self._timeout):
