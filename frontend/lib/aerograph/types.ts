@@ -230,6 +230,22 @@ export interface AnnounceEvent {
   timestamp?: number
 }
 
+/** One of the closest objects, as the server sends it to the phone for the sonar. */
+export interface NearbyItem {
+  class: string
+  side: string
+  distance: string
+}
+
+/** Events the server pushes to the phone on its camera socket. */
+export type PhoneEvent =
+  | { type: "walk"; state: "started" | "ended"; session_id?: string }
+  | { type: "place"; name: string; how: "told" | "recognised" }
+  | { type: "place_unknown" }
+  | { type: "changes"; text: string }
+  | { type: "nearby"; items: NearbyItem[]; ts?: number }
+  | AnnounceEvent
+
 /** Events attached to a frame by server-side frame observers. */
 export type StreamEvent = AnnounceEvent | { type: string; [key: string]: unknown }
 

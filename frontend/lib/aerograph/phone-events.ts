@@ -1,0 +1,70 @@
+/**
+ * What the phone does with each event the server pushes on the camera
+ * socket. Pure, so what gets said can be tested without a browser.
+ */
+import type { AnnounceEvent, NearbyItem, PhoneEvent } from "./types"
+
+export type SpokenPriority = "normal" | "answer" | "high"
+
+export interface Spoken {
+  text: string
+  priority: SpokenPriority
+  /** Stereo position of the earcon played before the words: -1 left .. 1 right. */
+  pan: number
+}
+
+export interface PhoneEventHandlers {
+  onWalk?: (e: { state: "started" | "ended"; session_id?: string }) => void
+  onPlace?: (e: { name: string; how: "told" | "recognised" }) => void
+  onNearby?: (e: { items: NearbyItem[] }) => void
+  onAnnounce?: (e: AnnounceEvent) => void
+  onSpoken?: (s: Spoken, e: PhoneEvent) => void
+}
+
+const PANS: Record<string, number> = { left: -0.8, ahead: 0, right: 0.8 }
+
+export function panFor(side: string | undefined): number {
+  return (side && PANS[side]) || 0
+}
+
+export const PLACE_UNKNOWN_SPEECH = "Where are you? Tap Ask and say, for example, I'm in the kitchen."
+
+export function spokenFor(e: PhoneEvent): Spoken | null {
+  switch (e.type) {
+    case "place":
+      // A place the person said is already confirmed by the command's answer.
+      return e.how === "recognised" ? { text: `You're in the ${e.name}.`, priority: "normal", pan: 0 } : null
+    case "place_unknown":
+      return { text: PLACE_UNKNOWN_SPEECH, priority: "answer", pan: 0 }
+    case "changes":
+      return e.text ? { text: e.text, priority: "answer", pan: 0 } : null
+    case "announce":
+      return e.text ? { text: e.text, priority: e.priority === "high" ? "high" : "normal", pan: panFor(e.side) } : null
+    default:
+      return null
+  }
+}
+
+export function routePhoneEvent(e: PhoneEvent, handlers: PhoneEventHandlers): void {
+  switch (e.type) {
+    case "walk":
+      handlers.onWalk?.(e)
+      break
+    case "place":
+      handlers.onPlace?.(e)
+      break
+    case "nearby":
+      handlers.onNearby?.(e)
+      break
+    case "announce":
+      handlers.onAnnounce?.(e)
+      break
+    case "place_unknown":
+    case "changes":
+      break
+    default:
+      return
+  }
+  const spoken = spokenFor(e)
+  if (spoken) handlers.onSpoken?.(spoken, e)
+}
