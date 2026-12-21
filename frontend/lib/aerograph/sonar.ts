@@ -3,11 +3,13 @@
  * to its side, so a person can feel the way without words. Pure and
  * scheduler-injected so the timing rules can be tested without a browser.
  */
-import type { NearbyItem } from "./types"
+import type { GuideEvent, NearbyItem } from "./types"
 
 export interface SonarTarget {
   side: string
   band: string
+  /** Exact stereo position, when known better than its side. */
+  pan?: number
 }
 
 export interface SonarScheduler {
@@ -35,6 +37,13 @@ export function pickSonarTarget(items: NearbyItem[]): SonarTarget | null {
   if (ahead) return { side: ahead.side, band: ahead.distance }
   const near = things.find((i) => SIDE_BANDS.has(i.distance))
   return near ? { side: near.side, band: near.distance } : null
+}
+
+/** The beacon that leads to what the person asked for; silent unless it is in view. */
+export function beaconTarget(e: GuideEvent): SonarTarget | null {
+  if (e.state !== "guiding") return null
+  const side = e.pan < -0.24 ? "left" : e.pan > 0.24 ? "right" : "ahead"
+  return { side, pan: e.pan, band: sonarIntervalMs(e.band) === null ? "few_steps" : e.band }
 }
 
 const browserScheduler: SonarScheduler = {

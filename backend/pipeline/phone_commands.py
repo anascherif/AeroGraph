@@ -14,6 +14,7 @@ from backend.config import VISUAL_SEARCH_MIN_SIM
 from backend.pipeline import phone_camera, registry
 from backend.pipeline import spatial_phrasing as sp
 from backend.pipeline.auto_walk import UNKNOWN_PLACE
+from backend.pipeline.guide import Target
 from backend.pipeline.intents import Intent, classify, normalise
 from backend.pipeline.object_memory import place_phrase
 from backend.pipeline.personal_objects import normalise_name
@@ -38,6 +39,9 @@ _CLIENT_ONLY = {
     "quieter": "Okay, I'll say less.",
     "louder": "Okay, I'll tell you more.",
 }
+
+# What "it" means in "where is my cup?", "take me to it".
+_last_asked = ""
 
 _query_engine: Optional[QueryEngine] = None
 
@@ -120,8 +124,42 @@ def _where(arg: str, sid: str, place: str, now: float) -> str:
         return f"I haven't seen your {name} since you showed {_them(name)} to me."
     if resolve_classes(arg):
         return f"I haven't seen {sp.with_article(arg)} yet. Try turning slowly so the camera can look around."
+    return _show_me(name)
+
+
+def _show_me(name: str) -> str:
     return (f"I haven't seen your {name} yet. If you show me, I'll look out for {_them(name)}: "
             f"hold {_them(name)} up and say, remember this as my {name}.")
+
+
+def _guide(arg: str, sid: str, place: str, now: float) -> str:
+    guide = registry.guide
+    if guide is None:
+        return NOT_READY
+    if arg == "it":
+        arg = _last_asked
+        if not arg:
+            return "Take you to what? Say, for example, take me to my cup."
+    name = normalise_name(arg)
+    personal = registry.personal_objects
+    classes = resolve_classes(arg)
+    if personal is not None and name in personal.names():
+        target = Target(name=f"your {name}", personal=name)
+    elif classes:
+        target = Target(name=sp.object_reference(classes[0]), classes=tuple(classes))
+    else:
+        return _show_me(name)
+    in_view = guide.visible(target)
+    guide.start(target)
+    if in_view:
+        return f"Okay, let's go to {target.name}. Walk slowly and keep using your cane."
+    known = _personal_sentence(name, "I last saw", now) if target.personal else None
+    memory = registry.object_memory
+    if not known and not target.personal:
+        known = memory.last_seen_text(arg, now) if memory is not None else None
+        known = known or _engine().find(arg, session_id=sid, location_name=place, include_past=True)
+    known = known or f"I can't see {target.name} yet."
+    return f"{known} Turn slowly, and I'll tell you when I see {_them(name)}."
 
 
 def _story(text: str, arg: str, sid: str, place: str, now: float) -> str:
@@ -188,13 +226,19 @@ def _okay() -> str:
     monitor = registry.safety_monitor
     if monitor is not None and monitor.state is SafetyState.CONFIRMING and monitor.cancel_external():
         return CANCELLED_SPEECH
-    return ""
+    return _stop_guide() or ""
+
+
+def _stop_guide() -> Optional[str]:
+    guide = registry.guide
+    return "Okay, stopped." if guide is not None and guide.stop() else None
 
 
 HOLD_IT_UP = "Hold it in front of the camera."
 
 
 def _speech(intent: Intent, text: str, now: float, spoken: bool = False) -> tuple[str, Optional[str]]:
+    global _last_asked
     kind, arg = intent.kind, intent.arg
     if kind == "help":
         return HELP_SPEECH, "help_countdown"
@@ -202,6 +246,8 @@ def _speech(intent: Intent, text: str, now: float, spoken: bool = False) -> tupl
         return _CLIENT_ONLY[kind], kind
     if kind == "okay":
         return _okay(), None
+    if kind == "guide_stop":
+        return _stop_guide() or "I'm not guiding you anywhere right now.", None
     if kind == "remember":
         # Said aloud, the object may not be in view yet: the phone asks for it
         # to be held up, then sends the typed command that takes the pictures.
@@ -215,6 +261,8 @@ def _speech(intent: Intent, text: str, now: float, spoken: bool = False) -> tupl
         return "I'm not sure yet. Where are you? Say, for example, I'm in the kitchen.", "ask_place"
     if kind == "set_place":
         return _set_place(arg, sid), None
+    if kind in ("where", "story"):
+        _last_asked = arg
     if kind == "where":
         return _where(arg, sid, place, now), None
     if kind == "story":
@@ -224,6 +272,8 @@ def _speech(intent: Intent, text: str, now: float, spoken: bool = False) -> tupl
         return (walk.what_changed() if walk is not None else NO_VIEW), None
     if not sid:
         return NO_VIEW, None
+    if kind == "guide":
+        return _guide(arg, sid, place, now), None
     if kind == "around":
         return _engine().describe_surroundings(sid), None
     return _engine().answer_detailed(text, session_id=sid, location_name=place)["answer"], None

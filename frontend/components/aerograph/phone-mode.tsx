@@ -6,12 +6,12 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { AnnouncerProvider, useAnnounce } from "@/lib/aerograph/announcer"
 import { ApiError, phoneCommand, phoneCommandText, requestHelp } from "@/lib/aerograph/client"
 import { adoptLinkToken } from "@/lib/aerograph/config"
-import { installAudioUnlock, panFor, playEarcon, playSonarTick } from "@/lib/aerograph/earcons"
+import { installAudioUnlock, panFor, playBeacon, playEarcon, playSonarTick } from "@/lib/aerograph/earcons"
 import { HelpCountdown } from "@/lib/aerograph/help-countdown"
 import { routePhoneEvent, type SpokenPriority, vibrationFor } from "@/lib/aerograph/phone-events"
 import { SafetyProvider, useSafety } from "@/lib/aerograph/safety-provider"
 import { SessionProvider } from "@/lib/aerograph/session-context"
-import { pickSonarTarget, Sonar } from "@/lib/aerograph/sonar"
+import { beaconTarget, pickSonarTarget, Sonar } from "@/lib/aerograph/sonar"
 import { type SpeechLevel, speak, stopSpeaking, ttsAvailable } from "@/lib/aerograph/tts"
 import type { CommandResult, PhoneEvent } from "@/lib/aerograph/types"
 import { useFallDetection, useMotionRecording } from "@/lib/aerograph/use-fall-detection"
@@ -40,6 +40,9 @@ const CAMERA_TEXT: Record<PhoneCameraState, string> = {
   unauthorized: "The laptop refused this phone. Open the pairing link from the laptop again.",
   reconnecting: "Lost the laptop. Reconnecting.",
 }
+
+// The laptop sends several a second while guiding; silence means it is gone.
+const GUIDE_SILENT_MS = 4000
 
 const LEVELS: Record<SpokenPriority, SpeechLevel> = { high: "hazard", answer: "answer", normal: "normal" }
 
@@ -133,6 +136,8 @@ function PhoneScreen() {
   const [aroundBusy, setAroundBusy] = useState(false)
   const quietRef = useRef(quiet)
   const [sonar] = useState(() => new Sonar((t) => playSonarTick(panFor(t.side))))
+  const [beacon] = useState(() => new Sonar((t) => playBeacon(t.pan ?? panFor(t.side))))
+  const beaconTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [help] = useState(() => new HelpCountdown())
 
   useEffect(() => {
@@ -161,6 +166,12 @@ function PhoneScreen() {
         },
         onPlace: (p) => setPlace(p.name),
         onNearby: (n) => sonar.update(pickSonarTarget(n.items)),
+        onGuide: (g) => {
+          clearTimeout(beaconTimer.current)
+          beacon.update(beaconTarget(g))
+          if (g.state === "arrived") playEarcon("arrived", { pan: g.pan })
+          beaconTimer.current = setTimeout(() => beacon.update(null), GUIDE_SILENT_MS)
+        },
         onSpoken: (s, ev) => {
           buzz(vibrationFor(ev))
           if (s.priority === "normal" && quietRef.current) return
@@ -169,17 +180,25 @@ function PhoneScreen() {
         },
       })
     },
-    [say, sonar],
+    [beacon, say, sonar],
   )
 
   const camera = usePhoneCamera(!paused, onEvent)
   const running = !paused && camera.state === "streaming"
 
+  // Ticks would be recorded along with the question.
+  const mayTick = running && !voice.isRecording
   useEffect(() => {
-    if (sonarOn && running) sonar.start()
+    if (sonarOn && mayTick) sonar.start()
     else sonar.stop()
     return () => sonar.stop()
-  }, [sonar, sonarOn, running])
+  }, [sonar, sonarOn, mayTick])
+
+  useEffect(() => {
+    if (mayTick) beacon.start()
+    else beacon.stop()
+    return () => beacon.stop()
+  }, [beacon, mayTick])
 
   const cameraText = CAMERA_TEXT[camera.state]
   const saidCamera = useRef("")
@@ -383,7 +402,7 @@ function PhoneScreen() {
       </button>
       <p id="ask-hint" className="-mt-2 text-base text-muted-foreground">
         {voice.voiceSupported
-          ? "Tap, speak, tap again. Try: where are my keys? What changed? Remember this as my wallet. Sonar on. Help."
+          ? "Tap, speak, tap again. Try: where are my keys? Take me to my cup. What changed? Remember this as my wallet. Help."
           : "The microphone needs the secure https address. Open the pairing link from the laptop."}
       </p>
 

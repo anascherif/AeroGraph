@@ -36,11 +36,16 @@ _AROUND = ("what is around me", "what is around", "what do you see", "what can y
 _WHERE_AM_I = frozenset({"where am i", "where am i now", "what room is this",
                          "which room am i in", "what room am i in"})
 
+_GUIDE_STOP = frozenset({"stop guiding", "stop guiding me", "stop the guide", "stop directions"})
+
 _OBJ = r"(?:my |the |a |an |our )?(?P<x>.+)"
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("remember", re.compile(r"^remember (?:this|that|it) as " + _OBJ + "$")),
     ("remember", re.compile(r"^(?:this|that) is my (?P<x>.+)$")),
     ("forget", re.compile(r"^forget (?:about )?" + _OBJ + "$")),
+    ("guide", re.compile(r"^(?:take|guide|lead|bring|walk) me (?:over )?to " + _OBJ + "$")),
+    ("guide", re.compile(r"^how do i get to " + _OBJ + "$")),
+    ("guide", re.compile(r"^(?:take|guide|lead|bring|walk) me (?P<x>there)$")),
     ("story", re.compile(r"^when did i (?:last )?see " + _OBJ + "$")),
     ("story", re.compile(r"^when was " + _OBJ + r" last seen$")),
     ("story", re.compile(r"^where do i usually (?:leave|keep|put) " + _OBJ + "$")),
@@ -83,6 +88,8 @@ def classify(text: str) -> Intent:
         return Intent("sonar_off")
     if bare in _SONAR_ON:
         return Intent("sonar_on")
+    if bare in _GUIDE_STOP:
+        return Intent("guide_stop")
     if bare in _WHERE_AM_I:
         return Intent("where_am_i")
     if any(bare.startswith(p) for p in _QUIETER):
@@ -93,6 +100,8 @@ def classify(text: str) -> Intent:
         m = pattern.match(bare) or pattern.match(t)
         if m:
             arg = _strip_fillers(m.group("x"))
+            if kind == "guide" and arg in ("there", "them"):
+                arg = "it"
             if arg:
                 return Intent(kind, arg)
     if any(p in bare for p in _CHANGED):

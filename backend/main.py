@@ -37,6 +37,8 @@ from backend.config import (
     CORS_ORIGINS,
     DASHBOARD_DIR,
     DATA_DIR,
+    DEPTH_ENABLED,
+    DEPTH_SCALE,
     DETECTION_CLASSES,
     DETECTION_CONFIDENCE,
     MEMORY_DB_PATH,
@@ -405,6 +407,47 @@ def _start_personal_scanner(cam, interval_s: float = 1.0) -> Callable[[], None]:
     return detach
 
 
+def _start_guide(cam) -> Callable[[], None]:
+    """"Take me to my cup" on the phone. The depth model loads in the
+    background; until then, and without it, distance comes from size."""
+    from backend.pipeline.guide import GuideWorker
+    from backend.pipeline.safety_monitor import SafetyState
+
+    if not phone_camera.phone_source_configured():
+        return lambda: None
+    loaded: dict[str, Callable] = {}
+
+    def load() -> None:
+        from backend.pipeline.depth import load_estimator
+
+        t0 = time.perf_counter()
+        try:
+            loaded["estimate"] = load_estimator(DEPTH_SCALE)
+            logger.info("Depth model ready in %.2fs", time.perf_counter() - t0)
+        except Exception:
+            logger.warning("No depth model: guiding by apparent size only.", exc_info=True)
+
+    def personal_box(name: str):
+        personal = registry.personal_objects
+        return personal.last_box(name) if personal is not None else None
+
+    def busy() -> bool:
+        monitor = registry.safety_monitor
+        return monitor is not None and monitor.state in (SafetyState.CONFIRMING, SafetyState.ESCALATING)
+
+    if DEPTH_ENABLED:
+        threading.Thread(target=load, name="depth-loader", daemon=True).start()
+    guide = GuideWorker(cam, phone_link.phone_link, depth=lambda: loaded.get("estimate"),
+                        personal_box=personal_box, busy=busy)
+    registry.guide = guide
+
+    def detach() -> None:
+        guide.stop()
+        registry.guide = None
+
+    return detach
+
+
 def _load_identity_model():
     from backend.pipeline.fingerprints import load_fingerprinter
 
@@ -539,6 +582,7 @@ async def lifespan(_app: FastAPI):
     detach_phone_link = _attach_phone_link(cam)
     stop_auto_walks = _start_auto_walks(cam)
     stop_personal = _start_personal_scanner(cam)
+    stop_guide = _start_guide(cam)
     retention_task = (
         asyncio.create_task(_retention_loop())
         if RETENTION_DAYS > 0 and registry.spatial_graph is not None
@@ -549,6 +593,7 @@ async def lifespan(_app: FastAPI):
 
     if retention_task is not None:
         retention_task.cancel()
+    stop_guide()
     stop_personal()
     stop_auto_walks()
     detach_phone_link()

@@ -6,7 +6,7 @@
  */
 export { panFor } from "./phone-events"
 
-export type EarconName = "ready" | "listening" | "done" | "lost" | "back" | "alert"
+export type EarconName = "ready" | "listening" | "done" | "lost" | "back" | "alert" | "arrived"
 
 type Note = { freq: number; ms: number; type?: OscillatorType }
 
@@ -16,6 +16,7 @@ const EARCONS: Record<EarconName, Note[]> = {
   done: [{ freq: 784, ms: 110 }, { freq: 523, ms: 140 }],
   lost: [{ freq: 392, ms: 120 }, { freq: 294, ms: 160 }],
   back: [{ freq: 440, ms: 100 }, { freq: 660, ms: 120 }],
+  arrived: [{ freq: 523, ms: 90 }, { freq: 659, ms: 90 }, { freq: 784, ms: 110 }],
   alert: [{ freq: 1047, ms: 120, type: "square" }, { freq: 1047, ms: 120, type: "square" }],
 }
 
@@ -82,6 +83,15 @@ export function playEarcon(name: EarconName, opts: { pan?: number } = {}): void 
 export function playSonarTick(pan: number): void {
   try {
     playNotes([{ freq: 1568, ms: 30, type: "triangle" }], pan, 0.3)
+  } catch {
+    // As above.
+  }
+}
+
+/** Softer and lower than the obstacle tick: this one means "come here". */
+export function playBeacon(pan: number): void {
+  try {
+    playNotes([{ freq: 660, ms: 70 }], pan, 0.25)
   } catch {
     // As above.
   }

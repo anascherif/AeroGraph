@@ -47,6 +47,7 @@ def app_env(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "_load_identity_model", lambda: None)
     monkeypatch.setattr(main, "MEMORY_DB_PATH", tmp_path / "memory.sqlite3")
     monkeypatch.setattr(main, "VISUAL_SEARCH_ENABLED", False)
+    monkeypatch.setattr(main, "DEPTH_ENABLED", False)
     for name in ("spatial_graph", "detector", "keyframe_index", "safety_monitor"):
         monkeypatch.setattr(registry, name, None)
     cam = CameraStream(capture_factory=lambda _src: FakeCapture(), fps=0)
@@ -398,3 +399,21 @@ def test_personal_scanner_looks_for_taught_things_while_walking(tmp_path, monkey
         stop()
     assert scanned[0] == (sid, "kitchen", (48, 64, 3))
     assert registry.personal_objects is None
+
+
+def test_the_phone_gets_a_guide_and_a_failed_depth_model_is_survived(app_env, monkeypatch) -> None:
+    from backend.pipeline import depth
+
+    main, _ = app_env
+
+    def broken(_scale):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(main, "DEPTH_ENABLED", True)
+    monkeypatch.setattr(depth, "load_estimator", broken)
+    with TestClient(main.app):
+        assert registry.guide is None
+    monkeypatch.setattr(config, "CAMERA_SOURCE", "phone")
+    with TestClient(main.app):
+        assert registry.guide is not None and not registry.guide.active
+    assert registry.guide is None

@@ -2,7 +2,7 @@
  * What the phone does with each event the server pushes on the camera
  * socket. Pure, so what gets said can be tested without a browser.
  */
-import type { AnnounceEvent, NearbyItem, PhoneEvent } from "./types"
+import type { AnnounceEvent, GuideEvent, NearbyItem, PhoneEvent } from "./types"
 
 export type SpokenPriority = "normal" | "answer" | "high"
 
@@ -17,6 +17,7 @@ export interface PhoneEventHandlers {
   onWalk?: (e: { state: "started" | "ended"; session_id?: string }) => void
   onPlace?: (e: { name: string; how: "told" | "recognised" }) => void
   onNearby?: (e: { items: NearbyItem[] }) => void
+  onGuide?: (e: GuideEvent) => void
   onAnnounce?: (e: AnnounceEvent) => void
   onSpoken?: (s: Spoken, e: PhoneEvent) => void
 }
@@ -40,6 +41,8 @@ export function spokenFor(e: PhoneEvent): Spoken | null {
       return e.text ? { text: e.text, priority: "answer", pan: 0 } : null
     case "announce":
       return e.text ? { text: e.text, priority: e.priority === "high" ? "high" : "normal", pan: panFor(e.side) } : null
+    case "guide":
+      return e.text ? { text: e.text, priority: e.priority === "high" ? "high" : "answer", pan: 0 } : null
     default:
       return null
   }
@@ -59,6 +62,9 @@ export function routePhoneEvent(e: PhoneEvent, handlers: PhoneEventHandlers): vo
     case "announce":
       handlers.onAnnounce?.(e)
       break
+    case "guide":
+      handlers.onGuide?.(e)
+      break
     case "place_unknown":
     case "changes":
       break
@@ -74,12 +80,17 @@ const VIBRATIONS = {
   high: [80, 60, 80],
   confirming: [400, 200, 400, 200, 400],
   tick: [100],
+  arrived: [60, 60, 60, 60, 300],
 }
 
 /** How the phone buzzes: a short pulse for a warning, a long pattern for a safety check. */
 export function vibrationFor(e: PhoneEvent | "confirming" | "tick"): number[] | null {
   if (e === "confirming" || e === "tick") return VIBRATIONS[e]
   if (e.type === "announce") return e.priority === "high" ? VIBRATIONS.high : VIBRATIONS.normal
+  if (e.type === "guide") {
+    if (e.state === "arrived") return VIBRATIONS.arrived
+    return e.text && e.priority === "high" ? VIBRATIONS.high : null
+  }
   return null
 }
 
@@ -110,6 +121,8 @@ export function parsePushMessage(raw: string): PhoneEvent | { type: "ack"; ok: b
       return str("text") ? (msg as PhoneEvent) : null
     case "nearby":
       return Array.isArray(msg.items) ? (msg as PhoneEvent) : null
+    case "guide":
+      return str("text") && str("state") && str("band") && typeof msg.pan === "number" ? (msg as PhoneEvent) : null
     case "announce":
       return str("text") ? (msg as PhoneEvent) : null
     default:

@@ -93,3 +93,19 @@ test("push socket messages: acks, events, and junk", () => {
   assert.equal(parsePushMessage('{"type":"nearby","items":"no"}'), null)
   assert.equal(parsePushMessage("[1,2]"), null)
 })
+
+test("guiding: speaks only when there is something new, warns hard, celebrates arrival", () => {
+  const base = { type: "guide", state: "guiding", text: "", priority: "answer", pan: 0.4, band: "close" } as const
+  assert.equal(spokenFor(base), null)
+  assert.equal(vibrationFor(base), null)
+  assert.equal(spokenFor({ ...base, text: "Turn right." })?.priority, "answer")
+  const blocked = { ...base, text: "Stop.", priority: "high" } as const
+  assert.equal(spokenFor(blocked)?.priority, "high")
+  assert.ok(vibrationFor(blocked))
+  assert.ok(vibrationFor({ ...base, state: "arrived" }))
+  let got = ""
+  routePhoneEvent(base, { onGuide: (g) => (got = g.band) })
+  assert.equal(got, "close")
+  assert.deepEqual(parsePushMessage(JSON.stringify(base)), base)
+  assert.equal(parsePushMessage('{"type":"guide","text":"x"}'), null)
+})

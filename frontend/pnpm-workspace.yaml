@@ -1,3 +1,8 @@
 # hono is pulled in through shadcn's MCP tooling; keep it on a patched release.
 overrides:
   hono: 4.12.25
+# Neither needs its install script: sharp ships prebuilt binaries, msw is
+# only pulled in by shadcn. pnpm 11 fails the install until this is said.
+allowBuilds:
+  msw: false
+  sharp: false

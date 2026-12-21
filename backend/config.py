@@ -89,6 +89,9 @@ PERSONAL_MATCH_SIM: float = float(os.getenv("AEROGRAPH_PERSONAL_MATCH_SIM", "0.8
 # CLIP text-to-image similarity for "I may have seen something like that";
 # text-image scores run far lower than image-image ones.
 VISUAL_SEARCH_MIN_SIM: float = float(os.getenv("AEROGRAPH_VISUAL_SEARCH_MIN_SIM", "0.25"))
+# Distance from the single camera (pipeline.depth), for "take me to my cup".
+DEPTH_ENABLED: bool = os.getenv("AEROGRAPH_DEPTH", "1").strip().lower() not in ("0", "false", "no", "off")
+DEPTH_SCALE: float = float(os.getenv("AEROGRAPH_DEPTH_SCALE", "1.0") or 1.0)
 # Debug only, privacy-sensitive: save the phone's frames of each walk as a
 # video in DATA_DIR/recordings, to tune thresholds on real footage.
 RECORD_WALK: bool = os.getenv("AEROGRAPH_RECORD_WALK", "0").strip().lower() in ("1", "true", "yes", "on")

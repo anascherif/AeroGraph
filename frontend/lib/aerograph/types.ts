@@ -237,6 +237,17 @@ export interface NearbyItem {
   distance: string
 }
 
+/** One step of "take me to my cup"; `text` is empty when there is nothing new to say. */
+export interface GuideEvent {
+  type: "guide"
+  state: "guiding" | "searching" | "arrived" | "stopped"
+  text: string
+  priority: "high" | "answer"
+  /** Where the target is: -1 far left .. 1 far right. */
+  pan: number
+  band: string
+}
+
 /** Events the server pushes to the phone on its camera socket. */
 export type PhoneEvent =
   | { type: "walk"; state: "started" | "ended"; session_id?: string }
@@ -244,6 +255,7 @@ export type PhoneEvent =
   | { type: "place_unknown" }
   | { type: "changes"; text: string }
   | { type: "nearby"; items: NearbyItem[]; ts?: number }
+  | GuideEvent
   | AnnounceEvent
 
 /** POST /v1/phone/command(_text): what to say and what the phone should do. */

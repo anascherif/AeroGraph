@@ -230,3 +230,78 @@ def test_spoken_remember_asks_to_hold_it_up_before_teaching(env, monkeypatch) ->
     assert (body["intent"], body["arg"], body["client_action"]) == ("remember", "keys", "teach")
     assert body["speech"] == "Hold it in front of the camera."
     assert env.personal.taught == []
+
+
+class FakeGuide:
+    def __init__(self, visible=False) -> None:
+        self.targets, self.active, self._visible = [], False, visible
+
+    def start(self, target):
+        self.targets.append(target)
+        self.active = True
+
+    def stop(self):
+        was, self.active = self.active, False
+        return was
+
+    def visible(self, target):
+        return self._visible
+
+
+@pytest.fixture()
+def guide(monkeypatch):
+    g = FakeGuide()
+    monkeypatch.setattr(registry, "guide", g)
+    return g
+
+
+def test_take_me_to_something_in_view(env, guide) -> None:
+    guide._visible = True
+    body = _say(env, "take me to my cup")
+    assert (body["intent"], body["arg"]) == ("guide", "cup")
+    assert body["speech"] == "Okay, let's go to your cup. Walk slowly and keep using your cane."
+    assert guide.targets[0].classes == ("cup",) and guide.targets[0].name == "your cup"
+
+
+def test_take_me_to_something_out_of_view_says_where_it_was(env, guide) -> None:
+    env.engine.found[("cup", True)] = "I last saw your cup here yesterday."
+    assert _say(env, "guide me to the cup")["speech"] == (
+        "I last saw your cup here yesterday. Turn slowly, and I'll tell you when I see it.")
+    assert guide.active
+
+
+def test_take_me_to_a_taught_thing(env, guide) -> None:
+    env.personal.sightings["keys"] = None
+    _say(env, "take me to my keys")
+    assert guide.targets[0].personal == "keys"
+
+
+def test_take_me_to_something_unknown_offers_to_learn_it(env, guide) -> None:
+    assert "remember this as my wallet" in _say(env, "take me to my wallet")["speech"]
+    assert not guide.active
+
+
+def test_take_me_to_it_uses_the_last_thing_asked_about(env, guide) -> None:
+    _say(env, "where is my cup")
+    _say(env, "take me to it")
+    assert guide.targets[0].classes == ("cup",)
+
+
+def test_stop_ends_the_guiding(env, guide) -> None:
+    guide.active = True
+    assert _say(env, "stop")["speech"] == "Okay, stopped."
+    guide.active = True
+    assert _say(env, "stop guiding me")["speech"] == "Okay, stopped."
+
+
+def test_stop_during_a_safety_check_answers_the_check_first(env, guide, monkeypatch) -> None:
+    guide.active = True
+    monkeypatch.setattr(registry, "safety_monitor", SimpleNamespace(
+        state=SafetyState.CONFIRMING, cancel_external=lambda: True))
+    assert _say(env, "stop")["speech"] == CANCELLED_SPEECH
+
+
+def test_guiding_needs_the_camera(env, guide) -> None:
+    env.walk.session_id = ""
+    assert "Hold the phone up" in _say(env, "take me to my cup")["speech"]
+    assert not guide.active

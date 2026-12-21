@@ -45,6 +45,7 @@ class PersonalObjects:
         self._lock = threading.Lock()
         self._history: dict[str, collections.deque[bool]] = {}
         self._seen: set[str] = set()
+        self._boxes: dict[str, tuple[list[float], float]] = {}
 
     def teach(self, name: str, frames_rgb: list[np.ndarray]) -> int:
         name = normalise_name(name)
@@ -65,10 +66,16 @@ class PersonalObjects:
         with self._lock:
             self._history.pop(name, None)
             self._seen.discard(name)
+            self._boxes.pop(name, None)
         return self._store.delete_personal(name)
 
     def last_seen(self, name: str) -> Optional[PersonalSighting]:
         return self._store.last_personal_sighting(normalise_name(name))
+
+    def last_box(self, name: str) -> Optional[tuple[list[float], float]]:
+        """(box, time) of the latest match; a ninth of the frame when only a tile matched."""
+        with self._lock:
+            return self._boxes.get(name)
 
     def scan(self, frame_rgb: np.ndarray, detections: list[dict[str, Any]],
              session_id: str, place: str, ts: float) -> list[str]:
@@ -100,6 +107,8 @@ class PersonalObjects:
                 (self._seen.add if seen else self._seen.discard)(name)
             if seen and hit:
                 x1, y1, x2, y2 = boxes[keep[best]]
+                with self._lock:
+                    self._boxes[name] = ([x1, y1, x2, y2], ts)
                 cx = ((x1 + x2) / 2) / w
                 distance = "" if keep[best] < 9 else sp.distance_band([x1, y1, x2, y2], w, h, "")
                 self._store.add_personal_sighting(

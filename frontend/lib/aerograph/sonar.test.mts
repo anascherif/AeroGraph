@@ -2,7 +2,7 @@
 //   node --experimental-strip-types --test lib/aerograph/sonar.test.mts
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { Sonar, pickSonarTarget, sonarIntervalMs, type SonarScheduler } from "./sonar.ts"
+import { beaconTarget, Sonar, pickSonarTarget, sonarIntervalMs, type SonarScheduler } from "./sonar.ts"
 
 test("closer means faster ticks; far or unknown means none", () => {
   assert.equal(sonarIntervalMs("within_reach"), 250)
@@ -90,4 +90,11 @@ test("ticks are spaced by distance, follow changes and stop", () => {
   ticks.length = 0
   clock.advance(5000)
   assert.deepEqual(ticks, [])
+})
+
+test("the beacon points at the target only while it is in view", () => {
+  const e = { type: "guide", state: "guiding", text: "", priority: "answer", pan: -0.6, band: "close" } as const
+  assert.deepEqual(beaconTarget(e), { side: "left", pan: -0.6, band: "close" })
+  assert.equal(beaconTarget({ ...e, band: "far" })?.band, "few_steps")
+  for (const state of ["searching", "arrived", "stopped"] as const) assert.equal(beaconTarget({ ...e, state }), null)
 })
