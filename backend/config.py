@@ -86,6 +86,8 @@ MEMORY_DB_PATH: Path = DATA_DIR / "memory.sqlite3"
 # must reach PLACE_MIN_SIM and beat the second by PLACE_MARGIN, else it asks.
 PLACE_MIN_SIM: float = float(os.getenv("AEROGRAPH_PLACE_MIN_SIM", "0.80"))
 PLACE_MARGIN: float = float(os.getenv("AEROGRAPH_PLACE_MARGIN", "0.03"))
+# CLIP similarity for spotting a taught object ("my keys") in a tile or box.
+PERSONAL_MATCH_SIM: float = float(os.getenv("AEROGRAPH_PERSONAL_MATCH_SIM", "0.80"))
 RECORD_WALK: bool = os.getenv("AEROGRAPH_RECORD_WALK", "0").strip().lower() in ("1", "true", "yes", "on")
 SAFETY_DIR: Path = DATA_DIR / "safety"
 

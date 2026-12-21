@@ -40,6 +40,7 @@ from backend.config import (
     DETECTION_CONFIDENCE,
     MEMORY_DB_PATH,
     MODELS_DIR,
+    PERSONAL_MATCH_SIM,
     PLACE_MARGIN,
     PLACE_MIN_SIM,
     RECORD_WALK,
@@ -55,6 +56,7 @@ from backend.config import (
     runtime,
 )
 from backend.pipeline import phone_camera, phone_link, registry, retention
+from backend.pipeline.personal_objects import PersonalObjects
 from backend.security import (
     ServerErrorMiddleware,
     install_request_guards,
@@ -361,6 +363,47 @@ def _start_auto_walks(cam) -> Callable[[], None]:
     return detach
 
 
+def _start_personal_scanner(cam, interval_s: float = 1.0) -> Callable[[], None]:
+    """Look for the person's taught things ("my keys") once a second while a
+    walk at a known place records; CLIP comes from visual search."""
+    from backend.pipeline.auto_walk import UNKNOWN_PLACE
+
+    stop = threading.Event()
+
+    def step() -> None:
+        index, store, sg = registry.keyframe_index, registry.memory_store, registry.spatial_graph
+        if index is None or store is None or sg is None:
+            return
+        if registry.personal_objects is None:
+            registry.personal_objects = PersonalObjects(store, index.encode_crops, PERSONAL_MATCH_SIM)
+        sid = cam.session_id
+        place = sg.get_location_name(sid) if sid else ""
+        if not place or place == UNKNOWN_PLACE:
+            return
+        frame = cam.latest_frame()
+        if frame is None:
+            return
+        snapshot = cam.get_live_snapshot() or {}
+        registry.personal_objects.scan(
+            frame[:, :, ::-1].copy(), snapshot.get("detections", []), sid, place, time.time()
+        )
+
+    def run() -> None:
+        while not stop.wait(interval_s):
+            try:
+                step()
+            except Exception:
+                logger.exception("Looking for taught things failed")
+
+    threading.Thread(target=run, name="personal-objects", daemon=True).start()
+
+    def detach() -> None:
+        stop.set()
+        registry.personal_objects = None
+
+    return detach
+
+
 def _load_identity_model():
     from backend.pipeline.fingerprints import load_fingerprinter
 
@@ -494,6 +537,7 @@ async def lifespan(_app: FastAPI):
     detach_identities = _attach_identity_worker(cam)
     detach_phone_link = _attach_phone_link(cam)
     stop_auto_walks = _start_auto_walks(cam)
+    stop_personal = _start_personal_scanner(cam)
     retention_task = (
         asyncio.create_task(_retention_loop())
         if RETENTION_DAYS > 0 and registry.spatial_graph is not None
@@ -504,6 +548,7 @@ async def lifespan(_app: FastAPI):
 
     if retention_task is not None:
         retention_task.cancel()
+    stop_personal()
     stop_auto_walks()
     detach_phone_link()
     detach_announcer()

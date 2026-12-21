@@ -126,3 +126,26 @@ def test_push_socket_sends_events_after_the_ack(app_env, monkeypatch) -> None:  
         assert _next(ws, "changes") == {"type": "changes", "text": "Your cup moved."}
         assert link.connected
     assert not link.connected
+
+
+def test_capture_frames_takes_new_frames_over_time() -> None:
+    import threading
+
+    frames = phone_camera.PushedFrames(read_timeout_s=0.05)
+    stop = threading.Event()
+
+    def pusher():
+        while not stop.is_set():
+            frames.push(_jpeg())
+            time.sleep(0.02)
+
+    threading.Thread(target=pusher, daemon=True).start()
+    try:
+        t0 = time.monotonic()
+        got = frames.capture_frames(n=5, over_s=0.5)
+        elapsed = time.monotonic() - t0
+    finally:
+        stop.set()
+    assert len(got) == 5 and all(f.shape == (240, 320, 3) for f in got)
+    assert 0.35 <= elapsed <= 2.0
+    assert phone_camera.PushedFrames(read_timeout_s=0.01).capture_frames(n=3, over_s=0.1) == []

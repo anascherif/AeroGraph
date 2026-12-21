@@ -54,6 +54,26 @@ class PushedFrames:
         with self._cond:
             return self._frame
 
+    def capture_frames(self, n: int = 5, over_s: float = 2.0) -> list[np.ndarray]:
+        """``n`` new frames spread over about ``over_s`` seconds ([] if none arrive)."""
+        import time
+
+        gap = over_s / max(1, n)
+        out: list[np.ndarray] = []
+        seen = self._seq
+        deadline = time.monotonic() + over_s + 2.0
+        while len(out) < n and time.monotonic() < deadline:
+            with self._cond:
+                if not self._cond.wait_for(lambda s=seen: self._seq > s, timeout=self._timeout):
+                    if not out:
+                        return []
+                    continue
+                seen = self._seq
+                out.append(self._frame.copy())
+            if len(out) < n:
+                time.sleep(gap)
+        return out
+
     def read(self) -> tuple[bool, Optional[np.ndarray]]:
         with self._cond:
             if not self._cond.wait_for(lambda: self._seq > self._read_seq, timeout=self._timeout):

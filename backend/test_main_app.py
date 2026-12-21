@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import time
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -355,3 +356,45 @@ def test_phone_source_starts_automatic_walks(app_env, monkeypatch) -> None:
     with TestClient(main.app):
         assert registry.auto_walk is not None
     assert registry.auto_walk is None
+
+
+def test_personal_scanner_looks_for_taught_things_while_walking(tmp_path, monkeypatch) -> None:
+    from backend import main
+    from backend.pipeline.memory_store import MemoryStore
+    from backend.pipeline.spatial_graph import SpatialGraph
+
+    scanned = []
+
+    class FakeIndex:
+        def encode_crops(self, crops):
+            return []
+
+    class FakePersonal:
+        def scan(self, frame, detections, sid, place, ts):
+            scanned.append((sid, place, frame.shape))
+            return []
+
+    sg = SpatialGraph(sessions_dir=tmp_path)
+    sid = sg.start_session("kitchen")["session_id"]
+
+    class Cam:
+        session_id = sid
+
+        def latest_frame(self):
+            return np.zeros((48, 64, 3), dtype=np.uint8)
+
+        def get_live_snapshot(self):
+            return {"detections": []}
+
+    monkeypatch.setattr(registry, "spatial_graph", sg)
+    monkeypatch.setattr(registry, "keyframe_index", FakeIndex())
+    monkeypatch.setattr(registry, "memory_store", MemoryStore(tmp_path / "m.sqlite3"))
+    monkeypatch.setattr(registry, "personal_objects", None)
+    monkeypatch.setattr(main, "PersonalObjects", lambda store, enc, threshold: FakePersonal())
+    stop = main._start_personal_scanner(Cam(), interval_s=0.05)
+    try:
+        assert _wait_until(lambda: scanned)
+    finally:
+        stop()
+    assert scanned[0] == (sid, "kitchen", (48, 64, 3))
+    assert registry.personal_objects is None

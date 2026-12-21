@@ -18,7 +18,7 @@ from typing import Iterable, Optional
 
 import numpy as np
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS objects (
@@ -57,6 +57,26 @@ CREATE TABLE IF NOT EXISTS neighbours (
     count INTEGER NOT NULL,
     PRIMARY KEY (object_id, other_id)
 );
+CREATE TABLE IF NOT EXISTS personal (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    created REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS personal_embeddings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    personal_id INTEGER NOT NULL REFERENCES personal(id) ON DELETE CASCADE,
+    vec BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS personal_sightings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    personal_id INTEGER NOT NULL REFERENCES personal(id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL,
+    place TEXT NOT NULL,
+    ts REAL NOT NULL,
+    side TEXT NOT NULL,
+    distance TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS personal_sightings_item ON personal_sightings(personal_id, ts);
 """
 
 
@@ -76,6 +96,16 @@ class StoredObject:
     first_seen: float
     last_seen: float
     usual_anchor: Optional[str]
+
+
+@dataclass(frozen=True)
+class PersonalSighting:
+    name: str
+    session_id: str
+    place: str
+    ts: float
+    side: str
+    distance: str
 
 
 @dataclass(frozen=True)
@@ -199,8 +229,58 @@ class MemoryStore:
     def delete_object(self, object_id: int) -> None:
         self._write("DELETE FROM objects WHERE id=?", (object_id,))
 
+    def personal_id(self, name: str, *, create: bool = False, ts: float = 0.0) -> Optional[int]:
+        with self._lock:
+            row = self._db.execute("SELECT id FROM personal WHERE name=?", (name,)).fetchone()
+            if row is not None or not create:
+                return row[0] if row else None
+            cur = self._db.execute("INSERT INTO personal (name, created) VALUES (?,?)", (name, ts))
+            self._db.commit()
+            return int(cur.lastrowid)
+
+    def personal_names(self) -> list[str]:
+        return [r[0] for r in self._read("SELECT name FROM personal ORDER BY name")]
+
+    def add_personal_embeddings(self, personal_id: int, vecs: list[np.ndarray], keep: int = 20) -> None:
+        with self._lock:
+            self._db.executemany(
+                "INSERT INTO personal_embeddings (personal_id, vec) VALUES (?,?)",
+                [(personal_id, np.asarray(v, dtype=np.float32).tobytes()) for v in vecs],
+            )
+            self._db.execute(
+                "DELETE FROM personal_embeddings WHERE personal_id=? AND id NOT IN ("
+                " SELECT id FROM personal_embeddings WHERE personal_id=? ORDER BY id DESC LIMIT ?)",
+                (personal_id, personal_id, keep),
+            )
+            self._db.commit()
+
+    def personal_embeddings(self, personal_id: int) -> list[np.ndarray]:
+        rows = self._read("SELECT vec FROM personal_embeddings WHERE personal_id=? ORDER BY id", (personal_id,))
+        return [np.frombuffer(r[0], dtype=np.float32).copy() for r in rows]
+
+    def add_personal_sighting(self, personal_id: int, session_id: str, place: str, ts: float,
+                              side: str, distance: str) -> None:
+        self._write(
+            "INSERT INTO personal_sightings (personal_id, session_id, place, ts, side, distance)"
+            " VALUES (?,?,?,?,?,?)",
+            (personal_id, session_id, place, ts, side, distance),
+        )
+
+    def last_personal_sighting(self, name: str) -> Optional[PersonalSighting]:
+        rows = self._read(
+            "SELECT p.name, s.session_id, s.place, s.ts, s.side, s.distance"
+            " FROM personal_sightings s JOIN personal p ON p.id = s.personal_id"
+            " WHERE p.name=? ORDER BY s.ts DESC, s.id DESC LIMIT 1",
+            (name,),
+        )
+        return PersonalSighting(*rows[0]) if rows else None
+
+    def delete_personal(self, name: str) -> bool:
+        return self._write("DELETE FROM personal WHERE name=?", (name,)).rowcount > 0
+
     def delete_session(self, session_id: str) -> int:
         with self._lock:
+            self._db.execute("DELETE FROM personal_sightings WHERE session_id=?", (session_id,))
             removed = self._db.execute(
                 "DELETE FROM sightings WHERE session_id=?", (session_id,)
             ).rowcount
