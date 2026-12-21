@@ -25,8 +25,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from backend.config import DETECTION_CLASSES, DETECTION_CONFIDENCE
-from backend.pipeline.detector import Detector
 from backend.pipeline.detection_smoother import DetectionSmoother
+from backend.pipeline.detector import Detector
 
 
 def make_empty() -> np.ndarray:
@@ -124,7 +124,7 @@ def main() -> int:
     # Phase A: empty scene -> smoother must emit 0 in every frame
     a_smooth = smooth_counts[0:8]
     assert all(c == 0 for c in a_smooth), f"Phase A failed: {a_smooth}"
-    print(f"[PASS] Phase A (empty): all 8 frames emitted 0 detections")
+    print("[PASS] Phase A (empty): all 8 frames emitted 0 detections")
 
     # Phase B: real frame -> smoother must stabilise after frame 3 (3-of-5 hits)
     b_smooth_classes = smooth_classes[8:18]

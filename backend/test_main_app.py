@@ -39,6 +39,10 @@ def app_env(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "ensure_dirs", lambda: None)
     monkeypatch.setattr(main, "SESSIONS_DIR", tmp_path)
     monkeypatch.setattr(main, "_init_safety", lambda: None)
+    # Where ultralytics and the model are installed, startup would otherwise
+    # replace the test's detector with the real YOLO model.
+    monkeypatch.setattr(main, "_init_detector", lambda: None)
+    monkeypatch.setattr(main, "_start_speech_model_loader", lambda: None)
     monkeypatch.setattr(main, "VISUAL_SEARCH_ENABLED", False)
     for name in ("spatial_graph", "detector", "keyframe_index", "safety_monitor"):
         monkeypatch.setattr(registry, name, None)
@@ -252,3 +256,38 @@ def test_chroma_ready_is_false_without_visual_search(app_env) -> None:
     main, _ = app_env
     with TestClient(main.app) as client:
         assert client.get("/health").json()["chroma_ready"] is False
+
+
+def test_startup_deletes_sessions_past_the_retention_period(app_env, tmp_path, monkeypatch) -> None:
+    import json
+
+    main, _ = app_env
+    monkeypatch.setattr(main, "RETENTION_DAYS", 7.0)
+    ended = time.time() - 30 * 86_400
+    (tmp_path / "session_old0000").with_suffix(".json").write_text(json.dumps({
+        "session_id": "session_old0000", "location_name": "hall",
+        "started_at": ended - 60, "stopped_at": ended, "scenes": [],
+    }))
+    with TestClient(main.app) as client:
+        assert _wait_until(lambda: client.get("/v1/sessions").json()["sessions"] == [])
+
+
+class _BrokenGraph:
+    def __getattr__(self, name):
+        raise RuntimeError("disk on fire")
+
+
+def test_server_errors_keep_cors_headers_and_hide_details(app_env) -> None:
+    main, _ = app_env
+    with TestClient(main.app, raise_server_exceptions=False) as client:
+        graph = registry.spatial_graph
+        registry.spatial_graph = _BrokenGraph()
+        try:
+            res = client.get("/v1/sessions", headers={"Origin": "http://localhost:3000"})
+        finally:
+            registry.spatial_graph = graph
+    assert res.status_code == 500
+    # Without the header the browser reports a CORS error instead of the 500.
+    assert res.headers.get("access-control-allow-origin") == "http://localhost:3000"
+    assert "disk on fire" not in res.text
+    assert res.json()["detail"]

@@ -111,7 +111,7 @@ export function DetectionCanvas({ detections, frameShape, label }: Props) {
       ctx.lineWidth = 3
       ctx.strokeRect(rx, ry, rw, rh)
 
-      const text = d.class
+      const text = d.identity && d.identity_status === "confirmed" ? d.identity : d.class
       const padX = 6
       const labelH = 22
       const labelW = ctx.measureText(text).width + padX * 2

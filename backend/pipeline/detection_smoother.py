@@ -22,7 +22,6 @@ emitted dict has the same shape as :meth:`Detector.detect` output.
 from __future__ import annotations
 
 import logging
-import time
 from collections import deque
 from typing import Any, Optional
 

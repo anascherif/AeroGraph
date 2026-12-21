@@ -660,6 +660,10 @@ class QueryEngine:
                 "are rough):\n" + "\n".join(lines)
             )
 
+        identities = self._identity_context(session_id, now)
+        if identities:
+            parts.append(identities)
+
         if location_name:
             try:
                 result = self.diff_engine.compare_by_location(location_name, session_id)
@@ -684,6 +688,39 @@ class QueryEngine:
             parts.append(f"Current session started at {start}, location: {location}")
 
         return "\n\n".join(parts) if parts else "No spatial memory data available yet."
+
+    @staticmethod
+    def _identity_context(session_id: str, now: float) -> str:
+        """Objects of one kind told apart by appearance (pipeline.identity).
+        Only confirmed ones, and only kinds with more than one: a single
+        chair needs no number."""
+        from backend.pipeline import registry
+
+        worker = registry.identity_worker
+        if worker is None:
+            return ""
+        try:
+            confirmed = [i for i in worker.identities(session_id) if i.get("status") == "confirmed"]
+        except Exception:
+            logger.warning("Failed to read object identities", exc_info=True)
+            return ""
+        by_class: dict[str, list[dict[str, Any]]] = {}
+        for ident in confirmed:
+            by_class.setdefault(ident["class"], []).append(ident)
+        lines = []
+        for cls, items in by_class.items():
+            if len(items) < 2:
+                continue
+            lines.append(f"{len(items)} different {sp.pluralize(sp.spoken_name(cls))}, told apart by how they look:")
+            for ident in items:
+                x = ident.get("last_center", [0.5, 0.5])[0]
+                side = "on the left" if x < 1 / 3 else "on the right" if x > 2 / 3 else "ahead"
+                line = (f"- {ident['label']}: {side}, seen "
+                        f"{sp.seconds_label(now - ident['last_seen'])} ago")
+                if ident.get("seen_with"):
+                    line += f", near {', '.join(ident['seen_with'])}"
+                lines.append(line)
+        return "\n".join(lines)
 
     @staticmethod
     def context_line(obj: dict[str, Any], now: float) -> str:

@@ -36,10 +36,9 @@ def test_llm_client_uses_short_timeout(monkeypatch) -> None:
             captured.update(kwargs)
 
     monkeypatch.setattr(llm_client, "OpenAI", _FakeOpenAI)
-    monkeypatch.setattr(llm_client, "NVIDIA_API_KEY", "test-key")
-    monkeypatch.setattr(llm_client, "_client", None)
+    monkeypatch.setattr(llm_client, "_clients", {})
 
-    llm_client._get_client()
+    llm_client._client_for(llm_client._Provider("nvidia", "test-key", "https://x", "m"))
 
     assert captured["timeout"] == llm_client.LLM_TIMEOUT_S
     assert captured["timeout"] <= 30
@@ -49,9 +48,86 @@ def test_llm_client_uses_short_timeout(monkeypatch) -> None:
 
 def test_llm_ask_without_key_raises_runtime_error(monkeypatch) -> None:
     monkeypatch.setattr(llm_client, "NVIDIA_API_KEY", "")
-    monkeypatch.setattr(llm_client, "_client", None)
+    monkeypatch.setattr(llm_client, "GROQ_API_KEY", "")
     with pytest.raises(RuntimeError):
         llm_client.ask("where is my cup?")
+
+
+class _Refused(Exception):
+    def __init__(self, status: int) -> None:
+        super().__init__(f"Error code: {status}")
+        self.status_code = status
+
+
+def _fake_llm(monkeypatch, behaviour: dict) -> list[str]:
+    """Each provider name maps to an answer or to an exception to raise."""
+    import types
+
+    calls: list[str] = []
+
+    def client_for(provider):
+        def create(**kwargs):
+            calls.append(provider.name)
+            outcome = behaviour[provider.name]
+            if isinstance(outcome, Exception):
+                raise outcome
+            message = types.SimpleNamespace(content=outcome)
+            return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message)], usage=None)
+
+        return types.SimpleNamespace(chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=create)))
+
+    monkeypatch.setattr(llm_client, "_client_for", client_for)
+    monkeypatch.setattr(llm_client, "NVIDIA_API_KEY", "nv-key")
+    monkeypatch.setattr(llm_client, "GROQ_API_KEY", "gq-key")
+    monkeypatch.setattr(llm_client, "LLM_PROVIDER", "auto")
+    monkeypatch.setattr(llm_client, "_refused", {})
+    return calls
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 410])
+def test_llm_falls_back_to_groq_when_nvidia_refuses(monkeypatch, status) -> None:
+    calls = _fake_llm(monkeypatch, {"nvidia": _Refused(status), "groq": "Your cup is on your left."})
+    assert llm_client.ask("where is my cup?") == "Your cup is on your left."
+    assert calls == ["nvidia", "groq"]
+
+
+def test_a_refusing_provider_is_not_asked_again(monkeypatch) -> None:
+    calls = _fake_llm(monkeypatch, {"nvidia": _Refused(403), "groq": "Left."})
+    llm_client.ask("where is my cup?")
+    llm_client.ask("where is my bag?")
+    assert calls == ["nvidia", "groq", "groq"]
+
+
+def test_a_timeout_tries_the_next_provider_but_is_not_remembered(monkeypatch) -> None:
+    calls = _fake_llm(monkeypatch, {"nvidia": TimeoutError("slow"), "groq": "Left."})
+    llm_client.ask("where is my cup?")
+    llm_client.ask("where is my bag?")
+    assert calls == ["nvidia", "groq", "nvidia", "groq"]
+
+
+def test_llm_provider_setting_limits_the_choice(monkeypatch) -> None:
+    calls = _fake_llm(monkeypatch, {"nvidia": "from nvidia", "groq": "from groq"})
+    monkeypatch.setattr(llm_client, "LLM_PROVIDER", "groq")
+    assert llm_client.ask("hi") == "from groq"
+    assert calls == ["groq"]
+
+
+def test_groq_alone_is_enough(monkeypatch) -> None:
+    calls = _fake_llm(monkeypatch, {"groq": "Left."})
+    monkeypatch.setattr(llm_client, "NVIDIA_API_KEY", "")
+    assert llm_client.ask("where is my cup?") == "Left."
+    assert calls == ["groq"]
+
+
+def test_every_provider_failing_raises_a_plain_runtime_error(monkeypatch) -> None:
+    _fake_llm(monkeypatch, {"nvidia": _Refused(403), "groq": TimeoutError("slow")})
+    with pytest.raises(RuntimeError, match="did not answer"):
+        llm_client.ask("where is my cup?")
+
+
+def test_system_prompt_never_promises_a_clear_path() -> None:
+    prompt = llm_client._SYSTEM_PROMPT.lower()
+    assert "never say" in prompt and "safe" in prompt and "clear" in prompt
 
 
 def test_stt_without_any_backend_raises(monkeypatch) -> None:
@@ -99,7 +175,9 @@ def test_transcripts_and_answers_stay_out_of_info_logs(monkeypatch, caplog) -> N
             )
 
     fake = types.SimpleNamespace(chat=types.SimpleNamespace(completions=_Completions()))
-    monkeypatch.setattr(llm_client, "_get_client", lambda: fake)
+    monkeypatch.setattr(llm_client, "_client_for", lambda _provider: fake)
+    monkeypatch.setattr(llm_client, "LLM_PROVIDER", "nvidia")
+    monkeypatch.setattr(llm_client, "NVIDIA_API_KEY", "k")
 
     with caplog.at_level(logging.INFO):
         assert stt_engine.transcribe_audio_bytes(b"x") == "my keys are under the bed"
@@ -126,7 +204,9 @@ def test_llm_failure_log_is_redacted(monkeypatch, caplog) -> None:
             raise ValueError("401 for key nvapi-very-secret-123")
 
     fake = types.SimpleNamespace(chat=types.SimpleNamespace(completions=_Completions()))
-    monkeypatch.setattr(llm_client, "_get_client", lambda: fake)
+    monkeypatch.setattr(llm_client, "_client_for", lambda _provider: fake)
+    monkeypatch.setattr(llm_client, "LLM_PROVIDER", "nvidia")
+    monkeypatch.setattr(llm_client, "NVIDIA_API_KEY", "k")
     with caplog.at_level(logging.DEBUG), pytest.raises(RuntimeError):
         llm_client.ask("hi")
     assert "nvapi-very-secret-123" not in caplog.text

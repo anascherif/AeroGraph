@@ -114,7 +114,7 @@ class HazardAnnouncer:
                 track.announced_rank = len(sp.DISTANCE_BANDS)
 
         candidates: list[tuple[int, int, str, dict[str, Any]]] = []
-        for cls, (det, pos) in closest.items():
+        for cls, (_det, pos) in closest.items():
             track = self._tracks.setdefault(cls, _Track())
             track.last_seen = now
 

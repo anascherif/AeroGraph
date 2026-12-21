@@ -1,7 +1,10 @@
 """Speech-to-text for AeroGraph.
 
-Primary: Groq cloud Whisper (fast, free tier).
-Fallback: local faster-whisper (works offline but slower on CPU).
+Engines, in the order AEROGRAPH_STT_ENGINE sets:
+- Parakeet V3, the offline model Handy (github.com/cjpais/handy) uses, run
+  with onnx-asr: private, no internet, under a second for a question on CPU.
+- Groq cloud Whisper (fast, free tier, every language).
+- faster-whisper "base" (offline, slower and less accurate).
 
 ``language`` is an ISO 639-1 code such as ``"en"``; ``None`` lets Whisper
 detect the language (used for safety answers, which may not be English).
@@ -9,17 +12,25 @@ detect the language (used for safety answers, which may not be English).
 
 from __future__ import annotations
 
+import importlib.util
 import io
 import logging
-from typing import Optional
+import threading
+from typing import Callable, Optional
 
-from backend.config import GROQ_API_KEY, GROQ_STT_MODEL
+import numpy as np
+
+from backend.config import GROQ_API_KEY, GROQ_STT_MODEL, PARAKEET_MODEL, STT_ENGINE
 from backend.security import redact_secrets
 
 logger = logging.getLogger("aerograph.stt")
 
 _groq_client = None
 _local_model = None
+_parakeet_model = None
+_parakeet_lock = threading.Lock()
+
+SAMPLE_RATE = 16000
 
 # MIME subtype -> file extension Groq accepts. Browsers report things like
 # "audio/webm;codecs=opus" or "audio/x-m4a"; Groq picks the decoder from the
@@ -91,13 +102,89 @@ def _transcribe_local(audio_bytes: bytes, language: Optional[str]) -> str:
     return " ".join(seg.text.strip() for seg in segments).strip()
 
 
+def parakeet_installed() -> bool:
+    return importlib.util.find_spec("onnx_asr") is not None
+
+
+def decode_audio(audio_bytes: bytes) -> np.ndarray:
+    """Decode any browser recording (WebM/Opus, MP4/AAC, WAV) to 16 kHz mono float32."""
+    import av
+
+    out: list[np.ndarray] = []
+    with av.open(io.BytesIO(audio_bytes)) as container:
+        resampler = av.AudioResampler(format="flt", layout="mono", rate=SAMPLE_RATE)
+        for frame in container.decode(audio=0):
+            out.extend(f.to_ndarray().reshape(-1) for f in resampler.resample(frame))
+        out.extend(f.to_ndarray().reshape(-1) for f in resampler.resample(None))
+    if not out:
+        return np.zeros(0, dtype=np.float32)
+    return np.concatenate(out).astype(np.float32, copy=False)
+
+
+def _get_parakeet():
+    global _parakeet_model
+    with _parakeet_lock:
+        if _parakeet_model is None:
+            import onnx_asr
+
+            from backend.pipeline.hf_models import load_public_model
+
+            _parakeet_model = load_public_model(
+                lambda: onnx_asr.load_model(PARAKEET_MODEL, quantization="int8"),
+                "the Parakeet speech model",
+            )
+            logger.info("Offline speech model ready (%s)", PARAKEET_MODEL)
+        return _parakeet_model
+
+
+def preload() -> None:
+    """Load the offline model now (downloads ~660 MB the first time) so the
+    first question is not slow. Failures only mean Groq answers instead."""
+    if STT_ENGINE == "groq" or not parakeet_installed():
+        return
+    try:
+        _get_parakeet()
+    except Exception as exc:
+        logger.warning("Offline speech model not available: %s", redact_secrets(str(exc)))
+
+
+def _transcribe_parakeet(audio_bytes: bytes, language: Optional[str]) -> str:
+    samples = decode_audio(audio_bytes)
+    if len(samples) < SAMPLE_RATE // 10:
+        return ""
+    model = _get_parakeet()
+    # One ONNX session; concurrent calls would only fight over the CPU.
+    with _parakeet_lock:
+        return str(model.recognize(samples, sample_rate=SAMPLE_RATE)).strip()
+
+
+def _engines(language: Optional[str], mime_type: str) -> list[tuple[str, Callable[[], str]]]:
+    def parakeet(audio: bytes):
+        return lambda: _transcribe_parakeet(audio, language)
+
+    def groq(audio: bytes):
+        return lambda: _transcribe_groq(audio, mime_type, language)
+
+    def whisper(audio: bytes):
+        return lambda: _transcribe_local(audio, language)
+
+    order: list[tuple[str, Callable]] = []
+    offline = [("parakeet", parakeet)] if parakeet_installed() else []
+    cloud = [("groq", groq)] if GROQ_API_KEY and STT_ENGINE != "local" else []
+    if STT_ENGINE == "groq" or language is None:
+        order = cloud + offline
+    else:
+        order = offline + cloud
+    return order + [("faster-whisper", whisper)]
+
+
 def transcribe_audio_bytes(
     audio_bytes: bytes,
     *,
     mime_type: str = "audio/webm",
     language: Optional[str] = "en",
 ) -> str:
-    """Transcribe raw audio bytes. Tries Groq first, then the local model.
+    """Transcribe raw audio bytes with the first engine that works.
 
     ``language=None`` auto-detects the spoken language.
 
@@ -106,28 +193,19 @@ def transcribe_audio_bytes(
     Raises
     ------
     RuntimeError
-        If no speech-to-text backend could run at all (no Groq key or Groq
-        failed, and faster-whisper is missing or failed).
+        If no speech-to-text engine could run at all.
     """
-    groq_error: Exception | None = None
-    if GROQ_API_KEY:
+    errors: list[str] = []
+    for name, make in _engines(language, mime_type):
         try:
-            text = _transcribe_groq(audio_bytes, mime_type, language)
-            logger.debug("Groq STT: %r", text)
-            return text
+            text = make(audio_bytes)()
         except Exception as exc:
-            groq_error = exc
-            logger.warning(
-                "Groq STT failed (%s); trying the local model.", redact_secrets(str(exc))
-            )
-
-    try:
-        text = _transcribe_local(audio_bytes, language)
-    except Exception as exc:
-        logger.warning("Local STT failed: %s", redact_secrets(str(exc)))
-        reason = f"Groq: {groq_error}" if groq_error else "GROQ_API_KEY is not set"
-        raise RuntimeError(
-            f"Speech-to-text is unavailable ({reason}; local model: {exc})."
-        ) from exc
-    logger.debug("Local STT: %r", text)
-    return text
+            errors.append(f"{name}: {exc}")
+            logger.warning("%s speech-to-text failed (%s); trying the next engine.",
+                           name, redact_secrets(str(exc)))
+            continue
+        logger.debug("%s STT: %r", name, text)
+        return text
+    if not GROQ_API_KEY:
+        errors.append("GROQ_API_KEY is not set")
+    raise RuntimeError(f"Speech-to-text is unavailable ({'; '.join(errors)}).")

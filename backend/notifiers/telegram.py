@@ -29,7 +29,10 @@ from typing import Any
 
 from backend.config import TELEGRAM_BOT_TOKEN
 from backend.notifiers.base import (
-    AlertPayload, Contact, SendResult, filter_contacts_for_channel,
+    AlertPayload,
+    Contact,
+    SendResult,
+    filter_contacts_for_channel,
 )
 from backend.security import redact_secrets
 

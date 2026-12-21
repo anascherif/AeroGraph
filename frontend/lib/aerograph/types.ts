@@ -36,6 +36,12 @@ export interface SessionStop {
   stopped_at: number
 }
 
+export interface SessionDelete {
+  session_id: string
+  deleted: boolean
+  keyframes_removed: number
+}
+
 export interface SessionSummary {
   session_id: string
   location_name: string
@@ -207,6 +213,9 @@ export interface Detection {
   bbox: Bbox
   centroid?: Centroid
   confidence: number
+  /** "chair 2": which one of its kind (backend/pipeline/identity.py). */
+  identity?: string
+  identity_status?: "confirmed" | "provisional" | "ambiguous" | "excluded"
 }
 
 /** A spoken obstacle alert from the backend"s hazard announcer. */

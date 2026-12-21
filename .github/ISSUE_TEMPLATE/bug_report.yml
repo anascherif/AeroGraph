@@ -1,0 +1,56 @@
+name: Bug report
+description: Something doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Security problem, or something that could stop a
+        safety alert going out?** Don't file it here; follow SECURITY.md instead.
+        Please don't paste tokens, phone numbers or camera frames.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start a session called "kitchen"
+        2. Ask "where is my cup?"
+        3. ...
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part?
+      options:
+        - Obstacle alerts
+        - '"Where is...?" answers and questions'
+        - What changed since last time
+        - Safety check and alerts
+        - Dashboard
+        - Installation or Docker
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      placeholder: "0.3.0 or a commit hash"
+  - type: input
+    id: setup
+    attributes:
+      label: Setup
+      description: Operating system, how you run it (Docker or native), camera type, screen reader if any.
+      placeholder: "Ubuntu 24.04, Docker Compose, phone IP camera, NVDA"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Backend log
+      description: The lines around the problem. Check that they contain no secrets.
+      render: text

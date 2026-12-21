@@ -146,7 +146,7 @@ function StatusTab() {
   }
 
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
       <Card>
         <CardHeader>
           <div className="flex items-center justify-between gap-2">
@@ -251,7 +251,7 @@ function StatusTab() {
               className="w-full"
             >
               <CircleCheck className="size-4" aria-hidden />
-              I'm okay
+              I&apos;m okay
             </Button>
             <p className="min-h-5 text-sm text-muted-foreground">
               {message}
@@ -468,7 +468,7 @@ function ContactsTab() {
   }, [contacts, confirmingDelete, formId])
 
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
       <Card>
         <CardHeader>
           <CardHeading>Emergency contacts</CardHeading>

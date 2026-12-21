@@ -1,0 +1,3 @@
+# hono is pulled in through shadcn's MCP tooling; keep it on a patched release.
+overrides:
+  hono: 4.12.25

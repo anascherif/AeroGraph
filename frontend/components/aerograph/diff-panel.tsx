@@ -154,8 +154,14 @@ export function DiffPanel() {
     )
   }
 
+  // "Last visit" needs two visits to the place; say so before the press.
+  const onlyVisit =
+    mode === "location" &&
+    !!location &&
+    sessions.filter((x) => x.location_name === location).length < 2
+
   async function run() {
-    if (busy) return
+    if (busy || onlyVisit) return
     let request: () => Promise<DiffResponse>
     if (mode === "location") {
       if (!location || !current) return setError("Choose a place and a session to compare.")
@@ -269,7 +275,21 @@ export function DiffPanel() {
             </p>
           )}
 
-          <Button type="submit" size="lg" className="mt-5" disabled={busy} focusableWhenDisabled>
+          {onlyVisit && (
+            <p id="compare-only-visit" className="mt-4 text-base text-muted-foreground">
+              This is the only visit to {location} so far, so there is nothing earlier to
+              compare it with. Record another visit, or choose Live camera.
+            </p>
+          )}
+
+          <Button
+            type="submit"
+            size="lg"
+            className="mt-5"
+            disabled={busy || onlyVisit}
+            focusableWhenDisabled
+            aria-describedby={onlyVisit ? "compare-only-visit" : undefined}
+          >
             {busy ? (
               <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />
             ) : (

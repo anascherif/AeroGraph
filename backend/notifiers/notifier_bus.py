@@ -20,7 +20,10 @@ import logging
 from typing import Iterable
 
 from backend.notifiers.base import (
-    AlertPayload, Contact, Notifier, SendResult,
+    AlertPayload,
+    Contact,
+    Notifier,
+    SendResult,
 )
 from backend.notifiers.telegram import TelegramNotifier
 from backend.notifiers.twilio import TwilioNotifier
@@ -80,7 +83,7 @@ class NotifierBus:
             *(self._send_one(n, c, payload) for n, c in pairs)
         )
         out: dict[str, list[SendResult]] = {n.name: [] for n in self._notifiers}
-        for (notifier, _contact), items in zip(pairs, results):
+        for (notifier, _contact), items in zip(pairs, results, strict=False):
             out[notifier.name].extend(items)
         for name, items in out.items():
             sent = sum(1 for r in items if r.success and not r.skipped)

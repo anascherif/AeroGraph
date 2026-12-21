@@ -84,11 +84,17 @@ def diff_location(body: DiffLocationRequest) -> DiffResponse:
     diff = _get_diff()
     result = diff.compare_by_location(body.location_name, body.current_session_id)
     if result is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No previous session at '{body.location_name}' found, "
-                   f"or current session '{body.current_session_id}' does not exist.",
-        )
+        # The dashboard shows this text, and screen readers read it out:
+        # plain words, no session ids.
+        if diff.sg.get_manifest(body.current_session_id) is None:
+            detail = "That session no longer exists. Choose another one."
+        else:
+            detail = (
+                f"This is the only visit to {body.location_name} so far, so there is "
+                "nothing earlier to compare it with. Record another visit, or compare "
+                "with the live camera."
+            )
+        raise HTTPException(status_code=404, detail=detail)
     return DiffResponse(**result)
 
 

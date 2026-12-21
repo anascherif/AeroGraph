@@ -25,7 +25,6 @@ from pathlib import Path
 
 from backend.pipeline.spatial_graph import SpatialGraph
 
-
 # These are the keys that ``API_REFERENCE.md`` promises to front-end callers
 # for the ``GET /v1/session/{id}/objects`` endpoint. If you change this set,
 # you MUST update the example block in backend/API_REFERENCE.md too.

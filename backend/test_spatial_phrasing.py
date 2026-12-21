@@ -8,7 +8,6 @@ import pytest
 
 from backend.pipeline import spatial_phrasing as sp
 
-
 # --- names / grammar -------------------------------------------------------
 
 @pytest.mark.parametrize("noun,plural", [

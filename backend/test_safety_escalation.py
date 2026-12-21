@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import threading
+import time
 import types
 from pathlib import Path
 from typing import Any
@@ -264,6 +265,30 @@ def test_hung_bus_is_cut_off_by_the_monitor_and_spoken(tmp_path: Path, monkeypat
     gate.set()
     assert last_incident(store)["outcome"] == OUTCOME_ERROR
     assert any("Please call for help" in s for s in hooks.spoken)
+
+
+def test_send_without_server_loop_gives_up_at_its_limit(tmp_path: Path, monkeypatch) -> None:
+    from backend.pipeline import safety_monitor
+
+    release = threading.Event()
+
+    class ThreadBlockingBus:
+        max_duration_s = 0.1
+
+        async def send_all(self, contacts: list, payload: Any) -> dict:
+            await asyncio.to_thread(release.wait, 3.0)
+            return {}
+
+    monkeypatch.setattr(safety_monitor, "_SEND_MARGIN_S", 0.1)
+    sm, _, _ = make_monitor(tmp_path, ThreadBlockingBus())
+    t0 = time.monotonic()
+    try:
+        with pytest.raises((TimeoutError, asyncio.TimeoutError)):
+            sm._send([], None)
+        elapsed = time.monotonic() - t0
+    finally:
+        release.set()
+    assert elapsed < 1.5, f"_send waited {elapsed:.1f}s for a thread it had given up on"
 
 
 def test_worker_crash_is_spoken(tmp_path: Path, monkeypatch) -> None:

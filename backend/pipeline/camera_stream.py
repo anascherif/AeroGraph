@@ -365,6 +365,14 @@ class _LatestFrameReader(threading.Thread):
         return cap
 
 
+def _default_capture_factory(source: int | str) -> Callable[[int | str], Any]:
+    if str(source).strip().lower() == "phone":
+        from backend.pipeline import phone_camera
+
+        return lambda _src: phone_camera.phone_frames
+    return cv2.VideoCapture
+
+
 class CameraStream:
     """Shared camera + detection loop with a subscriber fan-out.
 
@@ -386,7 +394,7 @@ class CameraStream:
         ),
     ) -> None:
         self._source = source
-        self._capture_factory = capture_factory or cv2.VideoCapture
+        self._capture_factory = capture_factory or _default_capture_factory(source)
         self._fps_interval = 1.0 / fps if fps > 0 else 0.0
         self._reader_options = {
             "max_failures": max_read_failures,

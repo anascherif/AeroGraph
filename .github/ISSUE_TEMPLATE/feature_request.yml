@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest something that would make AeroGraph more useful.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you need to do?
+      description: Describe the situation and what is hard today. Who is it for (the wearer, family, a developer)?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could AeroGraph help?
+      description: Your idea, if you have one. What would the wearer hear?
+  - type: textarea
+    id: else
+    attributes:
+      label: Anything else?
+      description: Other tools you've tried, or constraints such as offline use.

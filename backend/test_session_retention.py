@@ -1,0 +1,200 @@
+"""Deleting a session and expiring old ones: the manifest on disk, the
+keyframe embeddings, the HTTP route and the retention job."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from backend.api.session import router
+from backend.pipeline import registry, retention
+from backend.pipeline.camera_stream import CameraStream
+from backend.pipeline.spatial_graph import SessionIsRecording, SpatialGraph
+from backend.test_camera_stream import FakeCapture
+
+DAY = 86_400.0
+
+
+def _stopped(sg: SpatialGraph, name: str = "kitchen") -> str:
+    sid = sg.start_session(name)["session_id"]
+    sg.stop_session(sid)
+    return sid
+
+
+def _age(sg: SpatialGraph, sid: str, days: float) -> None:
+    """Rewrite a stopped session as if it had ended ``days`` ago."""
+    manifest = sg.get_manifest(sid)
+    ended = time.time() - days * DAY
+    manifest["started_at"] = ended - 60
+    manifest["stopped_at"] = ended
+    with sg._lock:
+        _, version = sg._snapshot_locked(manifest)
+    sg._write(manifest, version)
+
+
+def test_delete_removes_a_stopped_session_everywhere(tmp_path: Path) -> None:
+    sg = SpatialGraph(sessions_dir=tmp_path)
+    keep = _stopped(sg, "hall")
+    sid = _stopped(sg)
+    sg.list_sessions()  # warm the summary cache
+
+    assert sg.delete_session(sid) is True
+
+    assert sg.get_manifest(sid) is None
+    assert [s["session_id"] for s in sg.list_sessions()] == [keep]
+    assert not (tmp_path / f"{sid}.json").exists()
+
+
+def test_delete_unknown_session_returns_false(tmp_path: Path) -> None:
+    sg = SpatialGraph(sessions_dir=tmp_path)
+    assert sg.delete_session("session_does_not_exist") is False
+
+
+def test_delete_never_builds_a_path_from_an_unsafe_id(tmp_path: Path) -> None:
+    sessions = tmp_path / "sessions"
+    victim = tmp_path / "victim.json"
+    victim.write_text("{}")
+    sg = SpatialGraph(sessions_dir=sessions)
+    assert sg.delete_session("../victim") is False
+    assert victim.exists()
+
+
+def test_delete_refuses_a_recording_session(tmp_path: Path) -> None:
+    sg = SpatialGraph(sessions_dir=tmp_path)
+    sid = sg.start_session("kitchen")["session_id"]
+    with pytest.raises(SessionIsRecording):
+        sg.delete_session(sid)
+    assert sg.is_active(sid)
+
+
+def test_expired_sessions_lists_only_stopped_sessions_past_the_cutoff(tmp_path: Path) -> None:
+    sg = SpatialGraph(sessions_dir=tmp_path)
+    old = _stopped(sg, "old")
+    _age(sg, old, days=40)
+    recent = _stopped(sg, "recent")
+    _age(sg, recent, days=2)
+    recording = sg.start_session("now")["session_id"]
+
+    expired = sg.expired_session_ids(older_than=time.time() - 30 * DAY)
+
+    assert expired == [old]
+    assert recording not in expired
+
+
+class FakeKeyframes:
+    def __init__(self) -> None:
+        self.deleted: list[str] = []
+
+    def delete_session(self, session_id: str) -> int:
+        self.deleted.append(session_id)
+        return 3
+
+
+def test_delete_session_data_also_drops_keyframes(tmp_path: Path, monkeypatch) -> None:
+    sg = SpatialGraph(sessions_dir=tmp_path)
+    kf = FakeKeyframes()
+    monkeypatch.setattr(registry, "spatial_graph", sg)
+    monkeypatch.setattr(registry, "keyframe_index", kf)
+    sid = _stopped(sg)
+
+    result = retention.delete_session_data(sid)
+
+    assert result == {"session_id": sid, "keyframes_removed": 3}
+    assert kf.deleted == [sid]
+    assert sg.get_manifest(sid) is None
+
+
+def test_delete_session_data_works_without_visual_search(tmp_path: Path, monkeypatch) -> None:
+    sg = SpatialGraph(sessions_dir=tmp_path)
+    monkeypatch.setattr(registry, "spatial_graph", sg)
+    monkeypatch.setattr(registry, "keyframe_index", None)
+    sid = _stopped(sg)
+    assert retention.delete_session_data(sid) == {"session_id": sid, "keyframes_removed": 0}
+
+
+def test_purge_expired_deletes_old_sessions_and_their_keyframes(tmp_path: Path, monkeypatch) -> None:
+    sg = SpatialGraph(sessions_dir=tmp_path)
+    kf = FakeKeyframes()
+    monkeypatch.setattr(registry, "spatial_graph", sg)
+    monkeypatch.setattr(registry, "keyframe_index", kf)
+    old = _stopped(sg, "old")
+    _age(sg, old, days=10)
+    recent = _stopped(sg, "recent")
+
+    assert retention.purge_expired(max_age_days=7) == [old]
+    assert kf.deleted == [old]
+    assert [s["session_id"] for s in sg.list_sessions()] == [recent]
+
+
+def test_purge_expired_is_off_when_retention_is_zero(tmp_path: Path, monkeypatch) -> None:
+    sg = SpatialGraph(sessions_dir=tmp_path)
+    monkeypatch.setattr(registry, "spatial_graph", sg)
+    monkeypatch.setattr(registry, "keyframe_index", None)
+    old = _stopped(sg)
+    _age(sg, old, days=400)
+    assert retention.purge_expired(max_age_days=0) == []
+    assert sg.get_manifest(old) is not None
+
+
+def test_keyframe_index_deletes_only_that_sessions_embeddings() -> None:
+    chromadb = pytest.importorskip("chromadb")
+    from backend.pipeline.keyframe_index import KeyframeIndex
+
+    collection = chromadb.EphemeralClient().get_or_create_collection(
+        f"kf_test_{time.time_ns()}", metadata={"hnsw:space": "cosine"}
+    )
+    for i, sid in enumerate(["session_a", "session_a", "session_b"]):
+        collection.add(ids=[f"kf_{i}"], embeddings=[[1.0, 0.0, float(i)]],
+                       metadatas=[{"session_id": sid}])
+    index = KeyframeIndex.__new__(KeyframeIndex)
+    index._collection = collection
+
+    assert index.delete_session("session_a") == 2
+    assert collection.get()["ids"] == ["kf_2"]
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    sg = SpatialGraph(sessions_dir=tmp_path)
+    monkeypatch.setattr(registry, "spatial_graph", sg)
+    monkeypatch.setattr(registry, "keyframe_index", None)
+    monkeypatch.setattr(
+        registry, "camera_stream", CameraStream(capture_factory=lambda _s: FakeCapture(), fps=0)
+    )
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as c:
+        yield c, sg
+    registry.camera_stream.shutdown()
+
+
+def test_delete_route_removes_a_stopped_session(client) -> None:
+    c, sg = client
+    sid = _stopped(sg)
+    r = c.delete(f"/v1/session/{sid}")
+    assert r.status_code == 200
+    assert r.json() == {"session_id": sid, "deleted": True, "keyframes_removed": 0}
+    assert c.get(f"/v1/session/{sid}/objects").status_code == 404
+
+
+def test_delete_route_answers_404_for_an_unknown_session(client) -> None:
+    c, _ = client
+    assert c.delete("/v1/session/session_missing").status_code == 404
+
+
+def test_delete_route_answers_409_while_recording(client) -> None:
+    c, _ = client
+    sid = c.post("/v1/session/start", json={"location_name": "kitchen"}).json()["session_id"]
+    r = c.delete(f"/v1/session/{sid}")
+    assert r.status_code == 409
+    assert "stop" in r.json()["detail"].lower()
+    c.post(f"/v1/session/{sid}/stop")
+
+
+def test_delete_route_rejects_unsafe_ids(client) -> None:
+    c, _ = client
+    assert c.delete("/v1/session/bad..id").status_code in (400, 422)

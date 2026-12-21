@@ -10,6 +10,7 @@ import { useSessions } from "@/lib/aerograph/hooks"
 import { useDashboardNav } from "@/lib/aerograph/nav-context"
 import { useSession } from "@/lib/aerograph/session-context"
 import { cn } from "@/lib/utils"
+import { DeleteSession } from "./delete-session"
 import { EmptyState } from "./empty-state"
 import { ObjectList } from "./object-list"
 import { ScenesTimeline } from "./scenes-timeline"
@@ -25,6 +26,16 @@ export function SessionsPanel() {
   )
   const selected = sorted.find((s) => s.session_id === selectedSessionId)
 
+  const onDeleted = (sessionId: string) => {
+    const index = sorted.findIndex((s) => s.session_id === sessionId)
+    const rest = sorted.filter((s) => s.session_id !== sessionId)
+    const next = rest[Math.min(index, rest.length - 1)]
+    setSelectedSessionId(next?.session_id ?? null)
+    void mutate({ sessions: rest }, { revalidate: true })
+    // The detail pane re-renders for the next session; land on its heading.
+    requestAnimationFrame(() => document.getElementById("history-title")?.focus())
+  }
+
   // Show the newest session rather than an empty detail pane.
   useEffect(() => {
     if (!selectedSessionId && sorted.length > 0) setSelectedSessionId(sorted[0].session_id)
@@ -32,7 +43,7 @@ export function SessionsPanel() {
 
   if (isLoading) {
     return (
-      <div className="grid gap-6 lg:grid-cols-[22rem_minmax(0,1fr)]" aria-busy="true" aria-label="Loading sessions">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[22rem_minmax(0,1fr)]" aria-busy="true" aria-label="Loading sessions">
         <div className="flex flex-col gap-2">
           {[0, 1, 2].map((i) => (
             <Skeleton key={i} className="h-24 w-full rounded-2xl" />
@@ -71,9 +82,13 @@ export function SessionsPanel() {
   }
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[22rem_minmax(0,1fr)]">
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-[22rem_minmax(0,1fr)]">
       <section aria-labelledby="history-title" className="flex flex-col gap-3">
-        <h3 id="history-title" className="flex items-center justify-between text-lg font-bold">
+        <h3
+          id="history-title"
+          tabIndex={-1}
+          className="flex items-center justify-between text-lg font-bold focus:outline-none"
+        >
           History
           <span className="text-sm font-normal text-muted-foreground">
             {sorted.length} session{sorted.length === 1 ? "" : "s"}
@@ -151,10 +166,18 @@ export function SessionsPanel() {
                     : "still recording"}
                 </p>
               </div>
-              <Button variant="outline" onClick={() => goTo("compare")}>
-                <GitCompareArrows aria-hidden />
-                What changed?
-              </Button>
+              <div className="flex flex-wrap items-start gap-2">
+                <Button variant="outline" onClick={() => goTo("compare")}>
+                  <GitCompareArrows aria-hidden />
+                  What changed?
+                </Button>
+                <DeleteSession
+                  key={selected.session_id}
+                  session={selected}
+                  recording={active?.sessionId === selected.session_id || selected.stopped_at == null}
+                  onDeleted={onDeleted}
+                />
+              </div>
             </div>
 
             <Tabs defaultValue="objects">

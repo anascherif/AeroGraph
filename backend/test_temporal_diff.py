@@ -8,10 +8,9 @@ Verifies:
 
 from __future__ import annotations
 
-import math
+import pathlib
 import shutil
 import tempfile
-import pathlib
 import time
 
 from backend.pipeline.spatial_graph import SpatialGraph

@@ -134,7 +134,7 @@ If you want the screen recording to look cleaner (no Game Bar widget visible in 
 On a second monitor, tablet, or phone (propped where the tripod phone *can't* see it), open:
 
 ```
-docs/demo-script.html
+docs/hackathon/demo-script.html
 ```
 
 Arrow keys or swipe scroll it. Font is sized large enough to glance-read from 2–3 feet away.
@@ -182,7 +182,7 @@ Follow the teleprompter. Key principles:
    - `demo-raw/chest-cam.mp4`
    - `demo-raw/tripod-phone.mov` (or `.mp4`)
    - `demo-raw/screen-record.mp4`
-6. **Open `docs/demo-edit-cutlist.md`** and follow it.
+6. **Open `docs/hackathon/demo-edit-cutlist.md`** and follow it.
 
 ---
 

@@ -100,6 +100,10 @@ _PERSIST_INTERVAL_S = 5.0
 #   }
 
 
+class SessionIsRecording(RuntimeError):
+    """Raised when deleting a session that is still recording."""
+
+
 class SpatialGraph:
     """Per-session spatial memory backed by JSON manifest files.
 
@@ -192,6 +196,42 @@ class SpatialGraph:
         if stopped:
             logger.info("Stopped %d recording session(s) at shutdown", len(stopped))
         return stopped
+
+    def delete_session(self, session_id: str) -> bool:
+        """Delete a stopped session's manifest from disk.
+
+        Returns ``False`` if there is no such session. Raises
+        :class:`SessionIsRecording` if it is still recording: stop it first.
+        """
+        if not is_safe_id(session_id):
+            return False
+        path = self.sessions_dir / f"{session_id}.json"
+        with self._lock:
+            if session_id in self._active:
+                raise SessionIsRecording(session_id)
+            with self._writer_cond:
+                self._pending_writes.pop(session_id, None)
+            # Taking the write lock waits out a save already in progress, so
+            # it cannot recreate the file after it is removed.
+            with self._write_lock:
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    return False
+            self._summary_cache.pop(session_id, None)
+            self._last_persist.pop(session_id, None)
+        logger.info("Session deleted: %s", session_id)
+        return True
+
+    def expired_session_ids(self, older_than: float) -> list[str]:
+        """Stopped sessions that ended before ``older_than`` (epoch seconds)."""
+        return [
+            s["session_id"]
+            for s in self.list_sessions()
+            if s["stopped_at"] is not None
+            and s["stopped_at"] < older_than
+            and not self.is_active(s["session_id"])
+        ]
 
     def close_abandoned_sessions(self) -> list[str]:
         """Close sessions on disk that a previous run left recording.

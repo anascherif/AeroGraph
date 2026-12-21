@@ -235,6 +235,28 @@ List every known session across all locations, newest `started_at` first.
 
 ---
 
+### `DELETE /v1/session/{session_id}`
+
+Delete a stopped session: its manifest on disk and, when visual search is
+loaded, every keyframe embedding it added to ChromaDB. This cannot be undone.
+
+**Response 200:**
+```json
+{ "session_id": "session_a1b2c3d4e5f6", "deleted": true, "keyframes_removed": 14 }
+```
+
+| Status | When |
+|--------|------|
+| 400 | `session_id` is not a valid id |
+| 404 | No such session |
+| 409 | The session is still recording; stop it first |
+
+Sessions can also expire on their own: with `AEROGRAPH_RETENTION_DAYS` set,
+stopped sessions that ended longer ago than that are deleted the same way at
+startup and then once an hour.
+
+---
+
 ## 3. Temporal Diff
 
 Endpoints under `/v1/diff`. Compare two sessions and surface changes.
@@ -757,6 +779,7 @@ See `.env.example` for every variable with comments. The main ones:
 | `AEROGRAPH_VISUAL_SEARCH` | `1` | `0` skips loading CLIP + ChromaDB |
 | `AEROGRAPH_LLM_TIMEOUT_S` | `10` | Seconds to wait for the LLM before answering from memory |
 | `AEROGRAPH_STREAM_FPS` | `8` | Target detection rate |
+| `AEROGRAPH_RETENTION_DAYS` | `0` | Delete stopped sessions (and their keyframes) older than this many days; `0` keeps everything |
 | `TELEGRAM_BOT_TOKEN`, `WHATSAPP_BRIDGE_URL`, `WHATSAPP_BRIDGE_SECRET`, `TWILIO_*` | empty | Alert channels, see [Alert fan-out](#alert-fan-out) |
 
 ---

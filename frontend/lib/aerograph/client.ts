@@ -9,6 +9,7 @@ import type {
   ScenesResponse,
   SessionsResponse,
   SessionStart,
+  SessionDelete,
   SessionStop,
   VisualSearchResponse,
   VoiceQueryResponse,
@@ -173,6 +174,9 @@ export const stopSession = (sessionId: string) =>
     method: "POST",
     body: "{}",
   })
+
+export const deleteSession = (sessionId: string) =>
+  request<SessionDelete>(`/v1/session/${encodeURIComponent(sessionId)}`, { method: "DELETE" })
 
 export const getSessionObjects = (sessionId: string) =>
   request<ObjectsResponse>(`/v1/session/${encodeURIComponent(sessionId)}/objects`)

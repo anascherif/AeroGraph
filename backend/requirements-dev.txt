@@ -1,0 +1,18 @@
+# What the test suite and linters need. The suite fakes the camera, the
+# detector and the model clients, so torch, ultralytics, open_clip and
+# chromadb are not required (tests that need them are skipped).
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+websockets==15.0.1
+python-multipart==0.0.29
+python-dotenv==1.0.1
+pydantic==2.10.4
+opencv-python-headless==4.10.0.84
+numpy==1.26.4
+httpx==0.28.1
+pillow==11.0.0
+openai==1.58.1
+groq==1.1.2
+
+pytest==9.1.1
+ruff==0.8.6

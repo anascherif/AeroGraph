@@ -1,0 +1,47 @@
+# Self-hosted AeroGraph: backend on :8000, dashboard on :3000.
+#
+#   cp .env.example .env     # set AEROGRAPH_AUTH_TOKEN and CAMERA_SOURCE
+#   docker compose up --build
+#
+# Ports are published on 127.0.0.1 only. To use the dashboard from a phone on
+# your Wi-Fi, change both to "0.0.0.0:..." (or remove the address), set
+# AEROGRAPH_AUTH_TOKEN, add the dashboard's address to AEROGRAPH_CORS_ORIGINS
+# and rebuild the dashboard with AEROGRAPH_PUBLIC_API set to the backend's
+# LAN address. See docs/deployment.md.
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    env_file: .env
+    environment:
+      DATA_DIR: data
+      MODELS_DIR: backend/models
+      # Containers have no speaker; the dashboard reads prompts aloud.
+      AEROGRAPH_SERVER_SPEECH: "0"
+      AEROGRAPH_SAFETY_SERVER_SPEECH: "0"
+    volumes:
+      - aerograph-data:/app/data
+      - aerograph-models:/app/backend/models
+    ports:
+      - "127.0.0.1:8000:8000"
+    # A USB webcam on Linux: uncomment and set CAMERA_SOURCE=0.
+    # devices:
+    #   - /dev/video0:/dev/video0
+    restart: unless-stopped
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: docker/dashboard.Dockerfile
+      args:
+        NEXT_PUBLIC_AEROGRAPH_API: ${AEROGRAPH_PUBLIC_API:-http://localhost:8000}
+    depends_on:
+      - backend
+    ports:
+      - "127.0.0.1:3000:3000"
+    restart: unless-stopped
+
+volumes:
+  aerograph-data:
+  aerograph-models:

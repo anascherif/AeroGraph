@@ -1,0 +1,12 @@
+{
+  "name": "aerograph-pitch-deck",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Generator for the hackathon pitch deck (docs/hackathon/pitch-deck.pptx). Not part of the application.",
+  "scripts": {
+    "build:deck": "node build_pitch_deck.js"
+  },
+  "devDependencies": {
+    "pptxgenjs": "^3.12.0"
+  }
+}

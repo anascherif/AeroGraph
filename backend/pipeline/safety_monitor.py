@@ -322,7 +322,7 @@ class SafetyMonitor:
             last_incident_id = self._last_incident_id
             follow_up = self._follow_up_view_locked(ts)
             window_start = ts - SAFETY_MOTION_HISTORY_S
-            recent = [m for m, t in zip(self._motion_samples, self._ts_samples) if t >= window_start]
+            recent = [m for m, t in zip(self._motion_samples, self._ts_samples, strict=False) if t >= window_start]
         candidate_since = self._candidate_since
         confirming = state is SafetyState.CONFIRMING and started is not None
         return {
@@ -475,7 +475,7 @@ class SafetyMonitor:
             window_start = ts - SAFETY_MOTION_HISTORY_S
             was_moving = any(
                 m > SAFETY_WAS_MOVING_THRESHOLD
-                for m, t in zip(self._motion_samples, self._ts_samples)
+                for m, t in zip(self._motion_samples, self._ts_samples, strict=False)
                 if t >= window_start
             )
         if not was_moving:
@@ -689,7 +689,10 @@ class SafetyMonitor:
         channels: dict[str, dict] = {}
         try:
             from backend.notifiers.base import (
-                ALERT_KIND_ALL_CLEAR, AlertPayload, delivered_count, summarize_results,
+                ALERT_KIND_ALL_CLEAR,
+                AlertPayload,
+                delivered_count,
+                summarize_results,
             )
 
             wanted = set(contact_ids)
@@ -861,8 +864,13 @@ class SafetyMonitor:
         final_speech = _ERROR_SPEECH
         try:
             from backend.notifiers.base import (
-                ALERT_KIND_DISTRESS, ALERT_KIND_NO_RESPONSE, AlertPayload,
-                delivered_contact_ids, delivered_count, summarize_results, timed_out_count,
+                ALERT_KIND_DISTRESS,
+                ALERT_KIND_NO_RESPONSE,
+                AlertPayload,
+                delivered_contact_ids,
+                delivered_count,
+                summarize_results,
+                timed_out_count,
             )
 
             contacts = self._load_contacts()
@@ -972,7 +980,15 @@ class SafetyMonitor:
             except Exception:
                 future.cancel()
                 raise
-        return asyncio.run(asyncio.wait_for(coro, timeout=timeout))
+        # Not asyncio.run: its shutdown waits for executor threads, so a send
+        # blocked in a thread would hold the wearer's outcome past the limit.
+        # loop.close() shuts the executor down without waiting.
+        private_loop = asyncio.new_event_loop()
+        try:
+            return private_loop.run_until_complete(asyncio.wait_for(coro, timeout=timeout))
+        finally:
+            private_loop.run_until_complete(private_loop.shutdown_asyncgens())
+            private_loop.close()
 
     def _cancel(
         self,

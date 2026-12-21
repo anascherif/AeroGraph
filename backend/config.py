@@ -32,9 +32,21 @@ NVIDIA_MODEL: str = os.getenv("NVIDIA_MODEL", "glm-5.1")
 LLM_TIMEOUT_S: float = float(os.getenv("AEROGRAPH_LLM_TIMEOUT_S", "10"))
 LLM_MAX_RETRIES: int = int(os.getenv("AEROGRAPH_LLM_MAX_RETRIES", "1"))
 
-# --- Groq (Speech-to-Text) ---
+# --- Groq (speech-to-text, and the language model when NVIDIA is not usable) ---
 GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
 GROQ_STT_MODEL: str = os.getenv("GROQ_STT_MODEL", "whisper-large-v3-turbo")
+GROQ_BASE_URL: str = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
+GROQ_LLM_MODEL: str = os.getenv("GROQ_LLM_MODEL", "openai/gpt-oss-120b")
+
+# Speech-to-text order. "auto": Handy's offline Parakeet V3 model, then Groq,
+# then faster-whisper ("Are you okay?" answers, which can be Arabic, try Groq
+# first). "groq": Groq first. "local": never send audio to the cloud.
+STT_ENGINE: str = os.getenv("AEROGRAPH_STT_ENGINE", "auto").strip().lower() or "auto"
+PARAKEET_MODEL: str = os.getenv("AEROGRAPH_PARAKEET_MODEL", "nemo-parakeet-tdt-0.6b-v3")
+
+# "auto" asks NVIDIA, then Groq, with whichever keys are set; "nvidia" or
+# "groq" uses only that one.
+LLM_PROVIDER: str = os.getenv("AEROGRAPH_LLM_PROVIDER", "auto").strip().lower() or "auto"
 
 # --- Camera ---
 # "0" for default webcam, or an HTTP URL for an IP-camera app
@@ -61,6 +73,10 @@ CAMERA_REOPEN_BACKOFF_MAX_S: float = 8.0
 # --- Paths ---
 DATA_DIR: Path = PROJECT_ROOT / os.getenv("DATA_DIR", "data")
 MODELS_DIR: Path = PROJECT_ROOT / os.getenv("MODELS_DIR", "backend/models")
+# The exported dashboard (frontend/out after `pnpm build:static`), served by
+# the backend at "/" so a phone reaches page and API at one HTTPS address.
+_dashboard_dir = os.getenv("AEROGRAPH_DASHBOARD_DIR", "").strip()
+DASHBOARD_DIR: Path | None = (PROJECT_ROOT / _dashboard_dir) if _dashboard_dir else None
 # Follows DATA_DIR unless set explicitly, so one variable moves all data.
 CHROMA_PATH: Path = PROJECT_ROOT / os.getenv("CHROMA_PATH", str(DATA_DIR / "chroma"))
 SAFETY_DIR: Path = DATA_DIR / "safety"
@@ -165,6 +181,12 @@ VISUAL_SEARCH_ENABLED: bool = os.getenv("AEROGRAPH_VISUAL_SEARCH", "1").strip().
     "0", "false", "no", "off",
 )
 
+# Object identities ("chair 1", "chair 2"), after REMIND; uses the CLIP model
+# visual search loads, about one frame a second. Set to 0 to save CPU.
+REID_ENABLED: bool = os.getenv("AEROGRAPH_REID", "1").strip().lower() not in ("0", "false", "no", "off")
+REID_INTERVAL_S: float = float(os.getenv("AEROGRAPH_REID_INTERVAL_S", "1.0"))
+REID_NEW_THRESHOLD: float = float(os.getenv("AEROGRAPH_REID_NEW_THRESHOLD", "0.80"))
+
 # --- Live stream settings ---
 
 # Target frame rate for the detection loop.  On CPU-only with YOLO11n @
@@ -247,6 +269,10 @@ SERVER_SPEECH: bool = os.getenv("AEROGRAPH_SERVER_SPEECH", "0").strip().lower() 
 
 # Where per-session manifests are persisted (one JSON file per session).
 SESSIONS_DIR: Path = DATA_DIR / "sessions"
+# Stopped sessions older than this many days are deleted, with their visual
+# search keyframes. 0 keeps everything.
+RETENTION_DAYS: float = float(os.getenv("AEROGRAPH_RETENTION_DAYS", "0"))
+RETENTION_CHECK_INTERVAL_S: float = 3600.0
 
 # Time window (seconds) used to group detections into "scenes".
 # Detections closer together than this in time are assumed to come from

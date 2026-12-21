@@ -47,7 +47,6 @@ from backend.pipeline.safety_monitor import (
     Response,
     SafetyMonitor,
     SafetyState,
-    classify_response,
 )
 from backend.pipeline.safety_store import MAX_INCIDENTS, SafetyStore
 

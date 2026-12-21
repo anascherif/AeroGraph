@@ -193,7 +193,7 @@ export function LivePanel({ visible }: { visible: boolean }) {
   const [fh, fw] = frameShape
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
       <section aria-labelledby="live-view-title" className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 id="live-view-title" className="sr-only">
@@ -311,6 +311,8 @@ export function LivePanel({ visible }: { visible: boolean }) {
             </StreamProblem>
           ) : showCamera ? (
             frame?.frame_b64 ? (
+              // A new base64 frame arrives several times a second; next/image has nothing to optimise.
+              // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={`data:image/jpeg;base64,${frame.frame_b64}`}
                 alt={describeScene(groups)}

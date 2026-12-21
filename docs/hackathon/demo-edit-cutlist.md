@@ -268,7 +268,7 @@ Very low-volume ambient pad underneath the whole track. Pick something sparse â€
 
 Once you have the YouTube link, two small updates:
 
-### Pitch deck (`docs/pitch-deck.html`)
+### Pitch deck (`docs/hackathon/pitch-deck.html`)
 
 Open slide 12 (the "Thank you" closing). Find this line:
 

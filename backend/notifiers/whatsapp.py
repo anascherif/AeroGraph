@@ -25,7 +25,10 @@ import httpx
 
 from backend import config
 from backend.notifiers.base import (
-    AlertPayload, Contact, SendResult, filter_contacts_for_channel,
+    AlertPayload,
+    Contact,
+    SendResult,
+    filter_contacts_for_channel,
 )
 from backend.security import check_outbound_url, redact_secrets
 

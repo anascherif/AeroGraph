@@ -2,7 +2,7 @@ const PptxGenJS = require("pptxgenjs");
 const fs = require("fs");
 const path = require("path");
 
-// ── Palette (matches docs/header-banner.svg) ──────────────────────────
+// ── Palette (matches docs/header-banner.svg in the repo root) ──────────────────────────
 const C = {
   navy: "0A1628",
   navyMid: "1E3A5F",
@@ -437,7 +437,7 @@ function build() {
   }
 
   // ── Write file ──────────────────────────────────────────────────────
-  const outPath = path.join(__dirname, "..", "docs", "pitch-deck.pptx");
+  const outPath = path.join(__dirname, "pitch-deck.pptx");
   deck.writeFile({ fileName: outPath }).then(() => {
     console.log("Written:", outPath, `(${(fs.statSync(outPath).size / 1024).toFixed(0)} KB)`);
   }).catch((err) => {

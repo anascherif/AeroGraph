@@ -14,8 +14,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
-
+from typing import Protocol, runtime_checkable
 
 # Why the alert went out. Drives the wording family members see.
 ALERT_KIND_NO_RESPONSE = "no_response"   # signals fired and nobody answered

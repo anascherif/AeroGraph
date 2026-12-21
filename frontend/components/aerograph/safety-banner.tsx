@@ -225,7 +225,7 @@ function ConfirmingBanner() {
               </h2>
               <p className="text-base">
                 {isTest ? "This is a test of the safety check. " : "A possible fall was detected. "}
-                Say “I'm okay” or press the button (Alt+O). If there is no answer, your
+                Say “I&apos;m okay” or press the button (Alt+O). If there is no answer, your
                 emergency contacts will be alerted.
               </p>
             </div>
@@ -264,7 +264,7 @@ function ConfirmingBanner() {
             ) : (
               <CircleCheck className="size-8" aria-hidden />
             )}
-            I'm okay
+            I&apos;m okay
           </Button>
           {voice?.voiceSupported && (
             <Button
@@ -391,7 +391,7 @@ function OutcomeBanner({
                 ) : (
                   <Send className="size-4" aria-hidden />
                 )}
-                Tell my contacts I'm okay
+                Tell my contacts I&apos;m okay
               </Button>
               <p role="status" className="text-sm">
                 {followUpState === "sending"

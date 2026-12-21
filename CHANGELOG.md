@@ -1,0 +1,103 @@
+# Changelog
+
+All notable changes are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+- Phone mode (`python scripts/phone_mode.py`, `docs/phone.md`): an Android
+  phone's browser is the camera, microphone and speaker, with a walking
+  screen of four large controls, spoken status, vibration for close
+  obstacles and the screen kept on. The laptop serves page and API at one
+  HTTPS address with its own certificate and a pairing QR code.
+- `CAMERA_SOURCE=phone` and `WS /v1/camera/push`: frames pushed by the phone
+  feed the normal detection loop.
+- Offline speech-to-text with Parakeet V3, the model Handy uses, via
+  onnx-asr (`AEROGRAPH_STT_ENGINE`). Groq and faster-whisper remain fallbacks.
+- Object identities after REMIND: "chair 1" and "chair 2" told apart by
+  appearance and the objects around them, recognised when they come back,
+  and "not sure yet" instead of a guess. People are never identified.
+- Groq as the language model when NVIDIA refuses (`AEROGRAPH_LLM_PROVIDER`,
+  `GROQ_LLM_MODEL`); a refusing provider is skipped until restart.
+- `AEROGRAPH_DASHBOARD_DIR` and `pnpm build:static`: the backend can serve
+  the dashboard itself.
+
+### Fixed
+- Answers no longer say a path is safe or clear: memory can be out of date.
+- Public models (CLIP, Parakeet) failed to download when an invalid Hugging
+  Face token was saved on the computer; they now download without it.
+- Compare showed a raw error with a session id for a place visited once; it
+  now says it is the only visit, before the button is pressed.
+- The Safety tab kept showing "No active session" after a walk started.
+- Server errors reached the browser as CORS failures; they are now plain
+  JSON 500s with CORS headers.
+- ChromaDB's anonymous telemetry is turned off, and its "Failed to send
+  telemetry event" errors no longer fill the log.
+
+## [0.3.0] - Open-source release
+
+### Added
+- Delete a session from the dashboard's Sessions tab, or with
+  `DELETE /v1/session/{id}`. This removes its manifest and its visual search
+  keyframes; recording sessions must be stopped first.
+- `AEROGRAPH_RETENTION_DAYS`: stopped sessions older than this are deleted
+  automatically at startup and then once an hour. Off by default.
+- The dashboard can be installed on a phone's home screen (web app manifest).
+- Docker images for the backend and dashboard, and `docker-compose.yml` for a
+  self-hosted install.
+- CI on every pull request: ruff and pytest on Python 3.10 and 3.12; ESLint,
+  typecheck, tests and a production build for the dashboard; a syntax check of
+  the WhatsApp bridge; and both Docker images built.
+- `LICENSE` (MIT), `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`,
+  issue and pull request templates, Dependabot, and docs for architecture,
+  deployment and the roadmap.
+- `backend/requirements-dev.txt`: what tests and linters need, without torch.
+
+### Fixed
+- A safety alert sent without the server's event loop could wait for a hung
+  notifier thread long after its time limit, delaying the "please call for
+  help" message to the wearer.
+- The pnpm override pinning `hono` to a patched release was ignored by pnpm 11;
+  it now lives in `frontend/pnpm-workspace.yaml`.
+- Startup tests no longer load the real YOLO model when it is installed.
+- On phones, the Live tab was wider than the screen and scrolled sideways; the
+  dashboard's two-column panels now shrink to fit.
+
+### Changed
+- Hackathon material (pitch deck, demo script, Devpost story) moved to
+  `docs/hackathon/`, with the deck tooling's `package.json`.
+- The dashboard needs Node.js 22.6 or later.
+
+## [0.2.0] - 2026-12-21
+
+The reliability, accessibility and safety upgrade
+([#1](https://github.com/anascherif/AeroGraph/pull/1)).
+
+### Added
+- Clock-direction answers ("at 2 o'clock, within reach, seen 40 s ago") from a
+  local memory fast path, with the language model as a fallback.
+- Spoken obstacle alerts while walking, and a hazards-first summary of what
+  changed since the last visit.
+- A safety banner on every tab, push-to-talk from every tab, and a speech queue
+  that never talks over a safety check.
+- Token auth on every route and WebSocket, cross-origin and DNS-rebinding
+  guards, and request size limits.
+
+### Fixed
+- "I'm not okay" no longer cancels an alert: answers are judged against a
+  closed vocabulary in English, French and Tunisian Arabic.
+- The backend starts without torch, ultralytics or chromadb and reports what
+  is missing.
+
+## [0.1.0] - 2026-08-05
+
+The prototype built for the Assistive Innovation Challenge 2026: object
+detection, per-session spatial memory, temporal diffs, voice questions, and a
+body-cam safety monitor with Telegram, WhatsApp and Twilio alerts.
+
+[Unreleased]: https://github.com/anascherif/AeroGraph/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/anascherif/AeroGraph/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/anascherif/AeroGraph/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/anascherif/AeroGraph/releases/tag/v0.1.0

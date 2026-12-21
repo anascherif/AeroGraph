@@ -1,14 +1,22 @@
 "use client"
 
 import { useSyncExternalStore } from "react"
+import { hashWithoutToken, tokenFromHash } from "./link-token"
 
 // Where the dashboard finds the AeroGraph backend. Defaults to the build-time
 // env var or localhost, and can be overridden at runtime (persisted in
 // localStorage) so the UI can point at a laptop on the LAN without a rebuild.
 
-const DEFAULT_BASE =
-  process.env.NEXT_PUBLIC_AEROGRAPH_API?.replace(/\/$/, "") ||
-  "http://localhost:8000"
+const BUILD_BASE = process.env.NEXT_PUBLIC_AEROGRAPH_API?.replace(/\/$/, "") || ""
+
+// "same-origin": the backend serves this page (`pnpm build:static`), so the
+// API is wherever the page came from, a LAN address included.
+function defaultBase(): string {
+  if (BUILD_BASE === "same-origin") {
+    return typeof window === "undefined" ? "" : window.location.origin
+  }
+  return BUILD_BASE || "http://localhost:8000"
+}
 
 const BASE_KEY = "aerograph:base-url"
 const TOKEN_KEY = "aerograph:auth-token"
@@ -38,11 +46,11 @@ function writeStorage(key: string, value: string | null) {
 }
 
 export function getDefaultBase(): string {
-  return DEFAULT_BASE
+  return defaultBase()
 }
 
 export function getApiBase(): string {
-  return (readStorage(BASE_KEY) || DEFAULT_BASE).replace(/\/$/, "")
+  return (readStorage(BASE_KEY) || defaultBase()).replace(/\/$/, "")
 }
 
 export function setApiBase(url: string) {
@@ -64,6 +72,21 @@ export function setAuthToken(token: string) {
   if (typeof window === "undefined") return
   writeStorage(TOKEN_KEY, token.trim() || null)
   window.dispatchEvent(new Event(AUTH_TOKEN_CHANGED_EVENT))
+}
+
+/**
+ * Keep the access token from a pairing link (`#token=...`) and take it out
+ * of the address bar, so it is not bookmarked or shown on screen.
+ */
+export function adoptLinkToken() {
+  if (typeof window === "undefined") return
+  const token = tokenFromHash(window.location.hash)
+  if (!token) return
+  if (isValidAccessToken(token)) setAuthToken(token)
+  const { pathname, search } = window.location
+  // Keep the router's history state: without it Next treats this as a
+  // navigation it did not make.
+  window.history.replaceState(window.history.state, "", `${pathname}${search}${hashWithoutToken(window.location.hash)}`)
 }
 
 /** Build a WebSocket URL for `path` (e.g. "/v1/session/x/stream"). */
@@ -137,7 +160,7 @@ function getConfigSnapshot(): string {
 }
 
 function getServerSnapshot(): string {
-  return `${DEFAULT_BASE}\n`
+  return `${defaultBase()}\n`
 }
 
 /**

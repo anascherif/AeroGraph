@@ -117,11 +117,11 @@ def test_smoother_handles_interleaved_classes() -> None:
     sm = DetectionSmoother(window=5, min_hits=3, cooldown_s=1.5)
     t = 5000.0
     # 5 frames: chair in 0,2,4 ; couch in 1,3 (and 5).
-    out4 = sm.smooth([_det("chair")], t); t += 0.125
-    out5 = sm.smooth([_det("couch")], t); t += 0.125
-    out6 = sm.smooth([_det("chair")], t); t += 0.125
-    out7 = sm.smooth([_det("couch")], t); t += 0.125
-    out8 = sm.smooth([_det("chair")], t); t += 0.125
+    for cls in ("chair", "couch", "chair", "couch"):
+        sm.smooth([_det(cls)], t)
+        t += 0.125
+    out8 = sm.smooth([_det("chair")], t)
+    t += 0.125
     out9 = sm.smooth([_det("couch")], t)
 
     # chair seen on frames 0,2,4,6,8 — 5 hits so should be emitting by frame 8.

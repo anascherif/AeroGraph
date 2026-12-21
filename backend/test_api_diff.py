@@ -109,6 +109,30 @@ def test_location_includes_spoken(diff_api) -> None:
     assert "Careful, a bottle is new" in res.json()["spoken"]
 
 
+def test_location_with_only_one_visit_says_so_without_ids(diff_api) -> None:
+    client, sg, _ = diff_api
+    only = sg.start_session("garage")["session_id"]
+    _feed(sg, only, [_det("chair", 150, 300)], time.time())
+    sg.stop_session(only)
+    res = client.post("/v1/diff/location",
+                      json={"location_name": "garage", "current_session_id": only})
+    assert res.status_code == 404
+    detail = res.json()["detail"]
+    assert "only visit to garage" in detail
+    assert only not in detail
+
+
+def test_location_with_a_missing_session_says_so_without_ids(diff_api) -> None:
+    client, sg, _ = diff_api
+    _sessions(sg)
+    res = client.post("/v1/diff/location",
+                      json={"location_name": "kitchen", "current_session_id": "session_gone"})
+    assert res.status_code == 404
+    detail = res.json()["detail"]
+    assert "no longer exists" in detail
+    assert "session_gone" not in detail
+
+
 def test_live_includes_spoken_and_not_in_view(diff_api) -> None:
     client, sg, cam = diff_api
     _sessions(sg)

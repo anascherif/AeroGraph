@@ -11,6 +11,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { AnnouncerProvider } from "@/lib/aerograph/announcer"
+import { adoptLinkToken } from "@/lib/aerograph/config"
 import { LiveStreamProvider } from "@/lib/aerograph/live-stream"
 import {
   type DashboardTab,
@@ -49,7 +50,17 @@ const TABS: { value: DashboardTab; label: string; icon: typeof Radar }[] = [
 // while "Are you okay?" is pending is the spoken answer), and the live
 // stream reads both. SafetyProvider is the only one in the tree, so the
 // banner and the Safety tab share one events socket.
+// Runs when the page's code loads, before any provider connects, so a
+// pairing link's token is used from the first request.
+if (typeof window !== "undefined") adoptLinkToken()
+
 export function Dashboard() {
+  // Next's router, a parent, writes back the address it loaded with (token
+  // included) in its own effect, which runs after this one: go a tick later.
+  useEffect(() => {
+    const timer = setTimeout(adoptLinkToken, 0)
+    return () => clearTimeout(timer)
+  }, [])
   return (
     <SessionProvider>
       <AnnouncerProvider>

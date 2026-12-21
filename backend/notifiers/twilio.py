@@ -25,7 +25,10 @@ from xml.sax.saxutils import escape
 
 from backend.config import TWILIO_FROM, TWILIO_SID, TWILIO_TOKEN
 from backend.notifiers.base import (
-    AlertPayload, Contact, SendResult, filter_contacts_for_channel,
+    AlertPayload,
+    Contact,
+    SendResult,
+    filter_contacts_for_channel,
 )
 from backend.security import redact_secrets
 

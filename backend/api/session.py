@@ -6,16 +6,16 @@ POST /v1/session/{id}/stop        finish a session (ends its live streams; stops
 GET  /v1/session/{id}/objects     list deduplicated objects seen
 GET  /v1/session/{id}/scenes      list raw scenes
 GET  /v1/sessions                 list every known session, newest first
+DELETE /v1/session/{id}           delete a stopped session and its keyframes
 """
 
 from __future__ import annotations
 
-from typing import Optional
-
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from backend.pipeline import registry
+from backend.pipeline import registry, retention
+from backend.pipeline.spatial_graph import SessionIsRecording
 from backend.security import validate_safe_id
 
 router = APIRouter(prefix="/v1", tags=["session"])
@@ -55,6 +55,12 @@ class SceneListResponse(BaseModel):
 
 class SessionListResponse(BaseModel):
     sessions: list[dict]
+
+
+class SessionDeleteResponse(BaseModel):
+    session_id: str
+    deleted: bool
+    keyframes_removed: int
 
 
 # ---------------------------------------------------------------------------
@@ -131,3 +137,20 @@ def session_scenes(session_id: str) -> SceneListResponse:
 def sessions_list() -> SessionListResponse:
     sg = registry.get_spatial_graph()
     return SessionListResponse(sessions=sg.list_sessions())
+
+
+@router.delete("/session/{session_id}", response_model=SessionDeleteResponse)
+def session_delete(session_id: str) -> SessionDeleteResponse:
+    validate_safe_id(session_id, "session_id")
+    try:
+        result = retention.delete_session_data(session_id)
+    except SessionIsRecording:
+        raise HTTPException(
+            status_code=409,
+            detail="This session is still recording. Stop it before deleting it.",
+        ) from None
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found.")
+    return SessionDeleteResponse(
+        session_id=session_id, deleted=True, keyframes_removed=result["keyframes_removed"]
+    )

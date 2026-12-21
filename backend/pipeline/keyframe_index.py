@@ -27,6 +27,7 @@ from typing import Any
 import numpy as np
 
 from backend.config import CHROMA_PATH
+from backend.pipeline.hf_models import load_public_model
 
 logger = logging.getLogger("aerograph.keyframe_index")
 
@@ -53,7 +54,14 @@ class KeyframeIndex:
         self._chroma_path = Path(chroma_path)
         self._chroma_path.mkdir(parents=True, exist_ok=True)
 
-        self._client = chromadb.PersistentClient(path=str(self._chroma_path))
+        # Telemetry off: nothing about the wearer's memories leaves the laptop.
+        # chromadb 0.5 still calls posthog's old capture() signature, which
+        # fails before sending anything and logs an ERROR each time.
+        logging.getLogger("chromadb.telemetry.product.posthog").setLevel(logging.CRITICAL)
+        self._client = chromadb.PersistentClient(
+            path=str(self._chroma_path),
+            settings=chromadb.Settings(anonymized_telemetry=False),
+        )
         self._collection = self._client.get_or_create_collection(
             name=COLLECTION_NAME,
             metadata={"hnsw:space": "cosine"},
@@ -62,8 +70,11 @@ class KeyframeIndex:
         logger.info("Loading CLIP model (%s)...", CLIP_MODEL_NAME)
         t0 = time.perf_counter()
         self._device = "cpu"
-        self._model, _, self._preprocess = open_clip.create_model_and_transforms(
-            CLIP_MODEL_NAME, pretrained="openai", device=self._device
+        self._model, _, self._preprocess = load_public_model(
+            lambda: open_clip.create_model_and_transforms(
+                CLIP_MODEL_NAME, pretrained="openai", device=self._device
+            ),
+            "the CLIP model",
         )
         self._tokenizer = open_clip.get_tokenizer(CLIP_MODEL_NAME)
         self._model.eval()
@@ -91,6 +102,19 @@ class KeyframeIndex:
             emb = self._model.encode_image(tensor)
             emb = emb / emb.norm(dim=-1, keepdim=True)
         return emb.cpu().numpy().flatten()
+
+    def encode_crops(self, crops_rgb: list[np.ndarray]) -> list[np.ndarray]:
+        """CLIP embeddings of object crops, one batch: object identities."""
+        from PIL import Image
+
+        crops = [c for c in crops_rgb if c.size and c.shape[0] >= 8 and c.shape[1] >= 8]
+        if len(crops) != len(crops_rgb):
+            return []
+        with self._model_lock, self._torch.no_grad():
+            batch = self._torch.stack([self._preprocess(Image.fromarray(c)) for c in crops]).to(self._device)
+            emb = self._model.encode_image(batch)
+            emb = emb / emb.norm(dim=-1, keepdim=True)
+        return list(emb.cpu().numpy())
 
     def encode_text(self, text: str) -> np.ndarray:
         """Encode a text query into the CLIP embedding space."""
@@ -225,6 +249,13 @@ class KeyframeIndex:
         ]
         items.sort(key=lambda x: x["metadata"].get("timestamp", 0), reverse=True)
         return items[:n]
+
+    def delete_session(self, session_id: str) -> int:
+        """Remove every keyframe of a session. Returns how many were removed."""
+        ids = self._collection.get(where={"session_id": session_id}, include=[])["ids"]
+        if ids:
+            self._collection.delete(ids=ids)
+        return len(ids)
 
     def count(self) -> int:
         return self._collection.count()

@@ -413,3 +413,41 @@ def test_offline_answers_stay_honest(sg: SpatialGraph, monkeypatch: pytest.Monke
     dog = engine.answer("where is the dog", session_id=sid)
     assert dog == ("I'm offline right now and can't find the dog from memory. "
                    "I can find everyday things like cups, phones, bags, chairs and laptops.")
+
+
+# --- object identities (pipeline.identity) ----------------------------------
+
+class _Identities:
+    def __init__(self, by_session: dict) -> None:
+        self.by_session = by_session
+
+    def identities(self, session_id: str) -> list[dict]:
+        return self.by_session.get(session_id, [])
+
+
+def test_context_tells_the_model_which_chair_is_which(sg, monkeypatch) -> None:
+    from backend.pipeline import registry
+
+    sid = _kitchen(sg)
+    monkeypatch.setattr(registry, "identity_worker", _Identities({sid: [
+        {"label": "chair 1", "class": "chair", "status": "confirmed", "sightings": 4,
+         "first_seen": T0, "last_seen": T0 + 50, "last_center": [0.15, 0.6], "seen_with": ["table"]},
+        {"label": "chair 2", "class": "chair", "status": "confirmed", "sightings": 2,
+         "first_seen": T0, "last_seen": T0 + 10, "last_center": [0.85, 0.6], "seen_with": []},
+        {"label": "cup 1", "class": "cup", "status": "provisional", "sightings": 1,
+         "first_seen": T0, "last_seen": T0, "last_center": [0.5, 0.5], "seen_with": []},
+    ]}))
+    context = _engine(sg, T0 + 60)._build_context(sid, "kitchen", "how many chairs are there?")
+    assert "2 different chairs" in context
+    assert "chair 1: on the left, seen 10 s ago, near table" in context
+    assert "chair 2: on the right, seen 50 s ago" in context
+    assert "cup 1" not in context
+
+
+def test_context_without_identities_is_unchanged(sg, monkeypatch) -> None:
+    from backend.pipeline import registry
+
+    sid = _kitchen(sg)
+    monkeypatch.setattr(registry, "identity_worker", None)
+    context = _engine(sg, T0 + 60)._build_context(sid, "kitchen", "where is my cup?")
+    assert "different" not in context

@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react"
 import useSWR from "swr"
+import { mergeSafetyStatus } from "./safety-status"
 import {
   ApiError,
   answerSafetyByVoice,
@@ -113,7 +114,8 @@ export interface SafetyContextValue {
 const SafetyContext = createContext<SafetyContextValue | null>(null)
 
 const POLL_FALLBACK_MS = 2000
-const POLL_WHILE_LIVE_MS = 15000
+// Polling still brings the place and recent movement while the socket is live.
+const POLL_WHILE_LIVE_MS = 5000
 
 export function SafetyProvider({
   children,
@@ -280,13 +282,8 @@ export function SafetyProvider({
   )
   const polledStatus = polled ?? null
 
-  // The snapshot only arrives on connect, so newer fields (the follow-up
-  // offer) come from polling even while the socket is live.
   const status = useMemo(
-    () =>
-      connected && wsStatus
-        ? { ...wsStatus, follow_up: polledStatus?.follow_up ?? wsStatus.follow_up ?? null }
-        : polledStatus,
+    () => mergeSafetyStatus(connected ? wsStatus : null, polledStatus),
     [connected, wsStatus, polledStatus],
   )
   const state: SafetyContextValue["state"] = status?.state ?? "unknown"

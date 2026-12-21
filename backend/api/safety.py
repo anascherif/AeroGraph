@@ -32,7 +32,15 @@ import time
 from typing import Any, Optional
 
 from fastapi import (
-    APIRouter, Body, Depends, File, HTTPException, Query, Request, UploadFile, WebSocket,
+    APIRouter,
+    Body,
+    Depends,
+    File,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    WebSocket,
     WebSocketDisconnect,
 )
 from fastapi.concurrency import run_in_threadpool
@@ -264,7 +272,7 @@ def all_clear(body: Optional[IncidentRef] = Body(default=None)) -> dict:
     try:
         result = sm.send_all_clear(body.incident_id if body else None)
     except FollowUpUnavailable as e:
-        raise HTTPException(status_code=409, detail=str(e))
+        raise HTTPException(status_code=409, detail=str(e)) from None
     return {**result, "state": sm.state.value}
 
 
@@ -308,7 +316,7 @@ async def voice_audio(audio: UploadFile = File(...)) -> dict:
         raise HTTPException(
             status_code=503,
             detail="Speech recognition is not available right now. Press \"I'm okay\" instead.",
-        )
+        ) from None
     if text:
         classification, handled = await run_in_threadpool(sm.hear, text)
     else:

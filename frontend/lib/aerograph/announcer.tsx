@@ -61,19 +61,22 @@ function useLiveRegion(set: (text: string) => void): (message: string) => void {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const next = useCallback(() => {
-    const message = waiting.current.shift()
-    if (message === undefined) {
-      busy.current = false
-      return
+    const step = () => {
+      const message = waiting.current.shift()
+      if (message === undefined) {
+        busy.current = false
+        return
+      }
+      busy.current = true
+      // Clearing first makes screen readers repeat a message identical to
+      // the previous one (e.g. "Listening" twice in a row).
+      set("")
+      timer.current = setTimeout(() => {
+        set(message)
+        timer.current = setTimeout(step, SHOW_MS)
+      }, CLEAR_MS)
     }
-    busy.current = true
-    // Clearing first makes screen readers repeat a message identical to
-    // the previous one (e.g. "Listening" twice in a row).
-    set("")
-    timer.current = setTimeout(() => {
-      set(message)
-      timer.current = setTimeout(next, SHOW_MS)
-    }, CLEAR_MS)
+    step()
   }, [set])
 
   useEffect(

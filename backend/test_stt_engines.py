@@ -1,0 +1,107 @@
+"""Which speech-to-text engine answers: Handy's offline Parakeet model first,
+Groq in the cloud, then faster-whisper."""
+from __future__ import annotations
+
+import io
+import math
+import struct
+import wave
+
+import pytest
+
+from backend.pipeline import stt_engine
+
+
+@pytest.fixture()
+def engines(monkeypatch):
+    calls: list[str] = []
+    outcomes: dict[str, object] = {"parakeet": "parakeet text", "groq": "groq text", "whisper": "whisper text"}
+
+    def make(name):
+        def run(*_a, **_kw):
+            calls.append(name)
+            outcome = outcomes[name]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+        return run
+
+    monkeypatch.setattr(stt_engine, "_transcribe_parakeet", make("parakeet"))
+    monkeypatch.setattr(stt_engine, "_transcribe_groq", make("groq"))
+    monkeypatch.setattr(stt_engine, "_transcribe_local", make("whisper"))
+    monkeypatch.setattr(stt_engine, "parakeet_installed", lambda: True)
+    monkeypatch.setattr(stt_engine, "GROQ_API_KEY", "k")
+    monkeypatch.setattr(stt_engine, "STT_ENGINE", "auto")
+    return calls, outcomes
+
+
+def test_questions_are_transcribed_offline_first(engines) -> None:
+    calls, _ = engines
+    assert stt_engine.transcribe_audio_bytes(b"audio", language="en") == "parakeet text"
+    assert calls == ["parakeet"]
+
+
+def test_groq_takes_over_when_the_offline_model_fails(engines) -> None:
+    calls, outcomes = engines
+    outcomes["parakeet"] = RuntimeError("model missing")
+    assert stt_engine.transcribe_audio_bytes(b"audio", language="en") == "groq text"
+    assert calls == ["parakeet", "groq"]
+
+
+def test_any_language_answers_go_to_groq_first(engines) -> None:
+    # Parakeet knows 25 European languages but not Arabic ("labas").
+    calls, _ = engines
+    assert stt_engine.transcribe_audio_bytes(b"audio", language=None) == "groq text"
+    assert calls == ["groq"]
+
+
+def test_the_cloud_can_be_preferred(engines, monkeypatch) -> None:
+    calls, _ = engines
+    monkeypatch.setattr(stt_engine, "STT_ENGINE", "groq")
+    assert stt_engine.transcribe_audio_bytes(b"audio", language="en") == "groq text"
+    assert calls == ["groq"]
+
+
+def test_offline_only_never_calls_the_cloud(engines, monkeypatch) -> None:
+    calls, outcomes = engines
+    monkeypatch.setattr(stt_engine, "STT_ENGINE", "local")
+    outcomes["parakeet"] = RuntimeError("broken")
+    assert stt_engine.transcribe_audio_bytes(b"audio", language=None) == "whisper text"
+    assert calls == ["parakeet", "whisper"]
+
+
+def test_without_parakeet_installed_the_old_order_stays(engines, monkeypatch) -> None:
+    calls, _ = engines
+    monkeypatch.setattr(stt_engine, "parakeet_installed", lambda: False)
+    assert stt_engine.transcribe_audio_bytes(b"audio", language="en") == "groq text"
+    assert calls == ["groq"]
+
+
+def test_every_engine_failing_raises(engines) -> None:
+    _, outcomes = engines
+    for name in outcomes:
+        outcomes[name] = RuntimeError(name)
+    with pytest.raises(RuntimeError, match="unavailable"):
+        stt_engine.transcribe_audio_bytes(b"audio")
+
+
+def _wav_bytes(seconds: float, rate: int = 48000) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        frames = b"".join(
+            struct.pack("<hh", s, s)
+            for s in (int(8000 * math.sin(2 * math.pi * 440 * i / rate)) for i in range(int(seconds * rate)))
+        )
+        w.writeframes(frames)
+    return buf.getvalue()
+
+
+def test_browser_audio_is_decoded_to_16khz_mono() -> None:
+    pytest.importorskip("av")
+    samples = stt_engine.decode_audio(_wav_bytes(0.5))
+    assert samples.ndim == 1
+    assert abs(len(samples) - 8000) < 400
+    assert 0.1 < float(abs(samples).max()) <= 1.0

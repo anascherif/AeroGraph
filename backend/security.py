@@ -534,6 +534,38 @@ class BodySizeLimitMiddleware:
             await _send_json(send, 413, _body_too_large(limit))
 
 
+class ServerErrorMiddleware:
+    """Turn an unhandled exception into a plain JSON 500.
+
+    Starlette's own handler sits outside every middleware, so its 500 has no
+    CORS headers and the browser reports a CORS failure instead. Added inside
+    CORSMiddleware, this answer gets them. Details stay in the server log.
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def tracking_send(message) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, tracking_send)
+        except Exception:
+            logger.exception("Unhandled error on %s %s", scope.get("method"), scope.get("path"))
+            if started:
+                raise
+            await _send_json(send, 500, "Something went wrong on the server. Please try again.")
+
+
 def install_request_guards(app) -> None:
     """Add the origin and body-size guards (outermost) and warn when the API
     is open to anyone who can reach it."""

@@ -16,7 +16,8 @@ import os
 import threading
 import time
 from contextlib import asynccontextmanager
-from typing import Callable, Optional
+from pathlib import Path
+from typing import Callable
 
 import numpy as np
 from fastapi import Depends, FastAPI
@@ -24,6 +25,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 
 from backend.api.diff import router as diff_router
+from backend.api.phone import router as phone_router
 from backend.api.query import router as query_router
 from backend.api.safety import router as safety_router
 from backend.api.session import router as session_router
@@ -32,18 +34,29 @@ from backend.config import (
     AEROGRAPH_AUTH_TOKEN,
     CHROMA_PATH,
     CORS_ORIGINS,
+    DASHBOARD_DIR,
     DATA_DIR,
     DETECTION_CLASSES,
     DETECTION_CONFIDENCE,
     MODELS_DIR,
+    REID_ENABLED,
+    REID_INTERVAL_S,
+    REID_NEW_THRESHOLD,
+    RETENTION_CHECK_INTERVAL_S,
+    RETENTION_DAYS,
     SERVER_SPEECH,
     SESSIONS_DIR,
     VISUAL_SEARCH_ENABLED,
     ensure_dirs,
     runtime,
 )
-from backend.pipeline import registry
-from backend.security import install_request_guards, redact_secrets, require_auth
+from backend.pipeline import registry, retention
+from backend.security import (
+    ServerErrorMiddleware,
+    install_request_guards,
+    redact_secrets,
+    require_auth,
+)
 
 logger = logging.getLogger("aerograph")
 logging.basicConfig(
@@ -126,6 +139,14 @@ def _start_keyframe_index_loader() -> None:
         logger.info("CLIP + ChromaDB ready in %.2fs", time.perf_counter() - t0)
 
     threading.Thread(target=load, name="clip-loader", daemon=True).start()
+
+
+def _start_speech_model_loader() -> None:
+    """Load the offline speech model in the background: the first load takes
+    seconds, and the first download minutes."""
+    from backend.pipeline.stt_engine import preload
+
+    threading.Thread(target=preload, name="speech-model-loader", daemon=True).start()
 
 
 def _active_session_id() -> str:
@@ -256,6 +277,35 @@ def _attach_hazard_announcer(cam) -> Callable[[], None]:
     return detach
 
 
+def _attach_identity_worker(cam) -> Callable[[], None]:
+    """Label objects "chair 1", "chair 2" once CLIP has loaded (see
+    pipeline.identity). Until then, and without CLIP, it does nothing."""
+    from backend.pipeline.identity import IdentityTracker, IdentityWorker
+
+    if not REID_ENABLED:
+        return lambda: None
+
+    def embed(crops):
+        index = registry.keyframe_index
+        return index.encode_crops(crops) if index is not None else None
+
+    worker = IdentityWorker(
+        embed=embed,
+        latest_frame=cam.latest_frame,
+        session_id=lambda: cam.session_id,
+        interval_s=REID_INTERVAL_S,
+        tracker_factory=lambda: IdentityTracker(new_threshold=REID_NEW_THRESHOLD),
+    )
+    registry.identity_worker = worker
+    unregister = cam.register_observer(worker.observe)
+
+    def detach() -> None:
+        unregister()
+        registry.identity_worker = None
+
+    return detach
+
+
 def _speak_now(text: str) -> None:
     from backend.pipeline.tts_engine import speak_async
 
@@ -263,6 +313,15 @@ def _speak_now(text: str) -> None:
         speak_async(text, priority="hazard")
     except Exception:
         logger.exception("TTS failed for an obstacle alert")
+
+
+async def _retention_loop() -> None:
+    while True:
+        try:
+            await run_in_threadpool(retention.purge_expired, RETENTION_DAYS)
+        except Exception:
+            logger.exception("Retention check failed")
+        await asyncio.sleep(RETENTION_CHECK_INTERVAL_S)
 
 
 # ---------------------------------------------------------------------------
@@ -282,6 +341,7 @@ async def lifespan(_app: FastAPI):
     _init_spatial_graph()
     await run_in_threadpool(_init_detector)
     _start_keyframe_index_loader()
+    _start_speech_model_loader()
     _init_safety()
     if registry.safety_monitor is not None:
         # The monitor's confirmation worker schedules notifier coroutines here.
@@ -290,10 +350,19 @@ async def lifespan(_app: FastAPI):
     # session starts recording or a client subscribes.
     cam = registry.get_camera_stream()
     detach_announcer = _attach_hazard_announcer(cam)
+    detach_identities = _attach_identity_worker(cam)
+    retention_task = (
+        asyncio.create_task(_retention_loop())
+        if RETENTION_DAYS > 0 and registry.spatial_graph is not None
+        else None
+    )
 
     yield
 
+    if retention_task is not None:
+        retention_task.cancel()
     detach_announcer()
+    detach_identities()
     await run_in_threadpool(cam.shutdown)
     if registry.spatial_graph is not None:
         # Save what the camera saw since the last write, and do not leave
@@ -304,10 +373,12 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="AeroGraph",
     description="Spatial memory engine for visually impaired users.",
-    version="0.2.0",
+    version="0.3.0",
     lifespan=lifespan,
 )
 
+# Inside CORS, so a 500 still carries the CORS headers.
+app.add_middleware(ServerErrorMiddleware)
 # Explicit origins only (AEROGRAPH_CORS_ORIGINS): a wildcard would let any
 # page the user visits drive the API. Auth is a bearer token, not a cookie,
 # so credentialed CORS is not needed.
@@ -329,6 +400,7 @@ app.include_router(session_router, dependencies=_protected)
 app.include_router(diff_router, dependencies=_protected)
 app.include_router(query_router, dependencies=_protected)
 app.include_router(stream_router, dependencies=_protected)
+app.include_router(phone_router, dependencies=_protected)
 app.include_router(safety_router)  # protects itself, including its WebSocket
 
 
@@ -363,6 +435,24 @@ def health() -> dict[str, object]:
     }
 
 
-@app.get("/")
-def root() -> dict[str, str]:
-    return {"service": "AeroGraph", "docs": "/docs", "health": "/health"}
+def mount_dashboard(target: FastAPI, directory: Path | None) -> bool:
+    """Serve the exported dashboard (``pnpm build:static``) at ``/``.
+
+    Mounted after every route, so ``/v1``, ``/health`` and ``/docs`` still
+    reach the API. On one HTTPS address the phone's browser allows the
+    camera and microphone, and needs no cross-origin requests.
+    """
+    if directory is None or not (Path(directory) / "index.html").is_file():
+        return False
+    from fastapi.staticfiles import StaticFiles
+
+    target.mount("/", StaticFiles(directory=str(directory), html=True), name="dashboard")
+    return True
+
+
+if not mount_dashboard(app, DASHBOARD_DIR):
+    @app.get("/")
+    def root() -> dict[str, str]:
+        return {"service": "AeroGraph", "docs": "/docs", "health": "/health"}
+    if DASHBOARD_DIR is not None:
+        logger.warning("AEROGRAPH_DASHBOARD_DIR has no index.html: %s (run pnpm build:static)", DASHBOARD_DIR)
