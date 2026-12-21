@@ -451,3 +451,18 @@ def test_context_without_identities_is_unchanged(sg, monkeypatch) -> None:
     monkeypatch.setattr(registry, "identity_worker", None)
     context = _engine(sg, T0 + 60)._build_context(sid, "kitchen", "where is my cup?")
     assert "different" not in context
+
+
+def test_find_returns_none_when_nothing_is_known(sg: SpatialGraph, no_llm: None) -> None:
+    old = sg.start_session("kitchen")["session_id"]
+    _feed(sg, old, [_det("remote", 300, 300)], T0)
+    sg.stop_session(old)
+    sid = _kitchen(sg)
+    engine = _engine(sg, T0 + 600)
+    assert engine.find("cup", session_id=sid).startswith("I saw your cup")
+    assert engine.find("keys", session_id=sid) is None
+    assert engine.find("umbrella", session_id=sid) is None
+    assert engine.find("remote", session_id=sid, location_name="kitchen").startswith(
+        "I haven't seen your remote during this visit.")
+    assert engine.find("remote", session_id=sid, include_past=False) is None
+    assert engine.find("cup", session_id="") is None

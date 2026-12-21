@@ -1,0 +1,69 @@
+"""What a spoken command means: the phone's voice commands."""
+from __future__ import annotations
+
+import pytest
+
+from backend.pipeline.intents import Intent, classify
+
+CASES = [
+    ("What's around me?", "around", ""),
+    ("what do you see", "around", ""),
+    ("What is in front of me", "around", ""),
+    ("Describe the room", "around", ""),
+    ("What changed?", "changed", ""),
+    ("what's different", "changed", ""),
+    ("Anything new?", "changed", ""),
+    ("What has changed since yesterday", "changed", ""),
+    ("Where are my keys?", "where", "keys"),
+    ("where is the door", "where", "door"),
+    ("Where's my phone", "where", "phone"),
+    ("Have you seen my wallet?", "where", "wallet"),
+    ("Find my glasses", "where", "glasses"),
+    ("help me find my keys", "where", "keys"),
+    ("Can you help me find the remote please", "where", "remote"),
+    ("Where did I leave my bag", "where", "bag"),
+    ("When did I last see my keys?", "story", "keys"),
+    ("where do I usually leave my keys", "story", "keys"),
+    ("Where do I usually keep the remote", "story", "remote"),
+    ("where do i usually put my mug", "story", "mug"),
+    ("Remember this as my keys", "remember", "keys"),
+    ("remember this as my blue mug", "remember", "blue mug"),
+    ("This is my wallet", "remember", "wallet"),
+    ("Forget my keys", "forget", "keys"),
+    ("forget the wallet", "forget", "wallet"),
+    ("Where am I?", "where_am_i", ""),
+    ("I'm in the kitchen", "set_place", "kitchen"),
+    ("I am in my bedroom", "set_place", "bedroom"),
+    ("this is the kitchen", "set_place", "kitchen"),
+    ("Sonar on", "sonar_on", ""),
+    ("start sonar", "sonar_on", ""),
+    ("Sonar off", "sonar_off", ""),
+    ("turn off the sonar", "sonar_off", ""),
+    ("Be quiet", "quieter", ""),
+    ("quieter please", "quieter", ""),
+    ("less talking", "quieter", ""),
+    ("Talk more", "louder", ""),
+    ("more detail", "louder", ""),
+    ("Help!", "help", ""),
+    ("help me", "help", ""),
+    ("Call for help", "help", ""),
+    ("I need help", "help", ""),
+    ("get help", "help", ""),
+    ("Emergency!", "help", ""),
+    ("I'm okay", "okay", ""),
+    ("I am fine", "okay", ""),
+    ("stop", "okay", ""),
+    ("Cancel", "okay", ""),
+    ("can you help", "question", "can you help"),
+    ("Is the stove on?", "question", "Is the stove on?"),
+    ("", "question", ""),
+]
+
+
+@pytest.mark.parametrize(("text", "kind", "arg"), CASES)
+def test_classify(text: str, kind: str, arg: str) -> None:
+    assert classify(text) == Intent(kind, arg)
+
+
+def test_there_are_at_least_forty_cases() -> None:
+    assert len(CASES) >= 40

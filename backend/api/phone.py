@@ -5,6 +5,9 @@ back, so the phone sends the next frame only when the last one arrived and
 a slow Wi-Fi link never builds a queue of stale pictures. The same socket
 carries events the other way (pipeline.phone_link): walk started, the place,
 what changed, obstacle warnings. Closed with 4409 unless CAMERA_SOURCE=phone.
+
+POST /v1/phone/command (audio) and /v1/phone/command_text run one spoken
+command (pipeline.phone_commands) and return what to say and do.
 Auth is the router-level ``require_auth``.
 """
 
@@ -12,12 +15,15 @@ from __future__ import annotations
 
 import asyncio
 import time
+from typing import Literal, Optional
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from backend.pipeline import phone_camera, phone_link, registry
-from backend.security import websocket_subprotocol
+from backend.api.query import MAX_AUDIO_BYTES, _transcribe
+from backend.pipeline import phone_camera, phone_commands, phone_link, registry
+from backend.security import read_upload_limited, websocket_subprotocol
 
 router = APIRouter(prefix="/v1", tags=["phone"])
 
@@ -66,3 +72,30 @@ async def camera_push(ws: WebSocket) -> None:
         return
     finally:
         link.detach()
+
+
+class CommandText(BaseModel):
+    text: str = Field(..., min_length=1, max_length=500)
+
+
+class CommandResponse(BaseModel):
+    transcription: str
+    intent: str
+    arg: str
+    speech: str
+    client_action: Optional[Literal["sonar_on", "sonar_off", "quieter", "louder",
+                                    "help_countdown", "ask_place"]] = None
+
+
+@router.post("/phone/command_text", response_model=CommandResponse)
+def phone_command_text(req: CommandText) -> dict:
+    return phone_commands.run_command(req.text)
+
+
+@router.post("/phone/command", response_model=CommandResponse)
+async def phone_command(audio: UploadFile = File(...)) -> dict:
+    data = await read_upload_limited(audio, MAX_AUDIO_BYTES)
+    if not data:
+        raise HTTPException(status_code=400, detail="Empty audio file.")
+    text = await run_in_threadpool(_transcribe, data, audio.content_type or "audio/webm")
+    return await run_in_threadpool(phone_commands.run_command, text)

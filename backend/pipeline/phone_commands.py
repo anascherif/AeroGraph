@@ -1,0 +1,231 @@
+"""What the phone's voice commands do.
+
+No command needs a session: the phone's camera starts a walk by itself, and
+without one the answer says to point the camera, never to press a button.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from typing import Any, Callable, Optional
+
+from backend.config import VISUAL_SEARCH_MIN_SIM
+from backend.pipeline import phone_camera, registry
+from backend.pipeline import spatial_phrasing as sp
+from backend.pipeline.auto_walk import UNKNOWN_PLACE
+from backend.pipeline.intents import Intent, classify, normalise
+from backend.pipeline.object_memory import place_phrase
+from backend.pipeline.personal_objects import normalise_name
+from backend.pipeline.query_engine import QueryEngine, resolve_classes
+from backend.pipeline.safety_answers import CANCELLED_SPEECH
+from backend.pipeline.safety_monitor import SafetyState
+
+logger = logging.getLogger(__name__)
+
+clock: Callable[[], float] = time.time
+
+NO_VIEW = "I can't see anything yet. Hold the phone up with the camera facing ahead, then ask again."
+NOT_READY = "I'm still starting up. Try again in a minute."
+HELP_SPEECH = "Calling for help in 5 seconds. Tap the screen or say stop to cancel."
+TEACH_FRAMES = 5
+TEACH_OVER_S = 2.0
+
+_SIDES = {sp.LEFT: "on your left", sp.AHEAD: "ahead of you", sp.RIGHT: "on your right"}
+_CLIENT_ONLY = {
+    "sonar_on": "Sonar on.",
+    "sonar_off": "Sonar off.",
+    "quieter": "Okay, I'll say less.",
+    "louder": "Okay, I'll tell you more.",
+}
+
+_query_engine: Optional[QueryEngine] = None
+
+
+def _engine() -> QueryEngine:
+    global _query_engine
+    if _query_engine is None:
+        _query_engine = QueryEngine()
+    return _query_engine
+
+
+def _context() -> tuple[str, str]:
+    """(session id, place) of the walk going on now; place is '' when unknown."""
+    walk = registry.auto_walk
+    sg = registry.spatial_graph
+    if walk is not None:
+        sid, place = walk.session_id, walk.place
+    else:
+        sid = sg.default_session_id() if sg is not None else ""
+        place = sg.get_location_name(sid) if sg is not None and sid else ""
+    return sid or "", "" if place == UNKNOWN_PLACE else (place or "")
+
+
+def _them(name: str) -> str:
+    return "them" if name.endswith("s") and not name.endswith("ss") else "it"
+
+
+def _in_place(place: str) -> str:
+    return "" if not place or place == UNKNOWN_PLACE else " " + place_phrase(place)
+
+
+def _personal_sentence(name: str, start: str, now: float) -> Optional[str]:
+    personal = registry.personal_objects
+    if personal is None or name not in personal.names():
+        return None
+    seen = personal.last_seen(name)
+    if seen is None:
+        return ""
+    side = _SIDES.get(seen.side, "")
+    where = (f" {side}" if side else "") + _in_place(seen.place)
+    return f"{start} your {name}{where}, {sp.recency_phrase(seen.ts, now)}."
+
+
+def _visual_search(phrase: str, now: float) -> Optional[str]:
+    index = registry.keyframe_index
+    if index is None:
+        return None
+    try:
+        hits = index.search_by_text(phrase, n_results=1)
+    except Exception:
+        logger.warning("Visual search failed", exc_info=True)
+        return None
+    if not hits or hits[0].get("distance") is None:
+        return None
+    if 1.0 - float(hits[0]["distance"]) < VISUAL_SEARCH_MIN_SIM:
+        return None
+    meta = hits[0].get("metadata") or {}
+    where = _in_place(meta.get("location_name", ""))
+    when = sp.recency_phrase(float(meta.get("timestamp") or now), now)
+    return f"I may have seen something like that{where}, {when}."
+
+
+def _where(arg: str, sid: str, place: str, now: float) -> str:
+    name = normalise_name(arg)
+    personal = _personal_sentence(name, "I think I saw", now)
+    if personal:
+        return personal
+    engine = _engine()
+    found = engine.find(arg, session_id=sid, location_name=place, include_past=False) if sid else None
+    memory = registry.object_memory
+    if found is None and memory is not None:
+        found = memory.last_seen_text(arg, now)
+    if found is None and sid:
+        found = engine.find(arg, session_id=sid, location_name=place, include_past=True)
+    if found is None:
+        found = _visual_search(arg, now)
+    if found is not None:
+        return found
+    if personal == "":
+        return f"I haven't seen your {name} since you showed {_them(name)} to me."
+    if resolve_classes(arg):
+        return f"I haven't seen {sp.with_article(arg)} yet. Try turning slowly so the camera can look around."
+    return (f"I haven't seen your {name} yet. If you show me, I'll look out for {_them(name)}: "
+            f"hold {_them(name)} up and say, remember this as my {name}.")
+
+
+def _story(text: str, arg: str, sid: str, place: str, now: float) -> str:
+    memory = registry.object_memory
+    name = normalise_name(arg)
+    if "usually" in normalise(text):
+        where = memory.usual_place(arg) if memory is not None else None
+        if where:
+            return f"Usually {where}."
+        they = "they usually are" if _them(name) == "them" else "it usually is"
+        return f"I haven't seen your {name} on enough walks yet to know where {they}."
+    found = _personal_sentence(name, "I last saw", now) or None
+    if found is None and memory is not None:
+        found = memory.last_seen_text(arg, now)
+    if found is None and sid:
+        found = _engine().find(arg, session_id=sid, location_name=place)
+    return found or f"I don't remember seeing your {name}."
+
+
+def _capture_frames() -> list:
+    if phone_camera.phone_source_configured():
+        return phone_camera.phone_frames.capture_frames(n=TEACH_FRAMES, over_s=TEACH_OVER_S)
+    cam = registry.camera_stream
+    frame = cam.latest_frame() if cam is not None else None
+    return [] if frame is None else [frame]
+
+
+def _remember(arg: str) -> str:
+    personal = registry.personal_objects
+    if personal is None:
+        return NOT_READY
+    name = normalise_name(arg)
+    frames = _capture_frames()
+    if not frames:
+        return "I can't see anything. Is the camera on?"
+    if personal.teach(name, [f[:, :, ::-1].copy() for f in frames]) == 0:
+        return "I couldn't get a good look. Try again, holding it a little closer."
+    return f"Got it. I'll remember your {name}."
+
+
+def _forget(arg: str) -> str:
+    personal = registry.personal_objects
+    if personal is None:
+        return NOT_READY
+    name = normalise_name(arg)
+    if personal.forget(name):
+        return f"Okay, I've forgotten your {name}."
+    return f"I don't know anything called your {name}."
+
+
+def _set_place(arg: str, sid: str) -> str:
+    walk = registry.auto_walk
+    sg = registry.spatial_graph
+    if walk is not None:
+        walk.set_place(arg, how="told")
+    elif sg is not None and sid:
+        sg.rename_session(sid, arg)
+    else:
+        return NO_VIEW
+    return f"Okay, you're {place_phrase(arg)}."
+
+
+def _okay() -> str:
+    monitor = registry.safety_monitor
+    if monitor is not None and monitor.state is SafetyState.CONFIRMING and monitor.cancel_external():
+        return CANCELLED_SPEECH
+    return ""
+
+
+def _speech(intent: Intent, text: str, now: float) -> tuple[str, Optional[str]]:
+    kind, arg = intent.kind, intent.arg
+    if kind == "help":
+        return HELP_SPEECH, "help_countdown"
+    if kind in _CLIENT_ONLY:
+        return _CLIENT_ONLY[kind], kind
+    if kind == "okay":
+        return _okay(), None
+    if kind == "remember":
+        return _remember(arg), None
+    if kind == "forget":
+        return _forget(arg), None
+    sid, place = _context()
+    if kind == "where_am_i":
+        if place:
+            return f"You're {place_phrase(place)}.", None
+        return "I'm not sure yet. Where are you? Say, for example, I'm in the kitchen.", "ask_place"
+    if kind == "set_place":
+        return _set_place(arg, sid), None
+    if kind == "where":
+        return _where(arg, sid, place, now), None
+    if kind == "story":
+        return _story(text, arg, sid, place, now), None
+    if kind == "changed":
+        walk = registry.auto_walk
+        return (walk.what_changed() if walk is not None else NO_VIEW), None
+    if not sid:
+        return NO_VIEW, None
+    if kind == "around":
+        return _engine().describe_surroundings(sid), None
+    return _engine().answer_detailed(text, session_id=sid, location_name=place)["answer"], None
+
+
+def run_command(text: str) -> dict[str, Any]:
+    intent = classify(text)
+    speech, action = _speech(intent, text, clock())
+    return {"transcription": text, "intent": intent.kind, "arg": intent.arg,
+            "speech": speech, "client_action": action}

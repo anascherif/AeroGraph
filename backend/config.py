@@ -88,6 +88,9 @@ PLACE_MIN_SIM: float = float(os.getenv("AEROGRAPH_PLACE_MIN_SIM", "0.80"))
 PLACE_MARGIN: float = float(os.getenv("AEROGRAPH_PLACE_MARGIN", "0.03"))
 # CLIP similarity for spotting a taught object ("my keys") in a tile or box.
 PERSONAL_MATCH_SIM: float = float(os.getenv("AEROGRAPH_PERSONAL_MATCH_SIM", "0.80"))
+# CLIP text-to-image similarity for "I may have seen something like that";
+# text-image scores run far lower than image-image ones.
+VISUAL_SEARCH_MIN_SIM: float = float(os.getenv("AEROGRAPH_VISUAL_SEARCH_MIN_SIM", "0.25"))
 RECORD_WALK: bool = os.getenv("AEROGRAPH_RECORD_WALK", "0").strip().lower() in ("1", "true", "yes", "on")
 SAFETY_DIR: Path = DATA_DIR / "safety"
 

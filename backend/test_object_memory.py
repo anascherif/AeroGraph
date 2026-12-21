@@ -156,3 +156,12 @@ def test_not_walking_until_begin(tmp_path: Path) -> None:
     assert mem.is_walking("s1")
     mem.end_walk("s1")
     assert not mem.is_walking("s1")
+
+
+def test_last_seen_text_names_the_spot_and_the_time(tmp_path: Path) -> None:
+    mem = _memory(tmp_path)
+    _walk(mem, "s1", "bedroom", [_o("cup", CUP, 0.5), _o("desk", DESK, 0.6)], t0=1000)
+    assert mem.last_seen_text("cup", now=1600) == (
+        "I last saw your cup near the desk in the bedroom, about 10 minutes ago.")
+    assert mem.last_seen_text("desk", now=1600) == "I last saw the desk in the bedroom, about 10 minutes ago."
+    assert mem.last_seen_text("umbrella", now=1600) is None

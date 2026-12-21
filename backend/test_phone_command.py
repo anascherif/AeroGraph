@@ -1,0 +1,223 @@
+"""POST /v1/phone/command(_text): what each spoken command does."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from backend.api import phone
+from backend.pipeline import phone_camera, phone_commands, registry
+from backend.pipeline.memory_store import PersonalSighting
+from backend.pipeline.safety_answers import CANCELLED_SPEECH
+from backend.pipeline.safety_monitor import SafetyState
+
+NOW = 1_000_000.0
+
+
+class FakeEngine:
+    def __init__(self, found=None) -> None:
+        self.found = found or {}
+        self.calls = []
+
+    def describe_surroundings(self, sid):
+        return f"around {sid}"
+
+    def answer_detailed(self, q, *, session_id, location_name):
+        self.calls.append((q, session_id, location_name))
+        return {"answer": f"answer to {q}", "source": "memory", "intent": None}
+
+    def find(self, phrase, *, session_id, location_name="", include_past=True):
+        return self.found.get((phrase, include_past))
+
+
+class FakeWalk:
+    def __init__(self, sid="s1", place="kitchen") -> None:
+        self.session_id, self.place = sid, place
+        self.told = []
+
+    def what_changed(self):
+        return "Since yesterday: Your cup moved."
+
+    def set_place(self, name, *, how="told"):
+        self.told.append((name, how))
+        self.place = name
+
+
+class FakePersonal:
+    def __init__(self, sightings=None) -> None:
+        self.sightings = sightings or {}
+        self.taught = []
+        self.forgotten = []
+
+    def names(self):
+        return sorted(self.sightings)
+
+    def last_seen(self, name):
+        return self.sightings.get(name)
+
+    def teach(self, name, frames):
+        self.taught.append((name, frames))
+        return len(frames)
+
+    def forget(self, name):
+        self.forgotten.append(name)
+        return name in self.sightings
+
+
+@pytest.fixture()
+def env(monkeypatch):
+    engine = FakeEngine()
+    walk = FakeWalk()
+    personal = FakePersonal()
+    for name, value in (("auto_walk", walk), ("personal_objects", personal), ("object_memory", None),
+                        ("keyframe_index", None), ("safety_monitor", None), ("spatial_graph", None),
+                        ("camera_stream", None)):
+        monkeypatch.setattr(registry, name, value)
+    monkeypatch.setattr(phone_commands, "_engine", lambda: engine)
+    monkeypatch.setattr(phone_commands, "clock", lambda: NOW)
+    app = FastAPI()
+    app.include_router(phone.router)
+    return SimpleNamespace(client=TestClient(app), engine=engine, walk=walk, personal=personal)
+
+
+def _say(env, text):
+    r = env.client.post("/v1/phone/command_text", json={"text": text})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_help_alone_starts_the_countdown(env) -> None:
+    body = _say(env, "Help!")
+    assert (body["intent"], body["client_action"]) == ("help", "help_countdown")
+    assert "cancel" in body["speech"].lower()
+
+
+def test_help_me_find_my_keys_is_a_search_from_personal_objects(env) -> None:
+    env.personal.sightings["keys"] = PersonalSighting("keys", "s0", "kitchen", NOW - 600, "left", "")
+    body = _say(env, "help me find my keys")
+    assert (body["intent"], body["arg"], body["client_action"]) == ("where", "keys", None)
+    assert body["speech"] == "I think I saw your keys on your left in the kitchen, about 10 minutes ago."
+
+
+def test_where_uses_this_walk_before_the_lasting_memory(env, monkeypatch) -> None:
+    env.engine.found[("cup", False)] = "Your cup is at 2 o'clock, within reach."
+    monkeypatch.setattr(registry, "object_memory", SimpleNamespace(last_seen_text=lambda t, now: "memory"))
+    assert _say(env, "where is my cup")["speech"] == "Your cup is at 2 o'clock, within reach."
+
+
+def test_where_falls_back_to_the_lasting_memory_then_past_walks(env, monkeypatch) -> None:
+    monkeypatch.setattr(registry, "object_memory", SimpleNamespace(
+        last_seen_text=lambda t, now: "I last saw your cup near the desk in the bedroom, yesterday." if t == "cup" else None))
+    assert _say(env, "where is my cup")["speech"] == "I last saw your cup near the desk in the bedroom, yesterday."
+    env.engine.found[("remote", True)] = "I last saw it here yesterday."
+    assert _say(env, "where is the remote")["speech"] == "I last saw it here yesterday."
+
+
+def test_where_falls_back_to_visual_search(env, monkeypatch) -> None:
+    hits = [{"id": "kf", "distance": 0.70, "metadata": {"location_name": "kitchen", "timestamp": NOW - 3600}}]
+    monkeypatch.setattr(registry, "keyframe_index", SimpleNamespace(search_by_text=lambda t, n_results: hits))
+    assert _say(env, "where is my umbrella")["speech"] == (
+        "I may have seen something like that in the kitchen, about an hour ago.")
+    hits[0]["distance"] = 0.9
+    assert _say(env, "where is my umbrella")["speech"].startswith("I haven't seen an umbrella yet.")
+    assert _say(env, "where are my keys")["speech"] == (
+        "I haven't seen your keys yet. If you show me, I'll look out for them: "
+        "hold them up and say, remember this as my keys.")
+
+
+def test_where_for_something_taught_but_never_seen(env) -> None:
+    env.personal.sightings["wallet"] = None
+    assert _say(env, "find my wallet")["speech"] == "I haven't seen your wallet since you showed it to me."
+
+
+def test_what_changed_needs_no_session_buttons(env) -> None:
+    body = _say(env, "what changed?")
+    assert (body["intent"], body["speech"]) == ("changed", "Since yesterday: Your cup moved.")
+
+
+def test_remember_teaches_from_live_frames_in_rgb(env, monkeypatch) -> None:
+    bgr = np.zeros((4, 4, 3), dtype=np.uint8)
+    bgr[..., 0] = 255
+    monkeypatch.setattr(phone_camera, "phone_source_configured", lambda: True)
+    monkeypatch.setattr(phone_camera.phone_frames, "capture_frames", lambda n, over_s: [bgr] * n)
+    body = _say(env, "remember this as my wallet")
+    assert body["speech"] == "Got it. I'll remember your wallet."
+    name, frames = env.personal.taught[0]
+    assert name == "wallet" and len(frames) == 5 and frames[0][0, 0, 2] == 255
+
+
+def test_remember_with_no_picture(env, monkeypatch) -> None:
+    monkeypatch.setattr(phone_camera, "phone_source_configured", lambda: True)
+    monkeypatch.setattr(phone_camera.phone_frames, "capture_frames", lambda n, over_s: [])
+    assert _say(env, "this is my wallet")["speech"] == "I can't see anything. Is the camera on?"
+    assert env.personal.taught == []
+
+
+def test_forget(env) -> None:
+    env.personal.sightings["keys"] = None
+    assert _say(env, "forget my keys")["speech"] == "Okay, I've forgotten your keys."
+    assert _say(env, "forget my hat")["speech"] == "I don't know anything called your hat."
+
+
+def test_set_place_and_where_am_i(env) -> None:
+    env.walk.place = ""
+    body = _say(env, "where am I")
+    assert body["client_action"] == "ask_place"
+    assert _say(env, "I'm in the bedroom")["speech"] == "Okay, you're in the bedroom."
+    assert env.walk.told == [("bedroom", "told")]
+    assert _say(env, "where am I")["speech"] == "You're in the bedroom."
+
+
+def test_im_okay_cancels_a_pending_check(env, monkeypatch) -> None:
+    cancelled = []
+    monitor = SimpleNamespace(state=SafetyState.CONFIRMING, cancel_external=lambda: cancelled.append(1) or True)
+    monkeypatch.setattr(registry, "safety_monitor", monitor)
+    assert _say(env, "I'm okay")["speech"] == CANCELLED_SPEECH and cancelled == [1]
+    monitor.state = SafetyState.MONITORING
+    body = _say(env, "stop")
+    assert (body["intent"], body["speech"]) == ("okay", "")
+
+
+def test_around_and_questions_without_a_walk_never_say_start_a_session(env, monkeypatch) -> None:
+    monkeypatch.setattr(registry, "auto_walk", None)
+    for text in ("what's around me", "is the stove on"):
+        speech = _say(env, text)["speech"]
+        assert "session" not in speech.lower() and "camera" in speech.lower()
+
+
+def test_around_and_questions_with_a_walk(env) -> None:
+    assert _say(env, "what do you see")["speech"] == "around s1"
+    assert _say(env, "is the stove on")["speech"] == "answer to is the stove on"
+    assert env.engine.calls == [("is the stove on", "s1", "kitchen")]
+
+
+def test_client_actions(env) -> None:
+    assert _say(env, "sonar on")["client_action"] == "sonar_on"
+    assert _say(env, "sonar off")["client_action"] == "sonar_off"
+    assert _say(env, "be quiet")["client_action"] == "quieter"
+    assert _say(env, "more detail")["client_action"] == "louder"
+
+
+def test_audio_command_is_transcribed_first(env, monkeypatch) -> None:
+    monkeypatch.setattr(phone, "_transcribe", lambda data, mime: "sonar on")
+    r = env.client.post("/v1/phone/command", files={"audio": ("a.webm", b"abc", "audio/webm")})
+    assert r.status_code == 200
+    assert r.json()["transcription"] == "sonar on" and r.json()["client_action"] == "sonar_on"
+    r = env.client.post("/v1/phone/command", files={"audio": ("a.webm", b"", "audio/webm")})
+    assert r.status_code == 400
+
+
+def test_story_last_seen_and_usual_place(env, monkeypatch) -> None:
+    env.personal.sightings["keys"] = PersonalSighting("keys", "s0", "kitchen", NOW - 600, "right", "")
+    assert _say(env, "when did I last see my keys")["speech"] == (
+        "I last saw your keys on your right in the kitchen, about 10 minutes ago.")
+    monkeypatch.setattr(registry, "object_memory", SimpleNamespace(
+        usual_place=lambda t: "near the desk in the bedroom" if t == "cup" else None,
+        last_seen_text=lambda t, now: None))
+    assert _say(env, "where do I usually leave my cup")["speech"] == "Usually near the desk in the bedroom."
+    assert _say(env, "where do I usually keep my keys")["speech"] == (
+        "I haven't seen your keys on enough walks yet to know where they usually are.")
+    assert _say(env, "when did I last see my hat")["speech"] == "I don't remember seeing your hat."

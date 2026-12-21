@@ -463,6 +463,16 @@ class QueryEngine:
             return f"I can't recognise {phrase} yet. " + _CAN_FIND
         return self._locate_classes(classes, phrase, session_id, location_name)
 
+    def find(
+        self, phrase: str, *, session_id: str, location_name: str = "", include_past: bool = True,
+    ) -> Optional[str]:
+        """Like :meth:`locate`, but None when memory knows nothing about it,
+        so the caller can try other sources."""
+        classes = resolve_classes(phrase)
+        if not classes or not session_id:
+            return None
+        return self._find_classes(classes, session_id, location_name, include_past)
+
     def _locate_classes(
         self,
         classes: list[str],
@@ -470,6 +480,24 @@ class QueryEngine:
         session_id: str,
         location_name: str,
     ) -> str:
+        found = self._find_classes(classes, session_id, location_name, include_past=True)
+        if found is not None:
+            return found
+        if classes[0] == "person":
+            return "I haven't seen anyone during this visit."
+        noun = sp.spoken_name(classes[0]) if len(classes) == 1 else phrase
+        return (
+            f"I haven't seen {sp.with_article(noun)} yet. "
+            "Try turning slowly so the camera can look around."
+        )
+
+    def _find_classes(
+        self,
+        classes: list[str],
+        session_id: str,
+        location_name: str,
+        include_past: bool,
+    ) -> Optional[str]:
         now = self._clock()
         sg = self.spatial_graph
 
@@ -491,8 +519,8 @@ class QueryEngine:
             obj = max(objects, key=lambda o: o.get("last_seen", 0.0))
             return self._describe_sighting(obj, now)
 
-        if classes[0] == "person":
-            return "I haven't seen anyone during this visit."
+        if classes[0] == "person" or not include_past:
+            return None
 
         earlier = self._find_in_past_sessions(classes, session_id, location_name)
         if earlier is not None:
@@ -510,12 +538,7 @@ class QueryEngine:
             if near:
                 text += f", {near}"
             return text + "."
-
-        noun = sp.spoken_name(classes[0]) if len(classes) == 1 else phrase
-        return (
-            f"I haven't seen {sp.with_article(noun)} yet. "
-            "Try turning slowly so the camera can look around."
-        )
+        return None
 
     def _describe_sighting(self, obj: dict[str, Any], now: float) -> str:
         cls = obj["class"]

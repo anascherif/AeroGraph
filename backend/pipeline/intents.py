@@ -1,0 +1,102 @@
+"""What a spoken command means.
+
+Rules, not a language model: the phone needs an answer in well under a
+second, offline, and the same words must always do the same thing. Help is
+matched only when the whole utterance is a call for help, so "help me find
+my keys" is a search and can never start an alert.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+_CONTRACTIONS = {
+    "what's": "what is", "where's": "where is", "i'm": "i am", "it's": "it is",
+    "that's": "that is", "who's": "who is", "there's": "there is",
+}
+_HELP = frozenset({
+    "help", "help me", "call for help", "i need help", "get help", "emergency",
+    "please help", "help please", "help me please", "please help me",
+})
+_OKAY = frozenset({
+    "i am okay", "i am ok", "i am fine", "i am alright", "i am all right",
+    "stop", "cancel", "okay", "ok",
+})
+_SONAR_ON = frozenset({"sonar on", "start sonar", "turn on sonar", "turn on the sonar",
+                       "turn sonar on", "turn the sonar on", "sonar"})
+_SONAR_OFF = frozenset({"sonar off", "stop sonar", "stop the sonar", "turn off sonar",
+                        "turn off the sonar", "turn sonar off", "turn the sonar off", "no sonar"})
+_QUIETER = ("be quiet", "quieter", "less talking", "talk less", "stop talking", "shorter")
+_LOUDER = ("talk more", "more detail", "say more", "tell me more", "longer")
+_CHANGED = ("what changed", "what has changed", "what is different", "anything new",
+            "anything changed", "what is new", "has anything changed")
+_AROUND = ("what is around me", "what is around", "what do you see", "what can you see",
+           "what is in front of me", "what is ahead", "look around", "describe")
+_WHERE_AM_I = frozenset({"where am i", "where am i now", "what room is this",
+                         "which room am i in", "what room am i in"})
+
+_OBJ = r"(?:my |the |a |an |our )?(?P<x>.+)"
+_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("remember", re.compile(r"^remember (?:this|that|it) as " + _OBJ + "$")),
+    ("remember", re.compile(r"^(?:this|that) is my (?P<x>.+)$")),
+    ("forget", re.compile(r"^forget (?:about )?" + _OBJ + "$")),
+    ("story", re.compile(r"^when did i (?:last )?see " + _OBJ + "$")),
+    ("story", re.compile(r"^when was " + _OBJ + r" last seen$")),
+    ("story", re.compile(r"^where do i usually (?:leave|keep|put) " + _OBJ + "$")),
+    ("set_place", re.compile(r"^(?:i am|we are) (?:in|at) " + _OBJ + "$")),
+    ("set_place", re.compile(r"^this is the (?P<x>.+)$")),
+    ("where", re.compile(r"^where (?:is|are) " + _OBJ + "$")),
+    ("where", re.compile(r"^where did i (?:leave|put) " + _OBJ + "$")),
+    ("where", re.compile(r"^have you seen " + _OBJ + "$")),
+    ("where", re.compile(r"^(?:can you )?(?:help me )?(?:find|locate) " + _OBJ + "$")),
+]
+_TRAILING = re.compile(r"(?: please| for me| now)+$")
+_LEADING = re.compile(r"^(?:hey |okay |ok |so |please |can you |could you )+")
+
+
+@dataclass(frozen=True)
+class Intent:
+    kind: str
+    arg: str = ""
+
+
+def normalise(text: str) -> str:
+    t = text.lower().replace("\u2019", "'")
+    t = re.sub(r"[^\w\s']", " ", t)
+    words = [_CONTRACTIONS.get(w, w) for w in t.split()]
+    return " ".join(words).replace("'", "")
+
+
+def _strip_fillers(t: str) -> str:
+    return _TRAILING.sub("", _LEADING.sub("", t)).strip()
+
+
+def classify(text: str) -> Intent:
+    t = normalise(text)
+    if t in _HELP:
+        return Intent("help")
+    if t in _OKAY:
+        return Intent("okay")
+    bare = _strip_fillers(t)
+    if bare in _SONAR_OFF:
+        return Intent("sonar_off")
+    if bare in _SONAR_ON:
+        return Intent("sonar_on")
+    if bare in _WHERE_AM_I:
+        return Intent("where_am_i")
+    if any(bare.startswith(p) for p in _QUIETER):
+        return Intent("quieter")
+    if any(bare.startswith(p) for p in _LOUDER):
+        return Intent("louder")
+    for kind, pattern in _PATTERNS:
+        m = pattern.match(bare) or pattern.match(t)
+        if m:
+            arg = _strip_fillers(m.group("x"))
+            if arg:
+                return Intent(kind, arg)
+    if any(p in bare for p in _CHANGED):
+        return Intent("changed")
+    if any(bare.startswith(p) for p in _AROUND):
+        return Intent("around")
+    return Intent("question", text.strip())

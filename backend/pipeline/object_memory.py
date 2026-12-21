@@ -223,15 +223,9 @@ class ObjectMemory:
                 and last.side == sp.AHEAD
                 and last.distance in HAZARD_BANDS
             )
-            if obj.name:
-                spoken = f"your {obj.name}"
-            elif counts.get(obj.cls, 0) > 1:
-                spoken = obj.label.replace(obj.cls, sp.spoken_name(obj.cls), 1)
-            else:
-                spoken = sp.object_reference(obj.cls)
             return {
                 "label": obj.name or obj.label,
-                "spoken": spoken,
+                "spoken": _spoken_ref(obj, counts),
                 "cls": obj.cls,
                 "status": status,
                 "before": before,
@@ -293,6 +287,21 @@ class ObjectMemory:
         obj = self._find(label_or_name)
         return self.store.sightings(obj.id, limit=limit) if obj else []
 
+    def last_seen_text(self, text: str, now: float) -> Optional[str]:
+        """'I last saw your cup near the desk in the bedroom, 10 minutes ago.'"""
+        for obj in self.store.find(text):
+            sightings = self.store.sightings(obj.id, limit=1)
+            if not sightings:
+                continue
+            last = sightings[0]
+            counts = Counter(o.cls for o in self.store.objects(obj.place))
+            near = self._anchor_phrase(last.anchors[0], counts) if last.anchors else ""
+            where = " ".join(p for p in (near, place_phrase(obj.place)) if p)
+            ref = _spoken_ref(obj, counts)
+            seen = f"I last saw {ref} {where}" if where else f"I last saw {ref}"
+            return f"{seen}, {sp.recency_phrase(last.ts, now)}."
+        return None
+
     def usual_place(self, label_or_name: str) -> Optional[str]:
         for obj in self.store.find(label_or_name):
             if obj.usual_anchor:
@@ -301,6 +310,14 @@ class ObjectMemory:
                 anchor = self._anchor_phrase(obj.usual_anchor, counts)
                 return f"{anchor} {where}".strip()
         return None
+
+
+def _spoken_ref(obj: StoredObject, counts: Counter) -> str:
+    if obj.name:
+        return f"your {obj.name}"
+    if counts.get(obj.cls, 0) > 1:
+        return obj.label.replace(obj.cls, sp.spoken_name(obj.cls), 1)
+    return sp.object_reference(obj.cls)
 
 
 _SPOKEN_ORDER = {"out_of_place": 0, "moved": 1, "missing": 2, "new": 3, "back": 4}
