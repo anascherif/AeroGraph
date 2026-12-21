@@ -52,6 +52,14 @@ routers and pipeline stages share loaded models.
 | `pipeline/temporal_diff.py` | Moved, new, missing and not-in-view objects; hazards first |
 | `pipeline/hazard_announcer.py` | Obstacle alerts with cooldowns and a rate limit |
 | `pipeline/keyframe_index.py` | CLIP embeddings in ChromaDB for visual search |
+| `pipeline/phone_camera.py`, `phone_link.py`, `api/phone.py` | Frames pushed by the phone; events (walk, place, changes, announce, nearby) sent back on the same socket |
+| `pipeline/auto_walk.py` | Starts a walk on the first frame and ends it after 120 s without one; recognises the place and says what changed on arrival |
+| `pipeline/place_recognition.py` | Naming the room from CLIP keyframe similarity, or asking |
+| `pipeline/fingerprints.py`, `identity.py` | DINOv3/DINOv2 fingerprints and REMIND-style identities ("chair 1") |
+| `pipeline/memory_store.py`, `object_memory.py` | The lasting memory in SQLite: objects, fingerprints, sightings, usual places, taught things; spoken changes |
+| `pipeline/what_changed.py` | Arrival and "what changed?" text, from the lasting memory or else the walk's own diff |
+| `pipeline/personal_objects.py` | Teaching and spotting "my keys" |
+| `pipeline/intents.py`, `phone_commands.py` | Voice commands: what was said to what to do and say |
 | `pipeline/retention.py` | Deleting a session's data everywhere; expiring old sessions |
 | `pipeline/safety_monitor.py`, `safety_answers.py`, `safety_store.py` | Distress detection, the confirmation state machine, answer judging, contacts and incidents |
 | `notifiers/` | Telegram, WhatsApp bridge client, Twilio; parallel sends with time limits |
@@ -69,6 +77,7 @@ Everything is under `DATA_DIR` (default `data/`):
 |------|----------|------------|
 | `data/sessions/session_*.json` | What was seen, where in the frame, and when | Deleting the session, or retention |
 | `data/chroma/` | CLIP embeddings of keyframes (no images) | Deleting the session, or retention |
+| `data/memory.sqlite3` | Remembered things (fingerprints, not pictures), their sightings and usual places, taught things | The Memory tab; deleting a session removes its sightings |
 | `data/safety/` | Contacts and the incident log | The Safety tab |
 | `backend/models/` | The exported YOLO model | Delete the file to re-export |
 

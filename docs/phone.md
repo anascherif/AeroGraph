@@ -36,45 +36,132 @@ phone: copy `data/tls/aerograph-ca.crt` to it, then **Settings → Security
 
 ## Use it
 
-The screen has four controls, in the order TalkBack reads them:
+Open the page and put the phone in a chest strap or shirt pocket, camera
+facing ahead. There is nothing to start: the camera turns on by itself, you
+hear a short tone and "AeroGraph ready", and a walk begins with the first
+picture. It ends by itself after two minutes without one (phone locked or
+page closed).
+
+The screen, in the order TalkBack reads it:
 
 | Control | What it does |
 |---|---|
-| **Ask a question** | Tap, ask ("where are my keys?"), tap again. The answer is spoken and shown. |
+| **Ask** (half the screen) | Tap, speak, tap again. Every command below works here. |
 | **What is around me?** | One tap: what the camera sees now, closest first. |
-| **Where are you?** | The place name for this walk, remembered for next time. |
-| **Start walking / Stop walking** | Turns the phone's camera on and records the walk. |
+| **Pause camera / Resume camera** | Stops the camera without closing the page. |
+| **Open the full dashboard** | For a sighted helper. |
 
-While walking, obstacle warnings are spoken ("Chair ahead, within reach")
-and the phone vibrates: a long double buzz for something close in the way.
-The screen stays on, because a locked phone stops its camera. If the
-laptop or Wi-Fi drops, the phone says so and reconnects by itself.
+### What you hear by itself
 
-The safety check works as on the dashboard: after a likely fall the phone
-asks "Are you okay?", and contacts are alerted only if nobody answers.
+- **The room.** A few seconds into a walk AeroGraph recognises the room
+  from earlier visits and says it ("Kitchen."). If it isn't sure it asks
+  "Where are you?": answer by tapping Ask and saying "I am in the kitchen".
+  It remembers that name for next time.
+- **What changed.** About 8 seconds after the room is known, if anything
+  is different since your last visit there, you hear the three most
+  important changes: things in the way first, then things out of their
+  usual place, moved, missing, new. "Say what changed for more."
+- **Obstacles.** "Chair ahead, within reach", from the side it is on (left
+  ear, right ear, both) with a tone, and a long double buzz when it is close
+  in your way.
+- **Sonar**, when turned on: a tick that speeds up as the nearest thing gets
+  closer, panned to its side.
+
+### Voice commands
+
+Tap **Ask**, say one of these, tap again. Words like "please", "can you"
+and "my" are fine.
+
+| Say | What happens |
+|---|---|
+| "What is around me?" / "What do you see?" | What the camera sees now. |
+| "What changed?" | Everything different since the last visit here. |
+| "Where are my keys?" / "Have you seen the remote?" / "Help me find my wallet" | Where it is now, or when and where it was last seen, or "I may have seen something like that" from the pictures. |
+| "When did I last see my mug?" / "Where do I usually keep my keys?" | Its story: last seen, and its usual place. |
+| "Remember this as my keys" | "Hold it in front of the camera." Hold it up, filling the middle of the view, until you hear it is remembered (about 5 seconds). From then on it is spotted on every walk. |
+| "Forget my keys" | Forgets a taught thing. |
+| "Where am I?" | The room's name. |
+| "I am in the bedroom" / "This is the bedroom" | Names the room for this walk and the next ones. |
+| "Sonar on" / "Sonar off" | The distance tick. |
+| "Be quiet" / "Talk more" | Only warnings, or everything again. Vibration always stays on. |
+| "Help" / "I need help" | 5 seconds to cancel (tap anywhere or say "cancel"), then your emergency contacts are alerted. |
+| "I'm okay" | Answers "Are you okay?" after a fall. |
+| Anything else | Answered from memory, or by the language model when one is set. |
+
+### Falls
+
+The phone's motion sensor notices a fall (a drop, a hard impact, then
+lying still) and the phone asks "Are you okay?" out loud and with a buzz
+every 3 seconds. Say "I'm okay" or tap the screen to cancel. With no answer
+your contacts get a message with the time and the last known room. The
+laptop's camera-based check still runs too.
 
 ## What runs where
 
 | On the phone | On the laptop |
 |---|---|
 | Camera frames, about 6 a second, 640 px JPEG | Object detection (YOLO11n) and the walk's memory |
-| Recording questions | Speech-to-text with Parakeet V3, the offline model from [Handy](https://github.com/cjpais/handy); Groq when it fails or for "Are you okay?" answers, which can be Arabic |
+| Recording questions, the fall detector, earcons and sonar | Speech-to-text with Parakeet V3, the offline model from [Handy](https://github.com/cjpais/handy); Groq when it fails or for "Are you okay?" answers, which can be Arabic |
 | Speaking answers and warnings | Answers: from memory, or Groq / NVIDIA for open questions |
-| Vibration | Object identities ("chair 1", "chair 2"), after [REMIND](https://github.com/cvar-vision-dl/remind-reid-tracker), on CLIP |
+| Vibration | Object identities and the lasting memory, after [REMIND](https://github.com/cvar-vision-dl/remind-reid-tracker), on DINOv3; room recognition and taught things on CLIP |
 
 Audio and pictures go only to the laptop, except: a question goes to Groq if
 the offline model fails, and the text of an open question goes to the
 language model. Set `AEROGRAPH_STT_ENGINE=local` to keep all audio on the
 laptop.
 
-## Object identities
+## Lasting memory
 
-With CLIP installed (`requirements-visual.txt`), objects of one kind are
-told apart by how they look: the dashboard labels boxes "chair 1", "chair 2",
-and "how many chairs are there?" can be answered. People are never given
-an identity. The thresholds are starting points for CLIP RN50; if one object
-keeps getting two numbers, lower `AEROGRAPH_REID_NEW_THRESHOLD` (default
-0.80); if two objects share one, raise it. `AEROGRAPH_REID=0` turns it off.
+AeroGraph remembers **things, not people**: each chair, mug or bag it sees
+is kept with a visual fingerprint, the room, what it was near and when. On
+the next walk it recognises the same mug, so it can tell "your mug moved
+from the desk to the shelf" from "a new mug". Taught things ("my keys") are
+looked for on every walk, in any room. People are never stored or
+identified.
+
+The fingerprints come from Meta's DINOv3 (ViT-S/16), the model REMIND
+uses. It needs a free Hugging Face account that has accepted the DINOv3
+licence:
+
+1. Open https://huggingface.co/facebook/dinov3-vits16-pretrain-lvd1689m,
+   log in and accept the licence.
+2. On the laptop: `hf auth login` and paste a read token.
+
+Without that, AeroGraph uses DINOv2 (no licence step), which is a little
+weaker. A sighted helper can see, name ("blue mug") and delete what is
+remembered in the dashboard's **Memory** tab. Deleting a walk in the
+Sessions tab removes its sightings too.
+
+## Settings
+
+In `.env`. The defaults are starting points; change one only if the
+behaviour below happens in your home.
+
+| Setting | Default | Change it when |
+|---|---|---|
+| `AEROGRAPH_REID_MODEL` | `auto` | `auto` is DINOv3, else DINOv2. `dinov3`, `dinov2` or `clip` to force one. |
+| `AEROGRAPH_REID_NEW_THRESHOLD` | 0.65 (DINO), 0.80 (CLIP) | One object keeps getting two numbers: lower it. Two objects share one: raise it. `scripts/calibrate_reid.py` measures it on a recorded walk. |
+| `AEROGRAPH_PLACE_MIN_SIM` | 0.80 | It keeps asking "Where are you?" in a room it knows: lower it. It names the wrong room: raise it. |
+| `AEROGRAPH_PLACE_MARGIN` | 0.03 | It mixes up two similar rooms: raise it (it will ask more often). |
+| `AEROGRAPH_PERSONAL_MATCH_SIM` | 0.80 | A taught thing is never spotted: lower it. Other things are taken for it: raise it. |
+| `AEROGRAPH_VISUAL_SEARCH_MIN_SIM` | 0.25 | "I may have seen something like that" comes too often for wrong things: raise it. |
+| `AEROGRAPH_RECORD_WALK` | 0 | 1 saves every walk as a video in `data/recordings/` for tuning. It records your home: turn it off after. |
+| `AEROGRAPH_REID` | 1 | 0 turns object identities and the lasting memory off. |
+
+## Limits
+
+- **The screen must stay on.** Android stops a web page's camera when the
+  phone locks. The page keeps the screen awake; set the screen to dim but
+  not lock if your phone ignores it.
+- **Wear it on the chest.** In a hand or pocket the camera sees the floor
+  or the inside of the pocket. A chest strap or lanyard clip pointing ahead
+  works best; it also keeps the fall detector's readings clean.
+- **Battery.** Camera, Wi-Fi and the screen stay on for the whole walk,
+  which drains the battery much faster than normal use. Charge between
+  walks.
+- **Home Wi-Fi only.** The laptop does the seeing. Outside its Wi-Fi the
+  phone says the laptop is unreachable; obstacle warnings stop.
+- **English only** for now.
 
 ## Troubleshooting
 

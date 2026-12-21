@@ -38,10 +38,22 @@ unless you turn on an optional cloud service.
 
 **For the person using it**
 
-- **Just a phone.** In [phone mode](docs/phone.md) the phone's browser is the
-  camera, microphone and speaker: four large buttons, everything spoken, a
-  buzz for close obstacles. No app to install; the laptop on the same Wi-Fi
-  does the work.
+- **Just a phone, nothing to start.** In [phone mode](docs/phone.md) the
+  phone's browser is the camera, microphone and speaker. Open the page and
+  walk: the camera starts by itself, walks start and stop by themselves, and
+  one big Ask button takes every command by voice. No app to install; the
+  laptop on the same Wi-Fi does the work.
+- **A camera with a memory.** It remembers each thing it sees across days
+  and recognises the room you walk into. On arrival it says what changed
+  since your last visit: "Your mug moved from the desk to the shelf." Teach
+  it your own things ("remember this as my keys") and ask for them in any
+  room.
+- **Falls and help from the phone.** The phone's motion sensor notices a
+  fall and asks "Are you okay?"; saying "help" alerts your contacts after 5
+  seconds to cancel.
+- **Sound that points.** Warnings come from the side the obstacle is on,
+  short tones say what happened, and an optional sonar ticks faster as
+  things get closer.
 - **Obstacle alerts while walking.** "Chair ahead, within reach." "Someone on
   your left, close by." Only when something appears or comes closer, never more
   than one every 2.5 seconds. Urgent alerts interrupt whatever is being read.
@@ -52,8 +64,8 @@ unless you turn on an optional cloud service.
   Parakeet V3, the offline model of [Handy](https://github.com/cjpais/handy);
   the cloud is only a fallback.
 - **Which chair is which.** Objects of one kind are told apart and recognised
-  when they come back, after [REMIND](https://github.com/cvar-vision-dl/remind-reid-tracker).
-  People are never identified.
+  when they come back, after [REMIND](https://github.com/cvar-vision-dl/remind-reid-tracker),
+  with Meta's DINOv3. People are never stored or identified.
 - **Works offline for the important questions.** "Where is..." and "what's
   around me?" are answered from local memory. Open questions go to a language
   model when one is configured; if it's slow or missing, the answer still
@@ -246,9 +258,13 @@ It builds on [Ultralytics YOLO](https://github.com/ultralytics/ultralytics),
 [Next.js](https://nextjs.org/) and [whatsapp-web.js](https://wwebjs.dev/).
 Offline speech-to-text uses Parakeet V3 as chosen by
 [Handy](https://github.com/cjpais/handy) (MIT), run with
-[onnx-asr](https://github.com/istupakov/onnx-asr). Object identities follow
-the method of [REMIND](https://github.com/cvar-vision-dl/remind-reid-tracker)
-(MIT; Diaz-Pereda et al., 2026), with CLIP embeddings in place of DINOv3.
+[onnx-asr](https://github.com/istupakov/onnx-asr). Object identities and
+the lasting memory follow the method of
+[REMIND](https://github.com/cvar-vision-dl/remind-reid-tracker) (MIT;
+Diaz-Pereda et al., 2026), on Meta's
+[DINOv3](https://github.com/facebookresearch/dinov3) (released under its own
+DINOv3 License, which each user accepts on Hugging Face) or, without it,
+[DINOv2](https://github.com/facebookresearch/dinov2) (Apache-2.0).
 
 ## License
 

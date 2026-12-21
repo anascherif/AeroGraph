@@ -80,8 +80,6 @@ DASHBOARD_DIR: Path | None = (PROJECT_ROOT / _dashboard_dir) if _dashboard_dir e
 # Follows DATA_DIR unless set explicitly, so one variable moves all data.
 CHROMA_PATH: Path = PROJECT_ROOT / os.getenv("CHROMA_PATH", str(DATA_DIR / "chroma"))
 MEMORY_DB_PATH: Path = DATA_DIR / "memory.sqlite3"
-# Debug only, privacy-sensitive: save the phone's frames of each walk as a
-# video in DATA_DIR/recordings, to tune thresholds on real footage.
 # Naming the room from earlier visits (CLIP image similarity): the best place
 # must reach PLACE_MIN_SIM and beat the second by PLACE_MARGIN, else it asks.
 PLACE_MIN_SIM: float = float(os.getenv("AEROGRAPH_PLACE_MIN_SIM", "0.80"))
@@ -91,6 +89,8 @@ PERSONAL_MATCH_SIM: float = float(os.getenv("AEROGRAPH_PERSONAL_MATCH_SIM", "0.8
 # CLIP text-to-image similarity for "I may have seen something like that";
 # text-image scores run far lower than image-image ones.
 VISUAL_SEARCH_MIN_SIM: float = float(os.getenv("AEROGRAPH_VISUAL_SEARCH_MIN_SIM", "0.25"))
+# Debug only, privacy-sensitive: save the phone's frames of each walk as a
+# video in DATA_DIR/recordings, to tune thresholds on real footage.
 RECORD_WALK: bool = os.getenv("AEROGRAPH_RECORD_WALK", "0").strip().lower() in ("1", "true", "yes", "on")
 SAFETY_DIR: Path = DATA_DIR / "safety"
 

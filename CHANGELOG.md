@@ -7,6 +7,26 @@ All notable changes are listed here. The format follows
 ## [Unreleased]
 
 ### Added
+- A blind-first phone (`docs/phone.md`): the camera starts with the page and
+  walks start and stop by themselves; one large Ask button takes voice
+  commands (where is, what changed, remember this as my X, forget, where am
+  I, I am in the X, sonar on/off, be quiet, help, I'm okay); a help
+  countdown that any tap cancels; spoken status ("AeroGraph ready").
+- Lasting object memory across walks after REMIND, on DINOv3 (DINOv2 when
+  its licence is not accepted; `AEROGRAPH_REID_MODEL`): the same mug is
+  recognised on later days, with its usual place and history ("when did I
+  last see my mug?").
+- Room recognition from earlier visits (`AEROGRAPH_PLACE_MIN_SIM`,
+  `AEROGRAPH_PLACE_MARGIN`), and the three most important changes said on
+  arrival.
+- Taught personal objects ("remember this as my keys"), spotted on every
+  walk (`AEROGRAPH_PERSONAL_MATCH_SIM`).
+- Fall detection from the phone's accelerometer, `POST /v1/safety/fall` and
+  `POST /v1/safety/help`.
+- Earcons, obstacle warnings panned to their side, and a distance sonar.
+- The dashboard's Memory tab and `/v1/memory`: see, name and forget what is
+  remembered.
+- `AEROGRAPH_RECORD_WALK` saves walks as video for tuning thresholds.
 - Phone mode (`python scripts/phone_mode.py`, `docs/phone.md`): an Android
   phone's browser is the camera, microphone and speaker, with a walking
   screen of four large controls, spoken status, vibration for close
