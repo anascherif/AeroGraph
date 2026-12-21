@@ -246,6 +246,15 @@ export type PhoneEvent =
   | { type: "nearby"; items: NearbyItem[]; ts?: number }
   | AnnounceEvent
 
+/** POST /v1/phone/command(_text): what to say and what the phone should do. */
+export interface CommandResult {
+  transcription: string
+  intent: string
+  arg: string
+  speech: string
+  client_action: "sonar_on" | "sonar_off" | "quieter" | "louder" | "help_countdown" | "ask_place" | "teach" | null
+}
+
 /** Events attached to a frame by server-side frame observers. */
 export type StreamEvent = AnnounceEvent | { type: string; [key: string]: unknown }
 

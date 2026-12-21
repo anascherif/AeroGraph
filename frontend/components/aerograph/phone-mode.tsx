@@ -1,42 +1,99 @@
 "use client"
 
-import { Footprints, Loader2, Mic, Radar, Send, Square } from "lucide-react"
+import { Loader2, Mic, Pause, Play, Radar, Send } from "lucide-react"
 import Link from "next/link"
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { AnnouncerProvider, useAnnounce } from "@/lib/aerograph/announcer"
-import { ApiError, startSession, stopSession } from "@/lib/aerograph/client"
+import { ApiError, phoneCommand, phoneCommandText, requestHelp } from "@/lib/aerograph/client"
 import { adoptLinkToken } from "@/lib/aerograph/config"
-import { LiveStreamProvider, useLiveStatus } from "@/lib/aerograph/live-stream"
-import { SafetyProvider } from "@/lib/aerograph/safety-provider"
-import { SessionProvider, useSession } from "@/lib/aerograph/session-context"
+import { installAudioUnlock, panFor, playEarcon, playSonarTick } from "@/lib/aerograph/earcons"
+import { HelpCountdown } from "@/lib/aerograph/help-countdown"
+import { routePhoneEvent, type SpokenPriority, vibrationFor } from "@/lib/aerograph/phone-events"
+import { SafetyProvider, useSafety } from "@/lib/aerograph/safety-provider"
+import { SessionProvider } from "@/lib/aerograph/session-context"
+import { pickSonarTarget, Sonar } from "@/lib/aerograph/sonar"
+import { type SpeechLevel, speak, stopSpeaking, ttsAvailable } from "@/lib/aerograph/tts"
+import type { CommandResult, PhoneEvent } from "@/lib/aerograph/types"
+import { useFallDetection, useMotionRecording } from "@/lib/aerograph/use-fall-detection"
 import { type PhoneCameraState, usePhoneCamera } from "@/lib/aerograph/use-phone-camera"
-import { VoiceProvider, useVoice } from "@/lib/aerograph/voice-context"
+import { useVoice, VoiceProvider } from "@/lib/aerograph/voice-context"
 import { SafetyBanner } from "./safety-banner"
 
-// The phone screen for the person walking: few, very large controls in the
-// order a screen reader swipes through them, and every change spoken.
+// The phone screen for the person walking. The camera starts by itself and
+// walks start and stop by themselves, so there is nothing to set up: one
+// big Ask button, everything else said aloud, felt as vibration, or heard
+// as a short sound on the side where it is.
 
-const PLACE_KEY = "aerograph:phone-place"
-const AROUND_ME_QUESTION = "What is around me right now?"
+const QUIET_KEY = "aerograph:phone-quiet"
+const SONAR_KEY = "aerograph:phone-sonar"
+const LOST_AFTER_MS = 3000
+// Time to hear "Hold it in front of the camera" and lift the thing up.
+const TEACH_DELAY_MS = 2500
 
 const CAMERA_TEXT: Record<PhoneCameraState, string> = {
-  off: "",
+  off: "Camera paused.",
   starting: "Starting the camera.",
-  streaming: "Camera on. Watching for obstacles.",
-  denied: "The camera is blocked. Allow the camera for this site in Chrome's settings, then press Start walking again.",
+  streaming: "Camera on.",
+  denied: "The camera is blocked. Allow the camera for this site in Chrome's settings, then reload the page.",
   unsupported: "This page needs its secure https address to use the camera. Open the pairing link from the laptop.",
   "not-phone-source": "The laptop is set to use another camera, not this phone.",
   unauthorized: "The laptop refused this phone. Open the pairing link from the laptop again.",
   reconnecting: "Lost the laptop. Reconnecting.",
 }
 
-function buzz(pattern: number | number[]) {
+const LEVELS: Record<SpokenPriority, SpeechLevel> = { high: "hazard", answer: "answer", normal: "normal" }
+
+function buzz(pattern: number[] | null) {
+  if (!pattern) return
   try {
     navigator.vibrate?.(pattern)
   } catch {
     // Not every browser lets a page vibrate.
   }
 }
+
+function readFlag(key: string): boolean {
+  try {
+    return window.localStorage.getItem(key) === "1"
+  } catch {
+    return false
+  }
+}
+
+function writeFlag(key: string, on: boolean) {
+  try {
+    window.localStorage.setItem(key, on ? "1" : "0")
+  } catch {
+    // Not remembered next time; harmless.
+  }
+}
+
+const FLAG_EVENT = "aerograph:phone-flag"
+const noSubscribe = () => () => {}
+
+function subscribeFlags(onChange: () => void) {
+  window.addEventListener(FLAG_EVENT, onChange)
+  window.addEventListener("storage", onChange)
+  return () => {
+    window.removeEventListener(FLAG_EVENT, onChange)
+    window.removeEventListener("storage", onChange)
+  }
+}
+
+/** A remembered on/off setting; off in the prerender, so hydration always matches. */
+function useStoredFlag(key: string): [boolean, (on: boolean) => void] {
+  const on = useSyncExternalStore(subscribeFlags, () => readFlag(key), () => false)
+  const set = useCallback(
+    (value: boolean) => {
+      writeFlag(key, value)
+      window.dispatchEvent(new Event(FLAG_EVENT))
+    },
+    [key],
+  )
+  return [on, set]
+}
+
+const wantsMotionRecording = () => new URLSearchParams(window.location.search).has("record-motion")
 
 // Runs when the page's code loads, before any provider connects, so a
 // pairing link's token is used from the first request.
@@ -54,9 +111,7 @@ export function PhoneApp() {
       <AnnouncerProvider>
         <SafetyProvider>
           <VoiceProvider>
-            <LiveStreamProvider>
-              <PhoneScreen />
-            </LiveStreamProvider>
+            <PhoneScreen />
           </VoiceProvider>
         </SafetyProvider>
       </AnnouncerProvider>
@@ -65,182 +120,314 @@ export function PhoneApp() {
 }
 
 function PhoneScreen() {
-  const { active, setActive } = useSession()
   const voice = useVoice()
-  const { alerts } = useLiveStatus()
-  const camera = usePhoneCamera(Boolean(active))
+  const safety = useSafety()
   const announce = useAnnounce()
-  const [place, setPlace] = useState("Home")
-  const [busy, setBusy] = useState(false)
-  const [problem, setProblem] = useState<string | null>(null)
+  const [paused, setPaused] = useState(false)
+  const [quiet, setQuietMode] = useStoredFlag(QUIET_KEY)
+  const [sonarOn, setSonarMode] = useStoredFlag(SONAR_KEY)
+  const recordMotion = useSyncExternalStore(noSubscribe, wantsMotionRecording, () => false)
+  const [place, setPlace] = useState("")
+  const [lastSaid, setLastSaid] = useState("")
+  const [helpN, setHelpN] = useState<number | null>(null)
+  const [aroundBusy, setAroundBusy] = useState(false)
+  const quietRef = useRef(quiet)
+  const [sonar] = useState(() => new Sonar((t) => playSonarTick(panFor(t.side))))
+  const [help] = useState(() => new HelpCountdown())
 
   useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(PLACE_KEY)
-      if (saved) setPlace(saved)
-    } catch {
-      // Storage unavailable: start from "Home" every time.
-    }
+    installAudioUnlock()
   }, [])
+
+  useEffect(() => {
+    quietRef.current = quiet
+  }, [quiet])
+
+  const say = useCallback(
+    (text: string, level: SpeechLevel) => {
+      if (!text) return
+      setLastSaid(text)
+      if (ttsAvailable()) speak(text, { level })
+      else announce(text, { assertive: level === "safety" || level === "hazard" })
+    },
+    [announce],
+  )
+
+  const onEvent = useCallback(
+    (e: PhoneEvent) => {
+      routePhoneEvent(e, {
+        onWalk: (w) => {
+          if (w.state === "started") setPlace("")
+        },
+        onPlace: (p) => setPlace(p.name),
+        onNearby: (n) => sonar.update(pickSonarTarget(n.items)),
+        onSpoken: (s, ev) => {
+          buzz(vibrationFor(ev))
+          if (s.priority === "normal" && quietRef.current) return
+          if (ev.type === "announce") playEarcon("alert", { pan: s.pan })
+          say(s.text, LEVELS[s.priority])
+        },
+      })
+    },
+    [say, sonar],
+  )
+
+  const camera = usePhoneCamera(!paused, onEvent)
+  const running = !paused && camera.state === "streaming"
+
+  useEffect(() => {
+    if (sonarOn && running) sonar.start()
+    else sonar.stop()
+    return () => sonar.stop()
+  }, [sonar, sonarOn, running])
 
   const cameraText = CAMERA_TEXT[camera.state]
   const saidCamera = useRef("")
   useEffect(() => {
     if (!cameraText || cameraText === saidCamera.current) return
     saidCamera.current = cameraText
-    const trouble = !["starting", "streaming"].includes(camera.state)
+    const trouble = !["starting", "streaming", "off", "reconnecting"].includes(camera.state)
     announce(cameraText, { assertive: trouble })
     if (trouble) buzz([80, 60, 80, 60, 80])
   }, [cameraText, camera.state, announce])
 
-  // Speech says the warning; a long double buzz says it even in a loud street.
-  const lastAlert = alerts[0]
-  const buzzedFor = useRef(0)
+  const greeted = useRef(false)
+  const lost = useRef(false)
   useEffect(() => {
-    if (!lastAlert || lastAlert.id === buzzedFor.current) return
-    buzzedFor.current = lastAlert.id
-    buzz(lastAlert.priority === "high" ? [300, 120, 300] : 60)
-  }, [lastAlert])
+    if (camera.state === "streaming") {
+      if (!greeted.current) {
+        greeted.current = true
+        playEarcon("ready")
+        say("AeroGraph ready.", "normal")
+      } else if (lost.current) {
+        lost.current = false
+        playEarcon("back")
+        say("Connected.", "answer")
+      }
+      return
+    }
+    if (camera.state !== "reconnecting") return
+    const timer = setTimeout(() => {
+      lost.current = true
+      playEarcon("lost")
+      say("Lost the laptop.", "answer")
+    }, LOST_AFTER_MS)
+    return () => clearTimeout(timer)
+  }, [camera.state, say])
 
-  async function toggleWalking() {
-    if (busy) return
-    setBusy(true)
-    setProblem(null)
-    try {
-      if (active) {
-        const res = await stopSession(active.sessionId)
-        setActive(null)
-        buzz(60)
-        announce(`Stopped. I remember ${res.object_count} things at ${res.location_name}.`)
-      } else {
-        const name = place.trim() || "Home"
-        const res = await startSession(name)
-        try {
-          window.localStorage.setItem(PLACE_KEY, name)
-        } catch {
-          // Not remembered next time; harmless.
+  useEffect(() => {
+    if (safety.state !== "confirming") return
+    const pattern = vibrationFor("confirming")
+    buzz(pattern)
+    const timer = setInterval(() => buzz(pattern), 3000)
+    return () => clearInterval(timer)
+  }, [safety.state])
+
+  const onFall = useCallback(
+    (reported: boolean) => {
+      if (reported) return
+      playEarcon("alert")
+      say("I think you fell, but I can't reach the laptop. If you need help, call someone now.", "safety")
+    },
+    [say],
+  )
+  useFallDetection(running, onFall)
+  const motion = useMotionRecording(recordMotion)
+
+  const cancelHelp = useCallback(() => {
+    if (!help.cancel()) return
+    setHelpN(null)
+    say("Cancelled.", "safety")
+  }, [help, say])
+
+  const startHelp = useCallback(() => {
+    help.start(
+      (n) => {
+        setHelpN(n)
+        buzz(vibrationFor("tick"))
+      },
+      () => {
+        setHelpN(null)
+        requestHelp("phone-voice").then(
+          () => say("Calling for help now.", "safety"),
+          () => say("I couldn't reach the laptop to call for help. Call someone with your phone now.", "safety"),
+        )
+      },
+    )
+  }, [help, say])
+
+  // While counting down, any tap anywhere cancels.
+  const counting = helpN !== null
+  useEffect(() => {
+    if (!counting) return
+    const onTap = () => cancelHelp()
+    window.addEventListener("pointerdown", onTap, { capture: true })
+    return () => window.removeEventListener("pointerdown", onTap, { capture: true })
+  }, [counting, cancelHelp])
+
+  const runResult = useCallback(
+    async (res: CommandResult): Promise<void> => {
+      if (res.intent === "okay") {
+        cancelHelp()
+        if (!res.speech) stopSpeaking("hazard")
+      }
+      say(res.speech, res.client_action === "help_countdown" ? "safety" : "answer")
+      switch (res.client_action) {
+        case "sonar_on":
+          return setSonarMode(true)
+        case "sonar_off":
+          return setSonarMode(false)
+        case "quieter":
+          return setQuietMode(true)
+        case "louder":
+          return setQuietMode(false)
+        case "help_countdown":
+          return startHelp()
+        case "teach": {
+          await new Promise((r) => setTimeout(r, TEACH_DELAY_MS))
+          playEarcon("listening")
+          const taught = await phoneCommandText(`remember this as my ${res.arg}`)
+          playEarcon("done")
+          return say(taught.speech, "answer")
         }
-        setActive({ sessionId: res.session_id, locationName: res.location_name, startedAt: res.started_at })
-        buzz(60)
-        announce(`Walking at ${res.location_name}. Starting the camera.`)
+        default:
+          return
       }
+    },
+    [cancelHelp, say, setQuietMode, setSonarMode, startHelp],
+  )
+
+  const { setAudioHandler } = voice
+  useEffect(() => {
+    setAudioHandler(async (audio) => runResult(await phoneCommand(audio)))
+    return () => setAudioHandler(null)
+  }, [setAudioHandler, runResult])
+
+  const wasRecording = useRef(false)
+  useEffect(() => {
+    if (voice.isRecording && !wasRecording.current) playEarcon("listening")
+    if (!voice.isRecording && wasRecording.current) playEarcon("done")
+    wasRecording.current = voice.isRecording
+  }, [voice.isRecording])
+
+  async function aroundMe() {
+    if (aroundBusy) return
+    setAroundBusy(true)
+    try {
+      await runResult(await phoneCommandText("what is around me"))
     } catch (err) {
-      if (active && err instanceof ApiError && err.status === 404) {
-        setActive(null)
-      } else {
-        const text = err instanceof ApiError ? err.message : "The laptop did not answer. Check that it is on the same Wi-Fi."
-        setProblem(text)
-        announce(text, { assertive: true })
-        buzz([80, 60, 80, 60, 80])
-      }
+      say(
+        err instanceof ApiError ? err.message : "I couldn't reach the laptop. Check that it is on the same Wi-Fi.",
+        "answer",
+      )
     } finally {
-      setBusy(false)
+      setAroundBusy(false)
     }
   }
 
-  function talk() {
-    buzz(voice.isRecording ? [40, 40, 40] : 40)
-    voice.toggleVoice()
+  function togglePause() {
+    const next = !paused
+    setPaused(next)
+    buzz([60])
+    say(next ? "Camera paused. Nothing is being sent." : "Camera on.", "answer")
   }
 
-  const latest = voice.log[0]
-  const talkLabel = voice.isRecording
-    ? `Send question, ${voice.recordingSeconds} seconds`
+  const askLabel = voice.isRecording
+    ? `Send, ${voice.recordingSeconds} seconds`
     : voice.busy
       ? "Thinking"
-      : "Ask a question"
+      : "Ask"
+
+  const status = [
+    paused ? CAMERA_TEXT.off : cameraText,
+    place && `Place: ${place}.`,
+    quiet && "Quiet.",
+    sonarOn && "Sonar on.",
+  ]
+    .filter(Boolean)
+    .join(" ")
 
   return (
-    <main className="mx-auto flex min-h-dvh max-w-xl flex-col gap-4 px-4 pb-8 pt-4">
-      <SafetyBanner />
+    <main className="mx-auto flex min-h-dvh w-full max-w-xl flex-col gap-4 overflow-x-hidden px-4 pb-8 pt-4">
+      <h1 className="sr-only">AeroGraph</h1>
+      <p className="text-lg font-semibold" aria-live="off">
+        {status}
+      </p>
 
-      <header>
-        <h1 className="text-2xl font-bold">AeroGraph</h1>
-        <p className="mt-1 text-lg" aria-live="off">
-          {active ? `Walking at ${active.locationName}. ${cameraText}` : "Not walking. Press Start walking."}
-        </p>
-        {active && camera.state === "streaming" && (
-          <p className="text-base text-muted-foreground">{camera.fps} pictures a second</p>
-        )}
-      </header>
+      {counting && (
+        <button
+          type="button"
+          onClick={cancelHelp}
+          className="flex min-h-32 items-center justify-center rounded-3xl bg-danger px-6 text-3xl font-bold text-white outline-none focus-visible:ring-4 focus-visible:ring-ring"
+        >
+          Calling for help in {helpN}. Tap to cancel.
+        </button>
+      )}
 
       <button
         type="button"
-        onClick={talk}
+        onClick={() => voice.toggleVoice()}
         disabled={!voice.voiceSupported || (voice.busy && !voice.isRecording)}
-        className="flex min-h-40 items-center justify-center gap-4 rounded-3xl bg-primary px-6 text-3xl font-bold text-primary-foreground outline-none focus-visible:ring-4 focus-visible:ring-ring disabled:opacity-60 data-[recording=true]:bg-danger data-[recording=true]:text-white"
+        className="flex min-h-[45dvh] flex-col items-center justify-center gap-4 rounded-3xl bg-primary px-6 text-5xl font-bold text-primary-foreground outline-none focus-visible:ring-4 focus-visible:ring-ring disabled:opacity-60 data-[recording=true]:bg-danger data-[recording=true]:text-white"
         data-recording={voice.isRecording}
-        aria-describedby="talk-hint"
+        aria-describedby="ask-hint"
       >
         {voice.isRecording ? (
-          <Send className="size-10" aria-hidden />
+          <Send className="size-16" aria-hidden />
         ) : voice.busy ? (
-          <Loader2 className="size-10 animate-spin motion-reduce:animate-none" aria-hidden />
+          <Loader2 className="size-16 animate-spin motion-reduce:animate-none" aria-hidden />
         ) : (
-          <Mic className="size-10" aria-hidden />
+          <Mic className="size-16" aria-hidden />
         )}
-        {talkLabel}
+        {askLabel}
       </button>
-      <p id="talk-hint" className="-mt-2 text-base text-muted-foreground">
+      <p id="ask-hint" className="-mt-2 text-base text-muted-foreground">
         {voice.voiceSupported
-          ? "Tap, ask, then tap again. For example: where are my keys?"
+          ? "Tap, speak, tap again. Try: where are my keys? What changed? Remember this as my wallet. Sonar on. Help."
           : "The microphone needs the secure https address. Open the pairing link from the laptop."}
       </p>
 
+      {lastSaid && (
+        <p className="rounded-3xl bg-card p-5 text-2xl leading-snug" aria-live="off">
+          {lastSaid}
+        </p>
+      )}
+
       <button
         type="button"
-        onClick={() => void voice.ask(AROUND_ME_QUESTION)}
-        disabled={voice.busy}
-        className="flex min-h-28 items-center justify-center gap-4 rounded-3xl border-2 border-border bg-card px-6 text-2xl font-bold outline-none focus-visible:ring-4 focus-visible:ring-ring disabled:opacity-60"
+        onClick={() => void aroundMe()}
+        disabled={aroundBusy}
+        className="flex min-h-24 items-center justify-center gap-4 rounded-3xl border-2 border-border bg-card px-6 text-2xl font-bold outline-none focus-visible:ring-4 focus-visible:ring-ring disabled:opacity-60"
       >
         <Radar className="size-8" aria-hidden />
         What is around me?
       </button>
 
-      {latest && (
-        <section aria-labelledby="answer-title" className="rounded-3xl bg-card p-5">
-          <h2 id="answer-title" className="text-base text-muted-foreground">
-            {latest.question}
-          </h2>
-          <p className="mt-2 text-2xl leading-snug">{latest.answer || "Thinking…"}</p>
-        </section>
-      )}
+      <button
+        type="button"
+        onClick={togglePause}
+        aria-pressed={paused}
+        className="flex min-h-20 items-center justify-center gap-4 rounded-3xl border-2 border-border bg-card px-6 text-xl font-bold outline-none focus-visible:ring-4 focus-visible:ring-ring"
+      >
+        {paused ? <Play className="size-7" aria-hidden /> : <Pause className="size-7" aria-hidden />}
+        {paused ? "Resume camera" : "Pause camera"}
+      </button>
 
-      <section aria-label="Walking" className="mt-auto flex flex-col gap-3">
-        {!active && (
-          <label className="flex flex-col gap-2 text-lg">
-            Where are you?
-            <input
-              value={place}
-              onChange={(e) => setPlace(e.target.value)}
-              autoComplete="off"
-              enterKeyHint="go"
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void toggleWalking()
-              }}
-              className="min-h-14 rounded-2xl border-2 border-border bg-background px-4 text-xl outline-none focus-visible:ring-4 focus-visible:ring-ring"
-            />
-          </label>
-        )}
+      <SafetyBanner />
+
+      {recordMotion && (
         <button
           type="button"
-          onClick={() => void toggleWalking()}
-          disabled={busy}
-          className="flex min-h-24 items-center justify-center gap-4 rounded-3xl border-2 border-border bg-card px-6 text-2xl font-bold outline-none focus-visible:ring-4 focus-visible:ring-ring disabled:opacity-60 data-[active=true]:border-danger data-[active=true]:text-danger"
-          data-active={Boolean(active)}
+          onClick={() => motion.save(window.prompt("What was this? (fall, sit, walk, drop)") ?? "")}
+          className="min-h-14 rounded-2xl border-2 border-border px-4 text-lg"
         >
-          {active ? <Square className="size-8" aria-hidden /> : <Footprints className="size-8" aria-hidden />}
-          {busy ? "One moment" : active ? "Stop walking" : "Start walking"}
+          Save motion ({motion.count} samples)
         </button>
-        {problem && (
-          <p role="alert" className="text-lg text-danger">
-            {problem}
-          </p>
-        )}
-        <Link href="/" className="py-3 text-center text-base text-muted-foreground underline">
-          Open the full dashboard
-        </Link>
-      </section>
+      )}
+
+      <Link href="/" className="mt-auto py-3 text-center text-base text-muted-foreground underline">
+        Open the full dashboard
+      </Link>
     </main>
   )
 }

@@ -84,7 +84,7 @@ class CommandResponse(BaseModel):
     arg: str
     speech: str
     client_action: Optional[Literal["sonar_on", "sonar_off", "quieter", "louder",
-                                    "help_countdown", "ask_place"]] = None
+                                    "help_countdown", "ask_place", "teach"]] = None
 
 
 @router.post("/phone/command_text", response_model=CommandResponse)
@@ -98,4 +98,4 @@ async def phone_command(audio: UploadFile = File(...)) -> dict:
     if not data:
         raise HTTPException(status_code=400, detail="Empty audio file.")
     text = await run_in_threadpool(_transcribe, data, audio.content_type or "audio/webm")
-    return await run_in_threadpool(phone_commands.run_command, text)
+    return await run_in_threadpool(lambda: phone_commands.run_command(text, spoken=True))

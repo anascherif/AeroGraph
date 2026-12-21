@@ -51,6 +51,11 @@ interface VoiceContextValue {
   finishVoice: () => Promise<void>
   cancelVoice: () => void
   toggleVoice: () => void
+  /**
+   * Hand ordinary recordings (not answers to a safety check) to ``fn``
+   * instead of asking them as questions; null restores questions.
+   */
+  setAudioHandler: (fn: ((audio: Blob) => Promise<void>) | null) => void
 }
 
 const VoiceContext = createContext<VoiceContextValue | null>(null)
@@ -291,6 +296,11 @@ export function VoiceProvider({ children }: { children: React.ReactNode }) {
     [announce, askHeard, fail],
   )
 
+  const audioHandler = useRef<((audio: Blob) => Promise<void>) | null>(null)
+  const setAudioHandler = useCallback((fn: ((audio: Blob) => Promise<void>) | null) => {
+    audioHandler.current = fn
+  }, [])
+
   const finishRef = useRef<() => Promise<void>>(async () => {})
   const {
     isRecording,
@@ -372,6 +382,18 @@ export function VoiceProvider({ children }: { children: React.ReactNode }) {
       safety.followUp?.incident_id === followUpIncident &&
       (await answerFollowUp(blob, safety.answerByVoice))
     ) {
+      return
+    }
+    const handler = audioHandler.current
+    if (handler) {
+      setBusy(true)
+      try {
+        await handler(blob)
+      } catch (err) {
+        fail(err, "I couldn't reach the laptop. Try again.")
+      } finally {
+        setBusy(false)
+      }
       return
     }
     announce("Sending your question")
@@ -494,6 +516,7 @@ export function VoiceProvider({ children }: { children: React.ReactNode }) {
       finishVoice,
       cancelVoice,
       toggleVoice,
+      setAudioHandler,
     }),
     [
       log,
@@ -511,6 +534,7 @@ export function VoiceProvider({ children }: { children: React.ReactNode }) {
       finishVoice,
       cancelVoice,
       toggleVoice,
+      setAudioHandler,
     ],
   )
 

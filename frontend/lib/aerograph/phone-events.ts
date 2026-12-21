@@ -68,3 +68,51 @@ export function routePhoneEvent(e: PhoneEvent, handlers: PhoneEventHandlers): vo
   const spoken = spokenFor(e)
   if (spoken) handlers.onSpoken?.(spoken, e)
 }
+
+const VIBRATIONS = {
+  normal: [60],
+  high: [80, 60, 80],
+  confirming: [400, 200, 400, 200, 400],
+  tick: [100],
+}
+
+/** How the phone buzzes: a short pulse for a warning, a long pattern for a safety check. */
+export function vibrationFor(e: PhoneEvent | "confirming" | "tick"): number[] | null {
+  if (e === "confirming" || e === "tick") return VIBRATIONS[e]
+  if (e.type === "announce") return e.priority === "high" ? VIBRATIONS.high : VIBRATIONS.normal
+  return null
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v)
+}
+
+/** A text message from the camera push socket: an ack, a known event, or null. */
+export function parsePushMessage(raw: string): PhoneEvent | { type: "ack"; ok: boolean } | null {
+  let msg: unknown
+  try {
+    msg = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (!isRecord(msg) || typeof msg.type !== "string") return null
+  const str = (k: string) => typeof msg[k] === "string"
+  switch (msg.type) {
+    case "ack":
+      return { type: "ack", ok: msg.ok === true }
+    case "walk":
+      return msg.state === "started" || msg.state === "ended" ? (msg as PhoneEvent) : null
+    case "place":
+      return str("name") && (msg.how === "told" || msg.how === "recognised") ? (msg as PhoneEvent) : null
+    case "place_unknown":
+      return { type: "place_unknown" }
+    case "changes":
+      return str("text") ? (msg as PhoneEvent) : null
+    case "nearby":
+      return Array.isArray(msg.items) ? (msg as PhoneEvent) : null
+    case "announce":
+      return str("text") ? (msg as PhoneEvent) : null
+    default:
+      return null
+  }
+}

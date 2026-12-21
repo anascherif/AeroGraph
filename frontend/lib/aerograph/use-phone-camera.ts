@@ -1,7 +1,9 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { openSocket, useApiConfig, WS_AUTH_CLOSE_CODES } from "./config"
+import { parsePushMessage } from "./phone-events"
+import type { PhoneEvent } from "./types"
 
 // Sends this phone's back camera to the server (CAMERA_SOURCE=phone), so a
 // phone in a chest pocket or on a lanyard is the camera, with no extra app.
@@ -23,17 +25,29 @@ const RECONNECT_MS = 2000
 // Matches backend/api/phone.py.
 const WS_NOT_PHONE_SOURCE = 4409
 
+const noSubscribe = () => () => {}
+const cameraApi = () => Boolean(navigator.mediaDevices?.getUserMedia)
+// The prerender can't know; assuming support keeps its text the same as the
+// phone's first render, and React switches after hydration if needed.
+const cameraApiOnServer = () => true
+
 export interface PhoneCamera {
   state: PhoneCameraState
   /** Frames the server accepted in the last second. */
   fps: number
 }
 
-export function usePhoneCamera(enabled: boolean): PhoneCamera {
+/** ``onEvent`` gets what the server pushes back: walk, place, changes, warnings, nearby things. */
+export function usePhoneCamera(enabled: boolean, onEvent?: (e: PhoneEvent) => void): PhoneCamera {
   const [state, setState] = useState<PhoneCameraState>("starting")
   const [fps, setFps] = useState(0)
   const { key } = useApiConfig()
   const sent = useRef<number[]>([])
+  const supported = useSyncExternalStore(noSubscribe, cameraApi, cameraApiOnServer)
+  const onEventRef = useRef(onEvent)
+  useEffect(() => {
+    onEventRef.current = onEvent
+  }, [onEvent])
 
   useEffect(() => {
     // Plain http:// on a LAN address: the browser hides the camera.
@@ -75,17 +89,17 @@ export function usePhoneCamera(enabled: boolean): PhoneCamera {
 
     // The next frame goes after the server acknowledged the last one, so a
     // slow link sends fewer, fresher frames instead of a growing backlog.
-    const onAck = (event: MessageEvent) => {
-      try {
-        const msg = JSON.parse(String(event.data)) as { type?: string; ok?: boolean }
-        if (msg.type !== "ack") return
-        if (msg.ok) {
-          const now = performance.now()
-          sent.current = [...sent.current.filter((t) => now - t < 1000), now]
-          setState("streaming")
-        }
-      } catch {
+    const onMessage = (event: MessageEvent) => {
+      const msg = parsePushMessage(String(event.data))
+      if (!msg) return
+      if (msg.type !== "ack") {
+        onEventRef.current?.(msg)
         return
+      }
+      if (msg.ok) {
+        const now = performance.now()
+        sent.current = [...sent.current.filter((t) => now - t < 1000), now]
+        setState("streaming")
       }
       const wait = Math.max(0, 1000 / MAX_FPS - (performance.now() - lastSent))
       frameTimer = setTimeout(sendFrame, wait)
@@ -100,7 +114,7 @@ export function usePhoneCamera(enabled: boolean): PhoneCamera {
         return
       }
       socket.onopen = () => sendFrame()
-      socket.onmessage = onAck
+      socket.onmessage = onMessage
       socket.onclose = (event) => {
         if (stopped) return
         if (event.code === WS_NOT_PHONE_SOURCE) return setState("not-phone-source")
@@ -169,8 +183,6 @@ export function usePhoneCamera(enabled: boolean): PhoneCamera {
   }, [enabled, key])
 
   if (!enabled) return { state: "off", fps: 0 }
-  if (typeof navigator !== "undefined" && !navigator.mediaDevices?.getUserMedia) {
-    return { state: "unsupported", fps: 0 }
-  }
+  if (!supported) return { state: "unsupported", fps: 0 }
   return { state, fps }
 }

@@ -221,3 +221,12 @@ def test_story_last_seen_and_usual_place(env, monkeypatch) -> None:
     assert _say(env, "where do I usually keep my keys")["speech"] == (
         "I haven't seen your keys on enough walks yet to know where they usually are.")
     assert _say(env, "when did I last see my hat")["speech"] == "I don't remember seeing your hat."
+
+
+def test_spoken_remember_asks_to_hold_it_up_before_teaching(env, monkeypatch) -> None:
+    monkeypatch.setattr(phone, "_transcribe", lambda data, mime: "remember this as my keys")
+    r = env.client.post("/v1/phone/command", files={"audio": ("a.webm", b"abc", "audio/webm")})
+    body = r.json()
+    assert (body["intent"], body["arg"], body["client_action"]) == ("remember", "keys", "teach")
+    assert body["speech"] == "Hold it in front of the camera."
+    assert env.personal.taught == []

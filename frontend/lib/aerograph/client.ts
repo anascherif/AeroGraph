@@ -14,6 +14,7 @@ import type {
   VisualSearchResponse,
   VoiceQueryResponse,
   SafetyContact,
+  CommandResult,
 } from "./types"
 import type {
   AnswerClassification,
@@ -298,3 +299,13 @@ export const getSafetyIncidents = (limit = 50) =>
   request<{ incidents: SafetyIncidentRecord[]; total_returned: number }>(
     `/v1/safety/incidents?limit=${limit}`,
   )
+
+/** A spoken command from the phone; the server transcribes it and does it. */
+export const phoneCommand = (audio: Blob) => {
+  const form = new FormData()
+  form.append("audio", audio, audioFilename(audio.type))
+  return request<CommandResult>("/v1/phone/command", { method: "POST", body: form })
+}
+
+export const phoneCommandText = (text: string) =>
+  request<CommandResult>("/v1/phone/command_text", { method: "POST", body: JSON.stringify({ text }) })

@@ -191,7 +191,10 @@ def _okay() -> str:
     return ""
 
 
-def _speech(intent: Intent, text: str, now: float) -> tuple[str, Optional[str]]:
+HOLD_IT_UP = "Hold it in front of the camera."
+
+
+def _speech(intent: Intent, text: str, now: float, spoken: bool = False) -> tuple[str, Optional[str]]:
     kind, arg = intent.kind, intent.arg
     if kind == "help":
         return HELP_SPEECH, "help_countdown"
@@ -200,7 +203,9 @@ def _speech(intent: Intent, text: str, now: float) -> tuple[str, Optional[str]]:
     if kind == "okay":
         return _okay(), None
     if kind == "remember":
-        return _remember(arg), None
+        # Said aloud, the object may not be in view yet: the phone asks for it
+        # to be held up, then sends the typed command that takes the pictures.
+        return (HOLD_IT_UP, "teach") if spoken else (_remember(arg), None)
     if kind == "forget":
         return _forget(arg), None
     sid, place = _context()
@@ -224,8 +229,8 @@ def _speech(intent: Intent, text: str, now: float) -> tuple[str, Optional[str]]:
     return _engine().answer_detailed(text, session_id=sid, location_name=place)["answer"], None
 
 
-def run_command(text: str) -> dict[str, Any]:
+def run_command(text: str, *, spoken: bool = False) -> dict[str, Any]:
     intent = classify(text)
-    speech, action = _speech(intent, text, clock())
+    speech, action = _speech(intent, text, clock(), spoken)
     return {"transcription": text, "intent": intent.kind, "arg": intent.arg,
             "speech": speech, "client_action": action}

@@ -58,3 +58,38 @@ test("events reach their handlers; unknown ones are ignored", () => {
   routePhoneEvent({ type: "mystery" } as unknown as PhoneEvent, handlers)
   assert.deepEqual(seen, ["walk:started", "nearby:1", "say:Your cup moved."])
 })
+
+import { parsePushMessage, vibrationFor } from "./phone-events.ts"
+
+test("vibration patterns", () => {
+  assert.deepEqual(vibrationFor({ type: "announce", priority: "normal", text: "t", class: "chair" }), [60])
+  assert.deepEqual(vibrationFor({ type: "announce", priority: "high", text: "t", class: "chair" }), [80, 60, 80])
+  assert.deepEqual(vibrationFor("confirming"), [400, 200, 400, 200, 400])
+  assert.deepEqual(vibrationFor("tick"), [100])
+  assert.equal(vibrationFor({ type: "changes", text: "x" }), null)
+  assert.equal(vibrationFor({ type: "nearby", items: [] }), null)
+})
+
+test("push socket messages: acks, events, and junk", () => {
+  assert.deepEqual(parsePushMessage('{"type":"ack","ok":true}'), { type: "ack", ok: true })
+  assert.deepEqual(parsePushMessage('{"type":"ack","ok":false}'), { type: "ack", ok: false })
+  assert.deepEqual(parsePushMessage('{"type":"place","name":"kitchen","how":"recognised"}'), {
+    type: "place",
+    name: "kitchen",
+    how: "recognised",
+  })
+  assert.deepEqual(parsePushMessage('{"type":"walk","state":"started","session_id":"s1"}'), {
+    type: "walk",
+    state: "started",
+    session_id: "s1",
+  })
+  assert.deepEqual(parsePushMessage('{"type":"place_unknown"}'), { type: "place_unknown" })
+  const nearby = parsePushMessage('{"type":"nearby","items":[{"class":"chair","side":"ahead","distance":"close"}],"ts":1}')
+  assert.equal(nearby && nearby.type, "nearby")
+  assert.equal(parsePushMessage("not json"), null)
+  assert.equal(parsePushMessage('{"type":"mystery"}'), null)
+  assert.equal(parsePushMessage('{"type":"place"}'), null, "a place needs a name")
+  assert.equal(parsePushMessage('{"type":"changes","text":5}'), null)
+  assert.equal(parsePushMessage('{"type":"nearby","items":"no"}'), null)
+  assert.equal(parsePushMessage("[1,2]"), null)
+})
