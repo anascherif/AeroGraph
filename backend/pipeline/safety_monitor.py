@@ -515,6 +515,37 @@ class SafetyMonitor:
                                 "cooldown elapsed (test alert)", None)
         return self._begin_confirmation("test alert from the dashboard", is_test=True)
 
+    def report_fall(self, source: str) -> bool:
+        """A fall seen by another sensor (the phone's accelerometer): ask
+        "Are you okay?" as for a fall the camera saw. False if not monitoring."""
+        return self._begin_confirmation(f"fall reported by {source}", is_test=False)
+
+    def request_help(self, source: str) -> bool:
+        """The wearer asked for help: alert the contacts now, without asking.
+
+        A pending check is escalated instead of starting a second incident.
+        Unlike detection, an explicit request is never held back by the
+        cooldown of an earlier alert.
+        """
+        for _ in range(3):
+            now = time.time()
+            with self._lock:
+                state = self._state
+                incident = self._incident if state is SafetyState.CONFIRMING else None
+                if state is SafetyState.COOLDOWN:
+                    self._set_state_locked(SafetyState.MONITORING, now)
+            if incident is not None:
+                incident.escalate_now.set()
+                return True
+            if state is SafetyState.ESCALATING:
+                return True
+            if state is SafetyState.COOLDOWN:
+                self._publish_state(SafetyState.COOLDOWN, SafetyState.MONITORING,
+                                    f"help requested by {source}", None)
+            if self._begin_confirmation(f"help requested by {source}", is_test=False, ask=False):
+                return True
+        return False
+
     @property
     def active_incident_id(self) -> Optional[str]:
         """The incident being confirmed or escalated right now, if any."""
@@ -763,7 +794,9 @@ class SafetyMonitor:
     # ------------------------------------------------------------------
     # Confirmation and escalation
     # ------------------------------------------------------------------
-    def _begin_confirmation(self, trigger: str, *, is_test: bool) -> bool:
+    def _begin_confirmation(self, trigger: str, *, is_test: bool, ask: bool = True) -> bool:
+        """Open an incident. With ``ask=False`` (a help request) it escalates
+        at once, without the "Are you okay?" prompt."""
         now = time.time()
         incident = _Incident(
             incident_id=f"inc_{uuid.uuid4().hex[:12]}",
@@ -771,6 +804,8 @@ class SafetyMonitor:
             started_at=now,
             is_test=is_test,
         )
+        if not ask:
+            incident.escalate_now.set()
         with self._lock:
             if self._state is not SafetyState.MONITORING:
                 return False
@@ -785,13 +820,14 @@ class SafetyMonitor:
 
         self._publish_state(SafetyState.MONITORING, SafetyState.CONFIRMING, trigger,
                             incident.incident_id)
-        self._publish("confirming", {
-            "incident_id": incident.incident_id,
-            "deadline": now + self._confirmation_s,
-            "confirmation_s": self._confirmation_s,
-            "prompt": CONFIRMATION_PROMPT,
-            "is_test": is_test,
-        })
+        if ask:
+            self._publish("confirming", {
+                "incident_id": incident.incident_id,
+                "deadline": now + self._confirmation_s,
+                "confirmation_s": self._confirmation_s,
+                "prompt": CONFIRMATION_PROMPT,
+                "is_test": is_test,
+            })
         self._store_call("append_incident", {
             "incident_id": incident.incident_id,
             "started_at": now,
@@ -802,7 +838,8 @@ class SafetyMonitor:
             "resolved_at": None,
             "is_test": is_test,
         })
-        self._speak(CONFIRMATION_PROMPT, "prompt", incident.incident_id)
+        if ask:
+            self._speak(CONFIRMATION_PROMPT, "prompt", incident.incident_id)
 
         threading.Thread(
             target=self._confirmation_worker,

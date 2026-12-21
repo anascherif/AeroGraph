@@ -849,3 +849,69 @@ def test_api_voice_audio_after_an_alert_says_when_words_were_not_for_it(api, mon
     assert r["handled"] is False and r["transcription"] == "where is my mug"
     monkeypatch.setattr(sm, "_stt_transcribe", lambda audio, mime_type="": "I'm okay")
     assert client.post("/v1/safety/voice_audio", files=files).json()["handled"] is True
+
+
+# Falls and help requests from the phone
+# ===========================================================================
+def test_fall_report_starts_the_usual_check(tmp_path: Path) -> None:
+    sm, store, hooks = make_monitor(tmp_path, FakeBus())
+    sub_id, events = sm.events.subscribe(maxsize=64)
+    assert sm.report_fall("phone-accelerometer") is True
+    assert sm.state is SafetyState.CONFIRMING
+    assert any(e["type"] == "confirming" for e in events)
+    incident = last_incident(store)
+    assert incident["trigger"] == "fall reported by phone-accelerometer" and incident["is_test"] is False
+    assert sm.report_fall("phone-accelerometer") is False
+    sm.cancel_external()
+    sm.events.unsubscribe(sub_id)
+
+
+def test_help_request_alerts_now_without_asking(tmp_path: Path) -> None:
+    bus = FakeBus("ok")
+    sm, store, hooks = make_monitor(tmp_path, bus, confirmation_s=30.0)
+    sub_id, events = sm.events.subscribe(maxsize=64)
+    started = time.time()
+    assert sm.request_help("phone-voice") is True
+    assert wait_for(resolved(store), timeout=5.0)
+    assert time.time() - started < 5.0, "a help request must not wait for the confirmation window"
+    incident = last_incident(store)
+    assert incident["outcome"] == OUTCOME_SENT and incident["trigger"] == "help requested by phone-voice"
+    payload = bus.calls[0][1]
+    assert payload.kind == "distress" and payload.is_test is False
+    assert not [e for e in events if e["type"] == "confirming"]
+    assert "Are you okay" not in " ".join(hooks.spoken)
+    sm.events.unsubscribe(sub_id)
+
+
+def test_help_during_a_pending_check_escalates_that_check(tmp_path: Path) -> None:
+    bus = FakeBus("ok")
+    sm, store, _ = make_monitor(tmp_path, bus)
+    assert sm.report_fall("phone-accelerometer")
+    assert sm.request_help("phone-voice") is True
+    assert wait_for(resolved(store))
+    assert len(store.list_incidents()) == 1 and len(bus.calls) == 1
+    assert bus.calls[0][1].kind == "distress"
+
+
+def test_help_is_not_blocked_by_the_cooldown_of_an_earlier_alert(tmp_path: Path) -> None:
+    bus = FakeBus("ok")
+    sm, store, _ = make_monitor(tmp_path, bus)
+    assert sm.request_help("phone-voice")
+    assert wait_for(lambda: sm.state is SafetyState.COOLDOWN)
+    assert sm.report_fall("phone-accelerometer") is False
+    assert sm.request_help("phone-voice") is True
+    assert wait_for(lambda: len(bus.calls) == 2)
+
+
+def test_api_fall_and_help(api) -> None:
+    client, sm, store = api
+    r = client.post("/v1/safety/fall", json={"source": "phone-accelerometer"})
+    assert r.status_code == 200 and r.json()["state"] == "confirming"
+    assert client.post("/v1/safety/fall", json={"source": "phone-accelerometer"}).status_code == 409
+    assert client.post("/v1/safety/help", json={"source": "phone voice!"}).status_code == 422
+    r = client.post("/v1/safety/help", json={"source": "phone-voice"})
+    assert r.status_code == 200 and r.json()["requested"] is True
+    assert wait_for(resolved(store))
+    assert last_incident(store)["outcome"] == OUTCOME_SENT
+    codes = [client.post("/v1/safety/fall", json={"source": "x"}).status_code for _ in range(8)]
+    assert 429 in codes

@@ -541,3 +541,12 @@ def test_server_speech_off_publishes_but_does_not_speak(tmp_path: Path) -> None:
     assert kinds == ["prompt", "cancelled"]
     assert all(e["server_spoken"] is False for e in q if e["type"] == "speech")
     assert sm.server_speech is False
+
+
+def test_all_clear_works_after_a_help_request(tmp_path: Path) -> None:
+    sm, store, _ = make_monitor(tmp_path, ResultsBus())
+    assert sm.request_help("phone-voice")
+    assert wait_for(resolved(store))
+    sm.send_all_clear()
+    assert wait_for(lambda: "follow_up" in last_incident(store))
+    assert sm._notifier_bus.calls[-1][1].kind == "all_clear"

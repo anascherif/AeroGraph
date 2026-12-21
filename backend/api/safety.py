@@ -8,6 +8,8 @@ Endpoints (all under /v1/safety):
   POST   /contacts                add a contact
   DELETE /contacts/{contact_id}   remove a contact
   POST   /test_alert              start a confirmation without detection
+  POST   /fall                    a fall seen by the phone: start the usual check
+  POST   /help                    the wearer asked for help: alert contacts now
   POST   /cancel                  "I'm okay" button: cancel a pending confirmation
   POST   /all_clear               tell alerted contacts the wearer is okay
   POST   /voice_heard             transcribed words from the wearer
@@ -185,6 +187,11 @@ class EmptyBody(BaseModel):
     pass
 
 
+class SourceBody(BaseModel):
+    """Which sensor or command raised it, e.g. "phone-accelerometer"."""
+    source: str = Field(..., pattern=r"^[a-z0-9-]{1,40}$")
+
+
 # ---------------------------------------------------------------------------
 # Status and incidents
 # ---------------------------------------------------------------------------
@@ -244,6 +251,28 @@ def test_alert(_body: Optional[EmptyBody] = Body(default=None)) -> dict:
             detail=f"A test alert cannot start while the monitor is {sm.state.value}.",
         )
     return {"triggered": True, "state": sm.state.value, "incident_id": sm.current_incident_id}
+
+
+@router.post("/fall", dependencies=[Depends(rate_limit)])
+def report_fall(body: SourceBody) -> dict:
+    """A fall seen by the phone's accelerometer: start the usual check."""
+    sm = _monitor()
+    if not sm.report_fall(body.source):
+        raise HTTPException(
+            status_code=409,
+            detail=f"A fall check cannot start while the monitor is {sm.state.value}.",
+        )
+    return {"triggered": True, "state": sm.state.value, "incident_id": sm.current_incident_id}
+
+
+@router.post("/help", dependencies=[Depends(rate_limit)])
+def request_help(body: SourceBody) -> dict:
+    """The wearer asked for help: alert the emergency contacts now."""
+    sm = _monitor()
+    requested = sm.request_help(body.source)
+    if not requested:
+        raise HTTPException(status_code=409, detail="Help could not be requested right now. Please try again.")
+    return {"requested": True, "state": sm.state.value, "incident_id": sm.current_incident_id}
 
 
 _ENDED = "That safety check already ended"
