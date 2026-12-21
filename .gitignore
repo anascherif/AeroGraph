@@ -31,6 +31,7 @@ data/safety/
 data/recordings/
 data/*.db
 data/*.sqlite
+data/*.sqlite3*
 data/*.jpg
 data/*.png
 data/*.mp4

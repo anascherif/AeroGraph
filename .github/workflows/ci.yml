@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feature/**"]
   pull_request:
 
 permissions:
@@ -81,6 +81,8 @@ jobs:
           context: .
           file: docker/backend.Dockerfile
           push: false
+          load: true
+          tags: aerograph-backend:ci
           cache-from: type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=backend
       - name: Build dashboard image
@@ -89,5 +91,21 @@ jobs:
           context: .
           file: docker/dashboard.Dockerfile
           push: false
+          load: true
+          tags: aerograph-dashboard:ci
           cache-from: type=gha,scope=dashboard
           cache-to: type=gha,mode=max,scope=dashboard
+      - name: Start both images and check that they answer
+        run: |
+          docker run -d --name backend -p 8000:8000 aerograph-backend:ci
+          docker run -d --name dashboard -p 3000:3000 aerograph-dashboard:ci
+          for i in $(seq 1 60); do
+            curl -fs http://localhost:8000/health > health.json && break
+            sleep 5
+          done
+          cat health.json
+          python3 -c "import json; h = json.load(open('health.json')); assert h['status'] == 'ok' and h['yolo_loaded'] and h['safety_monitor_ready'], h"
+          curl -fsS http://localhost:3000/ | grep -q AeroGraph
+      - name: Container logs
+        if: failure()
+        run: docker logs backend; docker logs dashboard
