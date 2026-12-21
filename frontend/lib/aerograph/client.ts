@@ -273,6 +273,14 @@ export interface VoiceAnswerResult {
 export const postSafety = <T>(path: string, body: Record<string, unknown>) =>
   request<T>(`/v1/safety/${path}`, { method: "POST", body: JSON.stringify(body) })
 
+/** A fall seen by the phone (e.g. "phone-accelerometer"): the server asks "Are you okay?". */
+export const reportFall = (source: string) =>
+  postSafety<{ triggered: boolean; state: SafetyMonitorState; incident_id: string | null }>("fall", { source })
+
+/** The wearer asked for help: the server alerts the emergency contacts now. */
+export const requestHelp = (source: string) =>
+  postSafety<{ requested: boolean; state: SafetyMonitorState; incident_id: string | null }>("help", { source })
+
 /**
  * Send recorded words to the safety monitor: the answer to "Are you okay?",
  * or "tell my contacts I'm okay" after an alert. The server transcribes them.
