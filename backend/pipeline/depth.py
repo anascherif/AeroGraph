@@ -42,12 +42,14 @@ def load_estimator(scale: float = 1.0) -> Estimate:
     """``estimate(frame_rgb) -> metres`` (smaller than the frame)."""
     import torch
 
-    from backend.pipeline.hf_models import from_transformers, load_public_model
+    from backend.pipeline.hf_models import MODEL_LOCK, from_transformers, load_public_model
 
-    [AutoModelForDepthEstimation] = from_transformers("AutoModelForDepthEstimation")
-    model = load_public_model(
-        lambda: AutoModelForDepthEstimation.from_pretrained(MODEL_ID), "the depth model"
-    ).eval()
+    with MODEL_LOCK:
+        [AutoModelForDepthEstimation] = from_transformers("AutoModelForDepthEstimation")
+        model = load_public_model(
+            lambda: AutoModelForDepthEstimation.from_pretrained(MODEL_ID), "the depth model"
+        )
+    model.eval()
 
     def estimate(frame_rgb: np.ndarray) -> np.ndarray:
         h, w = frame_rgb.shape[:2]

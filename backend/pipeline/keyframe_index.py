@@ -27,7 +27,7 @@ from typing import Any
 import numpy as np
 
 from backend.config import CHROMA_PATH
-from backend.pipeline.hf_models import load_public_model
+from backend.pipeline.hf_models import MODEL_LOCK, load_public_model
 
 logger = logging.getLogger("aerograph.keyframe_index")
 
@@ -48,10 +48,8 @@ class KeyframeIndex:
     def __init__(self, chroma_path: Path = CHROMA_PATH) -> None:
         import chromadb
 
-        from backend.pipeline.hf_models import IMPORT_LOCK
-
-        with IMPORT_LOCK:  # open_clip imports transformers
-            import open_clip
+        with MODEL_LOCK:
+            import open_clip  # imports transformers
         import torch
 
         self._torch = torch
@@ -74,12 +72,13 @@ class KeyframeIndex:
         logger.info("Loading CLIP model (%s)...", CLIP_MODEL_NAME)
         t0 = time.perf_counter()
         self._device = "cpu"
-        self._model, _, self._preprocess = load_public_model(
-            lambda: open_clip.create_model_and_transforms(
-                CLIP_MODEL_NAME, pretrained="openai", device=self._device
-            ),
-            "the CLIP model",
-        )
+        with MODEL_LOCK:
+            self._model, _, self._preprocess = load_public_model(
+                lambda: open_clip.create_model_and_transforms(
+                    CLIP_MODEL_NAME, pretrained="openai", device=self._device
+                ),
+                "the CLIP model",
+            )
         self._tokenizer = open_clip.get_tokenizer(CLIP_MODEL_NAME)
         self._model.eval()
         logger.info("CLIP model loaded in %.2fs", time.perf_counter() - t0)

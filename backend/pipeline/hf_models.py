@@ -14,13 +14,16 @@ logger = logging.getLogger("aerograph.models")
 
 T = TypeVar("T")
 
-# transformers imports its classes on first use, and that breaks ("cannot
-# import name ...") when two model-loading threads do it at the same time.
-IMPORT_LOCK = threading.Lock()
+# Hold this from importing transformers or open_clip until the model is built.
+# transformers imports its classes on first use, which breaks when two threads
+# do it at once ("cannot import name ..."), and while it builds a model it
+# makes torch create every new parameter empty, in all threads: a CLIP built
+# at that moment has no weights ("Cannot copy out of meta tensor").
+MODEL_LOCK = threading.RLock()
 
 
 def from_transformers(*names: str) -> list[Any]:
-    with IMPORT_LOCK:
+    with MODEL_LOCK:
         import transformers
 
         return [getattr(transformers, name) for name in names]

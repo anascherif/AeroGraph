@@ -47,15 +47,17 @@ def _load_hf(model_id: str) -> Forward:
     import torch
     from huggingface_hub import get_token
 
-    from backend.pipeline.hf_models import from_transformers
+    from backend.pipeline.hf_models import MODEL_LOCK, from_transformers
 
-    AutoImageProcessor, AutoModel = from_transformers("AutoImageProcessor", "AutoModel")
 
     # Passed explicitly: hf_models may have turned off the implicit token
     # after a public download failed, and DINOv3 is gated.
     token = get_token()
-    processor = AutoImageProcessor.from_pretrained(model_id, token=token)
-    model = AutoModel.from_pretrained(model_id, token=token).eval()
+    with MODEL_LOCK:
+        AutoImageProcessor, AutoModel = from_transformers("AutoImageProcessor", "AutoModel")
+        processor = AutoImageProcessor.from_pretrained(model_id, token=token)
+        model = AutoModel.from_pretrained(model_id, token=token)
+    model.eval()
 
     def forward(crops: list[np.ndarray]) -> np.ndarray:
         inputs = processor(images=list(crops), return_tensors="pt")
