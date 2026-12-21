@@ -222,3 +222,12 @@ def test_with_a_memory_the_worker_waits_for_the_walk_and_records(tmp_path) -> No
     sighting = memory.store.sightings(stored[0].id)[0]
     assert sighting.side == "left" and sighting.distance in ("within_reach", "close", "few_steps", "far")
     assert [i["label"] for i in worker.identities("s1")] == ["cup 1"]
+
+
+def test_a_paused_worker_neither_looks_nor_labels() -> None:
+    worker, frame = _worker(lambda crops: [_unit(0)])
+    worker.process_now("s1", frame, [_det("chair", 0, 60)], (100, 200), ts=0)
+    worker._paused = lambda: True
+    later = [_det("chair", 0, 60)]
+    worker.observe(later, (100, 200), ts=5.0)
+    assert "identity" not in later[0] and not worker._busy

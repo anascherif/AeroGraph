@@ -47,7 +47,11 @@ class KeyframeIndex:
 
     def __init__(self, chroma_path: Path = CHROMA_PATH) -> None:
         import chromadb
-        import open_clip
+
+        from backend.pipeline.hf_models import IMPORT_LOCK
+
+        with IMPORT_LOCK:  # open_clip imports transformers
+            import open_clip
         import torch
 
         self._torch = torch

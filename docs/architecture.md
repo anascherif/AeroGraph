@@ -59,6 +59,7 @@ routers and pipeline stages share loaded models.
 | `pipeline/memory_store.py`, `object_memory.py` | The lasting memory in SQLite: objects, fingerprints, sightings, usual places, taught things; spoken changes |
 | `pipeline/what_changed.py` | Arrival and "what changed?" text, from the lasting memory or else the walk's own diff |
 | `pipeline/personal_objects.py` | Teaching and spotting "my keys" |
+| `pipeline/depth.py`, `guide.py` | Distance from one camera (Depth Anything V2); directions to a thing until it is within reach |
 | `pipeline/intents.py`, `phone_commands.py` | Voice commands: what was said to what to do and say |
 | `pipeline/retention.py` | Deleting a session's data everywhere; expiring old sessions |
 | `pipeline/safety_monitor.py`, `safety_answers.py`, `safety_store.py` | Distress detection, the confirmation state machine, answer judging, contacts and incidents |

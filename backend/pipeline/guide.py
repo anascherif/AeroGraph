@@ -2,7 +2,7 @@
 
 Guide holds the rules and does no I/O: give it each look at the target and
 it returns what to say and where the phone's beacon should sound from.
-GuideWorker feeds it from the camera, about twice a second, while guiding.
+GuideWorker feeds it from the camera while guiding, as fast as the CPU allows.
 
 It describes, and never promises: a camera misses glass, stairs and low
 things, so it never says that a way is clear.
@@ -32,7 +32,8 @@ ARM_M = 0.5
 ARRIVE_M = 0.8
 ARRIVE_LOOKS = 2
 CLOSE_M = 1.3
-BLOCKED_M = 1.0
+# A look takes up to a second on a laptop CPU: warn early enough to stop.
+BLOCKED_M = 1.4
 BLOCKED_MARGIN_M = 0.6
 MORE_ROOM_M = 1.5
 STRAIGHT = 0.12
@@ -220,6 +221,12 @@ class GuideWorker:
     def active(self) -> bool:
         with self._lock:
             return self._guide is not None
+
+    def wants_quiet(self, *, personal: bool) -> bool:
+        """True while other models should wait, so that directions come in
+        time. The search for taught things goes on when one is the target."""
+        with self._lock:
+            return self._guide is not None and not (personal and self._guide.target.personal)
 
     def start(self, target: Target) -> None:
         guide = Guide(target)

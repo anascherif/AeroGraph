@@ -18,9 +18,10 @@ import numpy as np
 logger = logging.getLogger("aerograph.depth")
 
 MODEL_ID = "depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf"
-# Short side in pixels, a multiple of the model's 14 px patch: about 0.4 s on
-# a laptop CPU, against 1.7 s at the model's own 518.
-SHORT_SIDE = 308
+# Short side in pixels, a multiple of the model's 14 px patch. Beside the
+# detector on a 4-core laptop: 0.4 s, against 0.85 s at 308. The model's own
+# 518 takes 1.7 s even alone, too late to say "stop".
+SHORT_SIDE = 224
 PATCH = 14
 _MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 _STD = np.array([0.229, 0.224, 0.225], np.float32)
@@ -40,10 +41,10 @@ class Clearance:
 def load_estimator(scale: float = 1.0) -> Estimate:
     """``estimate(frame_rgb) -> metres`` (smaller than the frame)."""
     import torch
-    from transformers import AutoModelForDepthEstimation
 
-    from backend.pipeline.hf_models import load_public_model
+    from backend.pipeline.hf_models import from_transformers, load_public_model
 
+    [AutoModelForDepthEstimation] = from_transformers("AutoModelForDepthEstimation")
     model = load_public_model(
         lambda: AutoModelForDepthEstimation.from_pretrained(MODEL_ID), "the depth model"
     ).eval()

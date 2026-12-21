@@ -77,6 +77,7 @@ and "my" are fine.
 | "What is around me?" / "What do you see?" | What the camera sees now. |
 | "What changed?" | Everything different since the last visit here. |
 | "Where are my keys?" / "Have you seen the remote?" / "Help me find my wallet" | Where it is now, or when and where it was last seen, or "I may have seen something like that" from the pictures. |
+| "Take me to my cup" / "Guide me to the chair" / "Take me to it" | Directions until it is within reach (below). "Stop" ends them. |
 | "When did I last see my mug?" / "Where do I usually keep my keys?" | Its story: last seen, and its usual place. |
 | "Remember this as my keys" | "Hold it in front of the camera." Hold it up, filling the middle of the view, until you hear it is remembered (about 5 seconds). From then on it is spotted on every walk. |
 | "Forget my keys" | Forgets a taught thing. |
@@ -87,6 +88,29 @@ and "my" are fine.
 | "Help" / "I need help" | 5 seconds to cancel (tap anywhere or say "cancel"), then your emergency contacts are alerted. |
 | "I'm okay" | Answers "Are you okay?" after a fall. |
 | Anything else | Answered from memory, or by the language model when one is set. |
+
+### Take me to it
+
+"Take me to my cup" gives directions as you walk: "Turn a little left, about
+3 steps", "Straight ahead, about 1 step", then "Stop. Your cup is within
+reach, a little to your left, low down." A soft beep comes from the side it
+is on and speeds up as you get closer; a rising sound and a long buzz mean
+you have arrived. If it leaves the picture you hear which way to turn. After
+45 seconds without seeing it, it stops looking.
+
+It works for the things the detector knows (cup, chair, bottle, laptop...)
+and for taught things ("my keys"). Taught things are found more roughly, and
+only once the room is known.
+
+Distances come from the one camera, with no LiDAR: a depth model (Depth
+Anything V2) estimates how far each part of the picture is. That also shows
+things the detector has no name for, such as a wall or a box: "Stop.
+Something is in the way. There is more room on your right."
+
+**Keep using your cane or guide dog.** Distances are estimates and a new one
+comes about once a second, so walk slowly. The camera can miss glass,
+mirrors, stairs, holes and low things. AeroGraph never says that a way is
+clear, and silence does not mean that it is.
 
 ### Falls
 
@@ -145,6 +169,8 @@ behaviour below happens in your home.
 | `AEROGRAPH_PLACE_MARGIN` | 0.03 | It mixes up two similar rooms: raise it (it will ask more often). |
 | `AEROGRAPH_PERSONAL_MATCH_SIM` | 0.80 | A taught thing is never spotted: lower it. Other things are taken for it: raise it. |
 | `AEROGRAPH_VISUAL_SEARCH_MIN_SIM` | 0.25 | "I may have seen something like that" comes too often for wrong things: raise it. |
+| `AEROGRAPH_DEPTH` | 1 | 0 guides by apparent size only, which saves CPU and memory; no step counts, no "something is in the way". |
+| `AEROGRAPH_DEPTH_SCALE` | 1.0 | It says 4 steps when it is 2: use 0.5. It says 2 when it is 4: use 2.0. |
 | `AEROGRAPH_RECORD_WALK` | 0 | 1 saves every walk as a video in `data/recordings/` for tuning. It records your home: turn it off after. |
 | `AEROGRAPH_REID` | 1 | 0 turns object identities and the lasting memory off. |
 

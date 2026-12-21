@@ -46,7 +46,10 @@ class _ModelFingerprinter:
 def _load_hf(model_id: str) -> Forward:
     import torch
     from huggingface_hub import get_token
-    from transformers import AutoImageProcessor, AutoModel
+
+    from backend.pipeline.hf_models import from_transformers
+
+    AutoImageProcessor, AutoModel = from_transformers("AutoImageProcessor", "AutoModel")
 
     # Passed explicitly: hf_models may have turned off the implicit token
     # after a public download failed, and DINOv3 is gated.

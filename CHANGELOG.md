@@ -12,6 +12,12 @@ All notable changes are listed here. The format follows
   commands (where is, what changed, remember this as my X, forget, where am
   I, I am in the X, sonar on/off, be quiet, help, I'm okay); a help
   countdown that any tap cancels; spoken status ("AeroGraph ready").
+- "Take me to my cup": spoken directions in steps, a beacon on the target's
+  side, and a warning when something is in the way, from the single camera
+  with Depth Anything V2 (`AEROGRAPH_DEPTH`, `AEROGRAPH_DEPTH_SCALE`).
+- `THIRD_PARTY_NOTICES.md`: what the AGPL detector asks of people who share
+  or host AeroGraph, and the licence of every model.
+- CI runs on feature branches and starts both Docker images.
 - Lasting object memory across walks after REMIND, on DINOv3 (DINOv2 when
   its licence is not accepted; `AEROGRAPH_REID_MODEL`): the same mug is
   recognised on later days, with its usual place and history ("when did I
@@ -45,6 +51,10 @@ All notable changes are listed here. The format follows
   the dashboard itself.
 
 ### Fixed
+- Two models loading at the same moment could break the DINOv3 import, and
+  the weaker DINOv2 was used without need.
+- `scipy` was used but not listed in the requirements; a clean dashboard
+  install failed on pnpm 11.
 - Answers no longer say a path is safe or clear: memory can be out of date.
 - Public models (CLIP, Parakeet) failed to download when an invalid Hugging
   Face token was saved on the computer; they now download without it.

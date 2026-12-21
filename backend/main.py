@@ -366,6 +366,11 @@ def _start_auto_walks(cam) -> Callable[[], None]:
     return detach
 
 
+def _guide_first(*, personal: bool) -> bool:
+    guide = registry.guide
+    return guide is not None and guide.wants_quiet(personal=personal)
+
+
 def _start_personal_scanner(cam, interval_s: float = 1.0) -> Callable[[], None]:
     """Look for the person's taught things ("my keys") once a second while a
     walk at a known place records; CLIP comes from visual search."""
@@ -376,6 +381,8 @@ def _start_personal_scanner(cam, interval_s: float = 1.0) -> Callable[[], None]:
     def step() -> None:
         index, store, sg = registry.keyframe_index, registry.memory_store, registry.spatial_graph
         if index is None or store is None or sg is None:
+            return
+        if _guide_first(personal=True):
             return
         if registry.personal_objects is None:
             registry.personal_objects = PersonalObjects(store, index.encode_crops, PERSONAL_MATCH_SIM)
@@ -508,6 +515,7 @@ def _attach_identity_worker(cam) -> Callable[[], None]:
             interval_s=REID_INTERVAL_S,
             tracker_factory=tracker_factory,
             memory=memory,
+            paused=lambda: _guide_first(personal=False),
         )
         with lock:
             if stop.is_set():

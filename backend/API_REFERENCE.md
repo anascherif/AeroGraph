@@ -1163,6 +1163,12 @@ JSON text messages after each ack and every 200 ms while idle:
 | `announce` | `text`, `priority`, `class`, `side`, `distance` | an obstacle warning |
 | `nearby` | `items` [`{class, side, distance}`], `ts` | the closest things, twice a second, for the sonar |
 
+While guiding ("take me to my cup") a `guide` event comes with every look,
+about once a second: `state` (`guiding`, `searching`, `arrived`, `stopped`),
+`text` (empty when there is nothing new to say), `priority` (`high` for
+something in the way), `pan` (-1 far left to 1 far right) and `band`
+(`within_reach`, `close`, `few_steps`, `far` or empty).
+
 ### `POST /v1/phone/command` and `POST /v1/phone/command_text`
 
 A spoken command (multipart `audio`) or typed (`{"text": "..."}`). Response:
@@ -1175,7 +1181,7 @@ A spoken command (multipart `audio`) or typed (`{"text": "..."}`). Response:
 
 `intent` is one of `around`, `changed`, `where`, `story`, `remember`,
 `forget`, `where_am_i`, `set_place`, `sonar_on`, `sonar_off`, `quieter`,
-`louder`, `help`, `okay` or `question`. `client_action` tells the phone what
+`louder`, `help`, `okay`, `guide`, `guide_stop` or `question`. `client_action` tells the phone what
 to do itself: `sonar_on`, `sonar_off`, `quieter`, `louder`,
 `help_countdown` (5 s to cancel, then `POST /v1/safety/help`), `ask_place`,
 or `teach` (a spoken "remember this as my X": the phone asks for it to be

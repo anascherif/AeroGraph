@@ -7,11 +7,23 @@ the Hub answer 401 even for public models, which otherwise need no token.
 from __future__ import annotations
 
 import logging
-from typing import Callable, TypeVar
+import threading
+from typing import Any, Callable, TypeVar
 
 logger = logging.getLogger("aerograph.models")
 
 T = TypeVar("T")
+
+# transformers imports its classes on first use, and that breaks ("cannot
+# import name ...") when two model-loading threads do it at the same time.
+IMPORT_LOCK = threading.Lock()
+
+
+def from_transformers(*names: str) -> list[Any]:
+    with IMPORT_LOCK:
+        import transformers
+
+        return [getattr(transformers, name) for name in names]
 
 
 def _is_unauthorised(exc: BaseException) -> bool:

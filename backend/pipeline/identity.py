@@ -276,10 +276,12 @@ class IdentityWorker:
         interval_s: float = 1.0,
         tracker_factory: Callable[[], IdentityTracker] = IdentityTracker,
         memory: Any = None,
+        paused: Callable[[], bool] = lambda: False,
     ) -> None:
         # memory: an ObjectMemory. With one, a walk is processed only once its
         # place is known (begin_walk), so remembered objects are seeded first.
         self._memory = memory
+        self._paused = paused
         self._embed = embed
         self._latest_frame = latest_frame
         self._session_id = session_id
@@ -293,7 +295,8 @@ class IdentityWorker:
 
     def observe(self, detections: list[dict], frame_shape: tuple[int, int], ts: float) -> list[dict]:
         sid = self._session_id()
-        if not sid:
+        # While paused the old labels would stick to whatever is there now.
+        if not sid or self._paused():
             return []
         with self._lock:
             labelled = list(self._labelled)

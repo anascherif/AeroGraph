@@ -48,6 +48,10 @@ unless you turn on an optional cloud service.
   since your last visit: "Your mug moved from the desk to the shelf." Teach
   it your own things ("remember this as my keys") and ask for them in any
   room.
+- **"Take me to my cup."** Turn-by-turn directions to a thing, in steps, with
+  a beep from its side, until it is within reach. One ordinary camera is
+  enough: a depth model estimates distance, and also warns of things in the
+  way that have no name. It adds to a cane or guide dog, never replaces one.
 - **Falls and help from the phone.** The phone's motion sensor notices a
   fall and asks "Are you okay?"; saying "help" alerts your contacts after 5
   seconds to cancel.

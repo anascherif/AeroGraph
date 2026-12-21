@@ -207,3 +207,17 @@ def test_the_loop_thread_runs_and_ends(monkeypatch) -> None:
     w.start(CUP)
     w._thread.join(3.0)
     assert not w.active and link.events[-1]["state"] == "arrived"
+
+
+def test_blocked_leaves_room_for_a_slow_look() -> None:
+    e = Guide(CUP).update(Sight(0.5, 0.5, 3.0), Clearance(1.2, 1.2, 1.2), 0.0)
+    assert e["text"] == "Stop. Something is in the way."
+
+
+def test_worker_tells_which_other_work_can_wait() -> None:
+    w = _worker(Link(), [])
+    assert not w.wants_quiet(personal=False) and not w.wants_quiet(personal=True)
+    w.start(CUP)
+    assert w.wants_quiet(personal=False) and w.wants_quiet(personal=True)
+    w.start(Target(name="your keys", personal="keys"))
+    assert w.wants_quiet(personal=False) and not w.wants_quiet(personal=True)
