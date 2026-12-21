@@ -11,3 +11,6 @@ torchvision==0.20.1+cpu
 
 # CLIP for keyframe embeddings (visual search)
 open-clip-torch==2.29.0
+
+# DINOv3 / DINOv2 fingerprints for telling individual objects apart
+transformers==4.57.6

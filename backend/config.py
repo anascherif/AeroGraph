@@ -185,7 +185,23 @@ VISUAL_SEARCH_ENABLED: bool = os.getenv("AEROGRAPH_VISUAL_SEARCH", "1").strip().
 # visual search loads, about one frame a second. Set to 0 to save CPU.
 REID_ENABLED: bool = os.getenv("AEROGRAPH_REID", "1").strip().lower() not in ("0", "false", "no", "off")
 REID_INTERVAL_S: float = float(os.getenv("AEROGRAPH_REID_INTERVAL_S", "1.0"))
-REID_NEW_THRESHOLD: float = float(os.getenv("AEROGRAPH_REID_NEW_THRESHOLD", "0.80"))
+# Fingerprint model for telling objects apart: auto (DINOv3, else DINOv2),
+# dinov3, dinov2, or clip (the visual search model, weakest at this).
+REID_MODEL: str = os.getenv("AEROGRAPH_REID_MODEL", "auto").strip().lower() or "auto"
+_REID_NEW_THRESHOLD_ENV = os.getenv("AEROGRAPH_REID_NEW_THRESHOLD", "").strip()
+# Provisional DINO value, from published DINOv2/v3 instance-retrieval
+# similarities; to be replaced by scripts/calibrate_reid.py on recorded walks.
+_REID_DEFAULT_THRESHOLDS = {"clip": 0.80, "dino": 0.65}
+
+
+def reid_new_threshold(model_name: str) -> float:
+    """Similarity under which an object counts as a new one, per fingerprint model."""
+    if _REID_NEW_THRESHOLD_ENV:
+        return float(_REID_NEW_THRESHOLD_ENV)
+    return _REID_DEFAULT_THRESHOLDS["dino" if "dino" in model_name.lower() else "clip"]
+
+
+REID_NEW_THRESHOLD: float = reid_new_threshold("clip")
 
 # --- Live stream settings ---
 
