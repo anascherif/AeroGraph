@@ -40,6 +40,8 @@ from backend.config import (
     DETECTION_CONFIDENCE,
     MEMORY_DB_PATH,
     MODELS_DIR,
+    PLACE_MARGIN,
+    PLACE_MIN_SIM,
     RECORD_WALK,
     REID_ENABLED,
     REID_INTERVAL_S,
@@ -307,9 +309,25 @@ def _start_auto_walks(cam) -> Callable[[], None]:
 
     if not phone_camera.phone_source_configured() or registry.spatial_graph is None:
         return lambda: None
+    def place_scores(frames_bgr):
+        index = registry.keyframe_index
+        if index is None:
+            return None
+        import cv2
+
+        embeddings = [index.encode_image(cv2.cvtColor(f, cv2.COLOR_BGR2RGB)) for f in frames_bgr]
+        return index.place_scores(embeddings)
+
+    def relabel(session_id: str, place: str) -> None:
+        index = registry.keyframe_index
+        if index is not None:
+            index.relabel_session(session_id, place)
+
     walk = AutoWalk(
         registry.spatial_graph, cam, lambda: registry.object_memory, phone_link.phone_link,
         record_dir=DATA_DIR / "recordings" if RECORD_WALK else None,
+        place_scores=place_scores, relabel=relabel,
+        place_min_sim=PLACE_MIN_SIM, place_margin=PLACE_MARGIN,
     )
     registry.auto_walk = walk
     stop = threading.Event()

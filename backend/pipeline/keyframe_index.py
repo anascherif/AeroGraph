@@ -257,6 +257,40 @@ class KeyframeIndex:
             self._collection.delete(ids=ids)
         return len(ids)
 
+    def relabel_session(self, session_id: str, location_name: str) -> int:
+        """Give a session's keyframes a new place name (the walk was renamed)."""
+        found = self._collection.get(where={"session_id": session_id}, include=["metadatas"])
+        ids = found["ids"]
+        if ids:
+            metas = [{**m, "location_name": location_name} for m in found["metadatas"]]
+            self._collection.update(ids=ids, metadatas=metas)
+        return len(ids)
+
+    def place_scores(self, embeddings: list[np.ndarray], n_results: int = 200) -> dict[str, float]:
+        """Per known place, the mean over the query frames of its best keyframe similarity."""
+        from backend.pipeline.place_recognition import NOT_PLACES
+
+        total = self._collection.count()
+        if total == 0 or not embeddings:
+            return {}
+        results = self._collection.query(
+            query_embeddings=[np.asarray(e).tolist() for e in embeddings],
+            n_results=min(n_results, total),
+            include=["metadatas", "distances"],
+        )
+        best_per_frame: list[dict[str, float]] = []
+        for metas, dists in zip(results["metadatas"], results["distances"], strict=True):
+            best: dict[str, float] = {}
+            for meta, dist in zip(metas, dists, strict=True):
+                place = (meta or {}).get("location_name", "") or ""
+                if place.strip().lower() in NOT_PLACES:
+                    continue
+                best[place] = max(best.get(place, -1.0), 1.0 - float(dist))
+            best_per_frame.append(best)
+        places = {p for b in best_per_frame for p in b}
+        n = len(best_per_frame)
+        return {p: sum(b.get(p, 0.0) for b in best_per_frame) / n for p in places}
+
     def count(self) -> int:
         return self._collection.count()
 

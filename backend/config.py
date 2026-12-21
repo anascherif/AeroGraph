@@ -82,6 +82,10 @@ CHROMA_PATH: Path = PROJECT_ROOT / os.getenv("CHROMA_PATH", str(DATA_DIR / "chro
 MEMORY_DB_PATH: Path = DATA_DIR / "memory.sqlite3"
 # Debug only, privacy-sensitive: save the phone's frames of each walk as a
 # video in DATA_DIR/recordings, to tune thresholds on real footage.
+# Naming the room from earlier visits (CLIP image similarity): the best place
+# must reach PLACE_MIN_SIM and beat the second by PLACE_MARGIN, else it asks.
+PLACE_MIN_SIM: float = float(os.getenv("AEROGRAPH_PLACE_MIN_SIM", "0.80"))
+PLACE_MARGIN: float = float(os.getenv("AEROGRAPH_PLACE_MARGIN", "0.03"))
 RECORD_WALK: bool = os.getenv("AEROGRAPH_RECORD_WALK", "0").strip().lower() in ("1", "true", "yes", "on")
 SAFETY_DIR: Path = DATA_DIR / "safety"
 

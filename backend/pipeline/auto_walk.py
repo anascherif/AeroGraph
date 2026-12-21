@@ -17,11 +17,17 @@ from typing import Any, Callable, Optional
 import numpy as np
 
 from backend.pipeline.phone_link import PhoneLink
+from backend.pipeline.place_recognition import recognise
 
 logger = logging.getLogger("aerograph.auto_walk")
 
 UNKNOWN_PLACE = "Unknown place"
 RECORDING_FPS = 6.0
+PLACE_AFTER_S = 3.0
+PLACE_MIN_FRAMES = 3
+PLACE_FRAMES = 5
+PLACE_FRAME_GAP_S = 0.5
+PLACE_GIVE_UP_S = 15.0
 
 
 class AutoWalk:
@@ -35,7 +41,12 @@ class AutoWalk:
         idle_stop_s: float = 120.0,
         clock: Callable[[], float] = time.time,
         record_dir: Optional[Path] = None,
+        place_scores: Optional[Callable[[list[np.ndarray]], Optional[dict[str, float]]]] = None,
+        relabel: Optional[Callable[[str, str], None]] = None,
+        place_min_sim: float = 0.80,
+        place_margin: float = 0.03,
     ) -> None:
+        # place_scores returns None while visual search is still loading.
         self._sg = spatial_graph
         self._camera = camera
         self._memory = object_memory
@@ -49,6 +60,14 @@ class AutoWalk:
         self._place = ""
         self._pending_place = ""
         self._last_frame = 0.0
+        self._started_at = 0.0
+        self._place_scores = place_scores
+        self._relabel = relabel
+        self._place_min_sim = place_min_sim
+        self._place_margin = place_margin
+        self._place_frames: list[np.ndarray] = []
+        self._last_place_frame = float("-inf")
+        self._place_settled = False
 
     @property
     def session_id(self) -> str:
@@ -67,6 +86,11 @@ class AutoWalk:
                 self._start(ts)
             if frame is not None and self._record_dir is not None:
                 self._record(frame)
+            if (frame is not None and not self._place_settled
+                    and len(self._place_frames) < PLACE_FRAMES
+                    and ts - self._last_place_frame >= PLACE_FRAME_GAP_S):
+                self._place_frames.append(frame.copy())
+                self._last_place_frame = ts
 
     def _start(self, ts: float) -> None:
         place = self._pending_place
@@ -74,6 +98,10 @@ class AutoWalk:
         manifest = self._sg.start_session(place or UNKNOWN_PLACE)
         self._session_id = manifest["session_id"]
         self._place = place
+        self._started_at = ts
+        self._place_frames = []
+        self._last_place_frame = float("-inf")
+        self._place_settled = bool(place) or self._place_scores is None
         self._camera.start_recording(self._session_id)
         self._link.publish({"type": "walk", "state": "started", "session_id": self._session_id})
         if place:
@@ -89,6 +117,37 @@ class AutoWalk:
                 self._end()
                 return
             self._begin_memory()
+            frames = self._place_frames_due(now)
+        if frames is not None:
+            self._recognise_place(frames, now)
+
+    def _place_frames_due(self, now: float) -> Optional[list[np.ndarray]]:
+        if self._place_settled or now - self._started_at < PLACE_AFTER_S:
+            return None
+        if len(self._place_frames) < PLACE_MIN_FRAMES:
+            return None
+        return list(self._place_frames)
+
+    def _recognise_place(self, frames: list[np.ndarray], now: float) -> None:
+        try:
+            scores = self._place_scores(frames)
+        except Exception:
+            logger.exception("Place recognition failed")
+            scores = {}
+        name = None
+        if scores is not None:
+            name = recognise(scores, min_sim=self._place_min_sim, margin=self._place_margin)
+        elif now - self._started_at < PLACE_GIVE_UP_S:
+            return
+        with self._lock:
+            if self._place_settled:
+                return
+            self._place_settled = True
+            self._place_frames = []
+        if name:
+            self.set_place(name, how="recognised")
+        else:
+            self._link.publish({"type": "place_unknown"})
 
     def _begin_memory(self) -> None:
         memory = self._memory()
@@ -121,7 +180,14 @@ class AutoWalk:
                 return
             if name == self._place:
                 return
+            self._place_settled = True
+            self._place_frames = []
             self._sg.rename_session(self._session_id, name)
+            if self._relabel is not None:
+                try:
+                    self._relabel(self._session_id, name)
+                except Exception:
+                    logger.exception("Could not rename the walk's keyframes")
             memory = self._memory()
             if memory is not None and memory.is_walking(self._session_id):
                 memory.end_walk(self._session_id)
