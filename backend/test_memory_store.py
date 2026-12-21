@@ -98,3 +98,14 @@ def test_data_persists_across_instances(tmp_path: Path) -> None:
     again = MemoryStore(path)
     assert again.objects("K")[0].id == oid
     assert len(again.embeddings(oid, MODEL)) == 1
+
+
+def test_find_by_name_label_or_kind_across_places(tmp_path: Path) -> None:
+    store = MemoryStore(tmp_path / "m.sqlite3")
+    mug = store.add_object("Kitchen", "cup", "cup 1", MODEL, ts=1.0)
+    store.add_object("Bedroom", "cup", "cup 2", MODEL, ts=1.0)
+    store.rename(mug, "Blue Mug")
+    assert [o.id for o in store.find("blue mug")] == [mug]
+    assert [o.label for o in store.find("cup 2")] == ["cup 2"]
+    assert len(store.find("cup")) == 2
+    assert store.find("chair") == []

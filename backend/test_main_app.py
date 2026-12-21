@@ -43,6 +43,8 @@ def app_env(tmp_path, monkeypatch):
     # replace the test's detector with the real YOLO model.
     monkeypatch.setattr(main, "_init_detector", lambda: None)
     monkeypatch.setattr(main, "_start_speech_model_loader", lambda: None)
+    monkeypatch.setattr(main, "_load_identity_model", lambda: None)
+    monkeypatch.setattr(main, "MEMORY_DB_PATH", tmp_path / "memory.sqlite3")
     monkeypatch.setattr(main, "VISUAL_SEARCH_ENABLED", False)
     for name in ("spatial_graph", "detector", "keyframe_index", "safety_monitor"):
         monkeypatch.setattr(registry, name, None)
@@ -291,3 +293,21 @@ def test_server_errors_keep_cors_headers_and_hide_details(app_env) -> None:
     assert res.headers.get("access-control-allow-origin") == "http://localhost:3000"
     assert "disk on fire" not in res.text
     assert res.json()["detail"]
+
+
+def test_identity_memory_starts_with_the_fingerprint_model(app_env, monkeypatch) -> None:
+    main, _cam = app_env
+
+    class FakeFingerprints:
+        model_name = "dino-fake"
+
+        def embed(self, crops):
+            return []
+
+    monkeypatch.setattr(main, "_load_identity_model", lambda: FakeFingerprints())
+    with TestClient(main.app):
+        assert registry.memory_store is not None
+        assert _wait_until(lambda: registry.object_memory is not None)
+        assert registry.object_memory.model_name == "dino-fake"
+        assert registry.identity_worker is not None
+    assert registry.object_memory is None and registry.identity_worker is None

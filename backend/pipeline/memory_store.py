@@ -124,6 +124,16 @@ class MemoryStore:
         rows = self._read(_SELECT_OBJECTS + " WHERE id=?", (object_id,))
         return StoredObject(*rows[0]) if rows else None
 
+    def find(self, text: str) -> list[StoredObject]:
+        """Objects whose given name, label or kind is ``text`` (any case), newest first."""
+        t = text.strip().lower()
+        rows = self._read(
+            _SELECT_OBJECTS + " WHERE lower(name)=? OR lower(label)=? OR lower(cls)=?"
+            " ORDER BY last_seen DESC, id DESC",
+            (t, t, t),
+        )
+        return [StoredObject(*r) for r in rows]
+
     def places(self) -> list[str]:
         return [r[0] for r in self._read("SELECT DISTINCT place FROM objects ORDER BY place")]
 

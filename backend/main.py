@@ -38,16 +38,17 @@ from backend.config import (
     DATA_DIR,
     DETECTION_CLASSES,
     DETECTION_CONFIDENCE,
+    MEMORY_DB_PATH,
     MODELS_DIR,
     REID_ENABLED,
     REID_INTERVAL_S,
-    REID_NEW_THRESHOLD,
     RETENTION_CHECK_INTERVAL_S,
     RETENTION_DAYS,
     SERVER_SPEECH,
     SESSIONS_DIR,
     VISUAL_SEARCH_ENABLED,
     ensure_dirs,
+    reid_new_threshold,
     runtime,
 )
 from backend.pipeline import registry, retention
@@ -277,31 +278,88 @@ def _attach_hazard_announcer(cam) -> Callable[[], None]:
     return detach
 
 
+def _load_identity_model():
+    from backend.pipeline.fingerprints import load_fingerprinter
+
+    return load_fingerprinter()
+
+
+def _identity_embedder(stop: threading.Event, wait_s: float = 600.0):
+    """(model name, embed) from DINOv3/DINOv2, else CLIP once visual search loads."""
+    try:
+        fingerprints = _load_identity_model()
+    except Exception:
+        logger.exception("Could not load a fingerprint model for object identities")
+        fingerprints = None
+    if fingerprints is not None:
+        return fingerprints.model_name, fingerprints.embed
+    deadline = time.monotonic() + wait_s
+    while not stop.is_set() and time.monotonic() < deadline:
+        index = registry.keyframe_index
+        if index is not None:
+            return "clip-rn50", index.encode_crops
+        stop.wait(2.0)
+    return None
+
+
 def _attach_identity_worker(cam) -> Callable[[], None]:
-    """Label objects "chair 1", "chair 2" once CLIP has loaded (see
-    pipeline.identity). Until then, and without CLIP, it does nothing."""
+    """Object identities and the lasting memory (pipeline.identity and
+    pipeline.object_memory), started in the background once a fingerprint
+    model is ready. Until then walks are recorded without identities."""
     from backend.pipeline.identity import IdentityTracker, IdentityWorker
+    from backend.pipeline.memory_store import MemoryStore
+    from backend.pipeline.object_memory import ObjectMemory
 
     if not REID_ENABLED:
         return lambda: None
 
-    def embed(crops):
-        index = registry.keyframe_index
-        return index.encode_crops(crops) if index is not None else None
+    store = MemoryStore(MEMORY_DB_PATH)
+    registry.memory_store = store
+    stop = threading.Event()
+    undo: list[Callable[[], None]] = []
+    lock = threading.Lock()
 
-    worker = IdentityWorker(
-        embed=embed,
-        latest_frame=cam.latest_frame,
-        session_id=lambda: cam.session_id,
-        interval_s=REID_INTERVAL_S,
-        tracker_factory=lambda: IdentityTracker(new_threshold=REID_NEW_THRESHOLD),
-    )
-    registry.identity_worker = worker
-    unregister = cam.register_observer(worker.observe)
+    def install() -> None:
+        found = _identity_embedder(stop)
+        if found is None:
+            logger.warning("No fingerprint model: objects will not be told apart or remembered.")
+            return
+        model, embed = found
+        threshold = reid_new_threshold(model)
+
+        def tracker_factory() -> IdentityTracker:
+            return IdentityTracker(new_threshold=threshold)
+
+        memory = ObjectMemory(store, model, tracker_factory=tracker_factory)
+        worker = IdentityWorker(
+            embed=embed,
+            latest_frame=cam.latest_frame,
+            session_id=lambda: cam.session_id,
+            interval_s=REID_INTERVAL_S,
+            tracker_factory=tracker_factory,
+            memory=memory,
+        )
+        with lock:
+            if stop.is_set():
+                return
+            registry.object_memory = memory
+            registry.identity_worker = worker
+            sg = registry.spatial_graph
+            for sid in sg.active_session_ids() if sg is not None else []:
+                memory.begin_walk(sid, sg.get_location_name(sid))
+            undo.append(cam.register_observer(worker.observe))
+        logger.info("Object memory ready (%s, new-object threshold %.2f)", model, threshold)
+
+    threading.Thread(target=install, name="identity-loader", daemon=True).start()
 
     def detach() -> None:
-        unregister()
-        registry.identity_worker = None
+        with lock:
+            stop.set()
+            for fn in undo:
+                fn()
+            registry.identity_worker = None
+            registry.object_memory = None
+            registry.memory_store = None
 
     return detach
 

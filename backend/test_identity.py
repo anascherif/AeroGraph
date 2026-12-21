@@ -151,3 +151,74 @@ def test_each_walk_has_its_own_identities() -> None:
     assert [i["label"] for i in worker.identities("s1")] == ["cup 1"]
     assert [i["label"] for i in worker.identities("s2")] == ["cup 1"]
     assert worker.identities("unknown") == []
+
+
+def _remembered(memory_id: int, cls: str, label: str, emb: np.ndarray):
+    from collections import Counter
+
+    from backend.pipeline.identity import RememberedObject
+
+    return RememberedObject(memory_id=memory_id, cls=cls, label=label, bank=[emb], neighbours=Counter())
+
+
+def test_a_remembered_object_keeps_its_label_and_numbering_continues() -> None:
+    t = _tracker()
+    chair = _unit(1)
+    t.seed([_remembered(7, "chair", "chair 2", chair)])
+    assert [i["status"] for i in t.identities()] == ["remembered"]
+
+    first = t.update([_obs("chair", _near(chair, 2)), _obs("chair", _unit(3), x=0.9)], ts=0)
+    assert (first[0].label, first[0].status, first[0].memory_id) == ("chair 2", "provisional", 7)
+    assert first[1].label == "chair 3" and first[1].memory_id is None
+    again = t.update([_obs("chair", _near(chair, 4))], ts=1)
+    assert again[0].status == "confirmed"
+
+
+def test_bind_attaches_a_memory_id_to_a_new_track() -> None:
+    t = _tracker()
+    out = t.update([_obs("cup", _unit(1))], ts=0)
+    t.bind(out[0].track_id, 42)
+    again = t.update([_obs("cup", _near(_unit(1), 2))], ts=1)
+    assert again[0].memory_id == 42
+
+
+def test_identical_objects_are_kept_apart_by_where_they_were_a_moment_ago() -> None:
+    t = _tracker(ambiguity_margin=0.02)
+    a = _unit(1)
+    p = _unit(2) - float(np.dot(_unit(2), a)) * a
+    b = 0.99 * a + np.sqrt(1 - 0.99 ** 2) * p / np.linalg.norm(p)
+    t.update([_obs("chair", a, x=0.2), _obs("chair", b, x=0.8)], ts=0)
+    out = t.update([_obs("chair", a, x=0.21), _obs("chair", b, x=0.79)], ts=1)
+    assert [(o.label, o.status) for o in out] == [("chair 1", "confirmed"), ("chair 2", "confirmed")]
+
+
+def test_identical_objects_far_apart_in_time_are_not_guessed() -> None:
+    t = _tracker(ambiguity_margin=0.02)
+    a = _unit(1)
+    p = _unit(2) - float(np.dot(_unit(2), a)) * a
+    b = 0.99 * a + np.sqrt(1 - 0.99 ** 2) * p / np.linalg.norm(p)
+    t.update([_obs("chair", a, x=0.2), _obs("chair", b, x=0.8)], ts=0)
+    t.update([_obs("chair", a, x=0.2), _obs("chair", b, x=0.8)], ts=1)
+    later = t.update([_obs("chair", b, x=0.2)], ts=60)
+    assert later[0].status == "ambiguous"
+
+
+def test_with_a_memory_the_worker_waits_for_the_walk_and_records(tmp_path) -> None:
+    from backend.pipeline.identity import IdentityWorker
+    from backend.pipeline.memory_store import MemoryStore
+    from backend.pipeline.object_memory import ObjectMemory
+
+    memory = ObjectMemory(MemoryStore(tmp_path / "m.sqlite3"), "m", tracker_factory=_tracker)
+    frame = np.zeros((100, 200, 3), dtype=np.uint8)
+    worker = IdentityWorker(embed=lambda crops: [_unit(1)], latest_frame=lambda: frame,
+                            session_id=lambda: "s1", tracker_factory=_tracker, memory=memory)
+    assert worker.process_now("s1", frame, [_det("cup", 0, 50)], (100, 200), ts=0) == []
+
+    memory.begin_walk("s1", "kitchen")
+    worker.process_now("s1", frame, [_det("cup", 0, 50)], (100, 200), ts=1)
+    worker.process_now("s1", frame, [_det("cup", 0, 50)], (100, 200), ts=2)
+    stored = memory.store.objects("kitchen")
+    assert [o.label for o in stored] == ["cup 1"]
+    sighting = memory.store.sightings(stored[0].id)[0]
+    assert sighting.side == "left" and sighting.distance in ("within_reach", "close", "few_steps", "far")
+    assert [i["label"] for i in worker.identities("s1")] == ["cup 1"]

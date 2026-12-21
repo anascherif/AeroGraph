@@ -215,3 +215,16 @@ def test_delete_route_answers_409_while_recording(client) -> None:
 def test_delete_route_rejects_unsafe_ids(client) -> None:
     c, _ = client
     assert c.delete("/v1/session/bad..id").status_code in (400, 422)
+
+
+def test_session_routes_begin_and_end_the_object_memory_walk(client, tmp_path, monkeypatch) -> None:
+    from backend.pipeline.memory_store import MemoryStore
+    from backend.pipeline.object_memory import ObjectMemory
+
+    c, _ = client
+    memory = ObjectMemory(MemoryStore(tmp_path / "m.sqlite3"), "m")
+    monkeypatch.setattr(registry, "object_memory", memory)
+    sid = c.post("/v1/session/start", json={"location_name": "kitchen"}).json()["session_id"]
+    assert memory.is_walking(sid) and memory.place(sid) == "kitchen"
+    c.post(f"/v1/session/{sid}/stop")
+    assert not memory.is_walking(sid)

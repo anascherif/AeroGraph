@@ -73,6 +73,9 @@ def session_start(body: SessionStartRequest) -> SessionStartResponse:
     # The camera runs for as long as the session records, whether or not a
     # dashboard is watching: the safety monitor and the memory need frames.
     registry.get_camera_stream().start_recording(manifest["session_id"])
+    memory = registry.object_memory
+    if memory is not None:
+        memory.begin_walk(manifest["session_id"], manifest["location_name"])
     return SessionStartResponse(
         session_id=manifest["session_id"],
         location_name=manifest["location_name"],
@@ -87,6 +90,9 @@ def session_stop(session_id: str) -> SessionStopResponse:
     manifest = sg.stop_session(session_id)
     if manifest is None:
         raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found.")
+    memory = registry.object_memory
+    if memory is not None:
+        memory.end_walk(session_id)
     cam = registry.camera_stream
     if cam is not None:
         # The graph session is stopped first, so a stream joining right now

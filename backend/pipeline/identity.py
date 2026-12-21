@@ -24,6 +24,8 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 
+from backend.pipeline import spatial_phrasing as sp
+
 EXCLUDED_CLASSES = frozenset({"person"})
 
 
@@ -34,6 +36,9 @@ class Observation:
     # Normalised (x, y) centre in the frame, 0..1.
     center: tuple[float, float]
     neighbours: frozenset = frozenset()
+    # Coarse spoken position (spatial_phrasing.side / distance band).
+    side: str = ""
+    distance: str = ""
 
 
 @dataclass(frozen=True)
@@ -42,6 +47,18 @@ class Assignment:
     # "confirmed", "provisional" (seen once), "ambiguous" or "excluded".
     status: str
     track_id: Optional[int] = None
+    memory_id: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class RememberedObject:
+    """An object from earlier walks at this place, to be recognised again."""
+    memory_id: int
+    cls: str
+    label: str
+    bank: list[np.ndarray]
+    # Classes it was seen with, and how often.
+    neighbours: Counter
 
 
 @dataclass
@@ -52,9 +69,10 @@ class _Track:
     bank: list[np.ndarray]
     first_seen: float
     last_seen: float
-    last_center: tuple[float, float]
+    last_center: Optional[tuple[float, float]]
     hits: int = 1
     neighbours: Counter = field(default_factory=Counter)
+    memory_id: Optional[int] = None
 
     @property
     def label(self) -> str:
@@ -72,6 +90,9 @@ class IdentityTracker:
         context_weight: float = 0.05,
         confirm_hits: int = 2,
         bank_size: int = 8,
+        position_weight: float = 0.05,
+        position_radius: float = 0.15,
+        position_window_s: float = 3.0,
     ) -> None:
         # Starting points for CLIP RN50 crops; tune with AEROGRAPH_REID_* if
         # objects split into two identities (lower) or merge (raise).
@@ -80,20 +101,57 @@ class IdentityTracker:
         self.context_weight = context_weight
         self.confirm_hits = confirm_hits
         self.bank_size = bank_size
+        # Within a walk the camera moves smoothly, so a look-alike at nearly
+        # the same place in the image a moment later is the same object.
+        # Across walks there is no such cue, and look-alikes stay unsure.
+        self.position_weight = position_weight
+        self.position_radius = position_radius
+        self.position_window_s = position_window_s
         self._tracks: list[_Track] = []
         self._ids = itertools.count(1)
         self._numbers: Counter = Counter()
 
-    def _score(self, obs: Observation, track: _Track) -> float:
-        appearance = max(float(np.dot(obs.embedding, e)) for e in track.bank)
+    def _score(self, obs: Observation, track: _Track, ts: float) -> float:
+        score = max(float(np.dot(obs.embedding, e)) for e in track.bank)
         known = set(track.neighbours)
-        if not obs.neighbours or not known:
-            return appearance
-        overlap = len(obs.neighbours & known) / len(obs.neighbours | known)
-        return appearance + self.context_weight * overlap
+        if obs.neighbours and known:
+            overlap = len(obs.neighbours & known) / len(obs.neighbours | known)
+            score += self.context_weight * overlap
+        if track.last_center is not None and ts - track.last_seen <= self.position_window_s:
+            dx = obs.center[0] - track.last_center[0]
+            dy = obs.center[1] - track.last_center[1]
+            if (dx * dx + dy * dy) ** 0.5 <= self.position_radius:
+                score += self.position_weight
+        return score
 
     def _status(self, track: _Track) -> str:
+        if track.hits == 0:
+            return "remembered"
         return "confirmed" if track.hits >= self.confirm_hits else "provisional"
+
+    def seed(self, remembered: list[RememberedObject]) -> None:
+        """Add objects from earlier walks; they keep their labels."""
+        for r in remembered:
+            if r.cls in EXCLUDED_CLASSES or not r.bank:
+                continue
+            number = _label_number(r.label)
+            self._numbers[r.cls] = max(self._numbers[r.cls], number)
+            self._tracks.append(_Track(
+                track_id=next(self._ids), cls=r.cls, number=number,
+                bank=list(r.bank)[-self.bank_size:], first_seen=0.0, last_seen=0.0,
+                last_center=None, hits=0, neighbours=Counter(r.neighbours),
+                memory_id=r.memory_id,
+            ))
+
+    def bind(self, track_id: int, memory_id: int) -> None:
+        for t in self._tracks:
+            if t.track_id == track_id:
+                t.memory_id = memory_id
+                return
+
+    def unmatched_memory_ids(self) -> list[int]:
+        """Remembered objects not seen again in this walk."""
+        return [t.memory_id for t in self._tracks if t.memory_id is not None and t.hits == 0]
 
     def _new_track(self, obs: Observation, ts: float) -> _Track:
         self._numbers[obs.cls] += 1
@@ -126,7 +184,7 @@ class IdentityTracker:
         for cls, idxs in by_class.items():
             tracks = [t for t in self._tracks if t.cls == cls]
             scores = np.array(
-                [[self._score(observations[i], t) for t in tracks] for i in idxs]
+                [[self._score(observations[i], t, ts) for t in tracks] for i in idxs]
             ).reshape(len(idxs), len(tracks))
 
             candidates: list[int] = []
@@ -154,7 +212,8 @@ class IdentityTracker:
                     track = tracks[c]
                     self._match(track, observations[i], ts)
                     taken.add(c)
-                    out[i] = Assignment(track.label, self._status(track), track.track_id)
+                    out[i] = Assignment(track.label, self._status(track), track.track_id,
+                                        track.memory_id)
 
             for row in candidates:
                 i = idxs[row]
@@ -180,11 +239,16 @@ class IdentityTracker:
                 "sightings": t.hits,
                 "first_seen": t.first_seen,
                 "last_seen": t.last_seen,
-                "last_center": list(t.last_center),
+                "last_center": list(t.last_center) if t.last_center else None,
                 "seen_with": [name for name, _ in t.neighbours.most_common(3)],
             }
             for t in self._tracks
         ]
+
+
+def _label_number(label: str) -> int:
+    tail = label.rsplit(" ", 1)[-1]
+    return int(tail) if tail.isdigit() else 1
 
 
 def _iou(a: list[float], b: list[float]) -> float:
@@ -211,7 +275,11 @@ class IdentityWorker:
         session_id: Callable[[], str],
         interval_s: float = 1.0,
         tracker_factory: Callable[[], IdentityTracker] = IdentityTracker,
+        memory: Any = None,
     ) -> None:
+        # memory: an ObjectMemory. With one, a walk is processed only once its
+        # place is known (begin_walk), so remembered objects are seeded first.
+        self._memory = memory
         self._embed = embed
         self._latest_frame = latest_frame
         self._session_id = session_id
@@ -266,6 +334,9 @@ class IdentityWorker:
 
     def _process_now(self, sid, frame, detections, frame_shape, ts) -> list[Assignment]:
         h, w = frame_shape
+        memory = self._memory
+        if memory is not None and not memory.is_walking(sid):
+            return []
         wanted = [d for d in detections if d["class"] not in EXCLUDED_CLASSES]
         if not wanted:
             return []
@@ -284,18 +355,26 @@ class IdentityWorker:
         for d, emb in zip(wanted, embeddings, strict=True):
             x1, y1, x2, y2 = d["bbox"]
             others = frozenset(c for c in classes if c != d["class"])
+            pos = sp.position_of({**d, "frame_w": w, "frame_h": h}, cls=d["class"])
             observations.append(Observation(
                 cls=d["class"], embedding=np.asarray(emb, dtype=np.float32),
                 center=(((x1 + x2) / 2) / w, ((y1 + y2) / 2) / h), neighbours=others,
+                side=pos["side"], distance=pos["distance"],
             ))
-        with self._lock:
-            tracker = self._trackers.setdefault(sid, self._tracker_factory())
+        tracker = memory.tracker(sid) if memory is not None else None
+        if tracker is None:
+            with self._lock:
+                tracker = self._trackers.setdefault(sid, self._tracker_factory())
         assignments = tracker.update(observations, ts)
+        if memory is not None:
+            memory.record(sid, assignments, observations, ts)
         with self._lock:
             self._labelled = [(d["bbox"], a) for d, a in zip(wanted, assignments, strict=True)]
         return assignments
 
     def identities(self, session_id: str) -> list[dict[str, Any]]:
-        with self._lock:
-            tracker = self._trackers.get(session_id)
+        tracker = self._memory.tracker(session_id) if self._memory is not None else None
+        if tracker is None:
+            with self._lock:
+                tracker = self._trackers.get(session_id)
         return tracker.identities() if tracker is not None else []
