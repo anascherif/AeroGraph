@@ -25,7 +25,7 @@ from backend.pipeline import depth as dp
 from backend.pipeline import spatial_phrasing as sp
 from backend.pipeline.depth import Clearance
 from backend.pipeline.hand_guide import INVITE, HandGuide, HandSight, Thing, can_lead_hand, caution
-from backend.pipeline.hands import FindHand
+from backend.pipeline.hands import FindHand, Hand
 
 logger = logging.getLogger("aerograph.guide")
 
@@ -46,6 +46,7 @@ OBSTACLE_REPEAT_S = 4.0
 SPEAK_GAP_S = 2.5
 GIVE_UP_S = 45.0
 STEP_GAP_S = 0.15
+SLOW_DEPTH_S = 1.0
 SNAPSHOT_MAX_AGE_S = 1.5
 PERSONAL_MAX_AGE_S = 2.5
 # The hand is not looked for until the arrival has been said.
@@ -251,6 +252,7 @@ class GuideWorker:
         self._threaded = threaded
         self._find_hand = find_hand
         self._hand: Optional[HandGuide] = None
+        self._depth_took = 0.0
         self._lock = threading.Lock()
         self._guide: Optional[Guide] = None
         self._thread: Optional[threading.Thread] = None
@@ -317,13 +319,20 @@ class GuideWorker:
             return
         now = self._clock()
         bbox, shape, frame = self._find(guide.target, guide._last)
-        metres_map = self._estimate(frame)
         leading = self._hand
         if leading is not None:
-            hand = self._hand_sight(frame, metres_map)
+            found = self._hand_in(frame)
+            # Depth takes over a second on a laptop: too slow to steer a hand sideways.
+            wanted = found is not None and leading.lined_up(
+                HandSight(*found.tip, None), self._thing(bbox, shape, None) if bbox is not None else None)
+            if wanted and self._depth_took > SLOW_DEPTH_S:
+                self._publish(guide, leading.reach(now), False)
+            metres_map = self._estimate(frame) if wanted else None
+            hand = self._hand_sight(found, shape, metres_map)
             thing = self._thing(bbox, shape, metres_map) if bbox is not None else None
             self._publish(guide, leading.update(hand, thing, now), leading.done)
             return
+        metres_map = self._estimate(frame)
         sight = None
         if bbox is not None:
             h, w = shape
@@ -357,14 +366,16 @@ class GuideWorker:
         metres = dp.distance_in(metres_map, bbox, w, h) if metres_map is not None else None
         return Thing((x1 / w, y1 / h, x2 / w, y2 / h), metres)
 
-    def _hand_sight(self, frame: Optional[np.ndarray], metres_map: Optional[np.ndarray]) -> Optional[HandSight]:
+    def _hand_in(self, frame: Optional[np.ndarray]) -> Optional[Hand]:
         find = self._find_hand()
-        if find is None or frame is None:
-            return None
-        hand = find(frame)
+        return find(frame) if find is not None and frame is not None else None
+
+    @staticmethod
+    def _hand_sight(hand: Optional[Hand], shape: tuple[int, int],
+                    metres_map: Optional[np.ndarray]) -> Optional[HandSight]:
         if hand is None:
             return None
-        h, w = frame.shape[:2]
+        h, w = shape
         metres = dp.distance_in(metres_map, hand.bbox, w, h) if metres_map is not None else None
         return HandSight(hand.tip[0], hand.tip[1], metres)
 
@@ -372,11 +383,14 @@ class GuideWorker:
         estimate = self._depth()
         if estimate is None or frame is None:
             return None
+        began = time.monotonic()
         try:
             return estimate(frame[:, :, ::-1])
         except Exception:
             logger.warning("Depth estimation failed; guiding by size only", exc_info=True)
             return None
+        finally:
+            self._depth_took = time.monotonic() - began
 
     def _find(self, target: Target, last: Optional[Sight]):
         snap = self._camera.get_live_snapshot()
