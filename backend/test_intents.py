@@ -98,3 +98,14 @@ def test_reading_commands(text, kind) -> None:
 ])
 def test_diary_and_forgetting_commands(text, kind, arg) -> None:
     assert classify(text) == Intent(kind, arg)
+
+
+@pytest.mark.parametrize("text,kind", [
+    ("Repeat", "repeat"), ("say that again please", "repeat"), ("what did you say?", "repeat"),
+    ("slower", "slower"), ("Speak more slowly", "slower"), ("slow down", "slower"),
+    ("faster", "faster"), ("can you speak faster", "faster"), ("speed up", "faster"),
+    ("Teach me", "tutorial"), ("how do I use this?", "tutorial"), ("what can I say", "tutorial"),
+    ("what can you do", "tutorial"), ("what can you see", "around"), ("be quiet", "quieter"),
+])
+def test_voice_controls(text, kind) -> None:
+    assert classify(text).kind == kind

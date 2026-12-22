@@ -90,6 +90,9 @@ and "my" are fine.
 | "I am in the bedroom" / "This is the bedroom" | Names the room for this walk and the next ones. |
 | "Sonar on" / "Sonar off" | The distance tick. |
 | "Be quiet" / "Talk more" | Only warnings, or everything again. Vibration always stays on. |
+| "Repeat" / "Say that again" | The last answer again. |
+| "Slower" / "Faster" | Changes the voice's speed, and remembers it. Warnings never go faster than 1.25 times. |
+| "Teach me" / "What can I say?" | A two-minute spoken lesson, with every sound. "Stop" ends it. |
 | "Help" / "I need help" | 5 seconds to cancel (tap anywhere or say "cancel"), then your emergency contacts are alerted. |
 | "I'm okay" | Answers "Are you okay?" after a fall. |
 | Anything else | Answered from memory, or by the language model when one is set. |

@@ -89,7 +89,8 @@ class CommandResponse(BaseModel):
     arg: str
     speech: str
     client_action: Optional[Literal["sonar_on", "sonar_off", "quieter", "louder",
-                                    "help_countdown", "ask_place", "teach", "read"]] = None
+                                    "help_countdown", "ask_place", "teach", "read",
+                                    "repeat", "slower", "faster", "tutorial"]] = None
 
 
 @router.post("/phone/command_text", response_model=CommandResponse)

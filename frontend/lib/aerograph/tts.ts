@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
+import { rateFor } from "./voice-settings"
 import {
   type SpeakOptions,
   type SpeakResult,
@@ -17,6 +18,12 @@ export function ttsAvailable(): boolean {
 }
 
 let queue: SpeechQueue | null = null
+let rate = 1
+
+/** How fast answers are spoken; warnings are capped (see voice-settings). */
+export function setSpeechRate(value: number) {
+  rate = value
+}
 
 function browserQueue(): SpeechQueue | null {
   if (!ttsAvailable()) return null
@@ -24,9 +31,9 @@ function browserQueue(): SpeechQueue | null {
   const synth = window.speechSynthesis
   queue = new SpeechQueue(
     {
-      speak(text, done) {
+      speak(text, done, level) {
         const utter = new SpeechSynthesisUtterance(text)
-        utter.rate = 1
+        utter.rate = rateFor(level, rate)
         utter.pitch = 1
         utter.onend = done
         utter.onerror = done

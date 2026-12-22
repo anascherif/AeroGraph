@@ -38,6 +38,15 @@ _WHERE_AM_I = frozenset({"where am i", "where am i now", "what room is this",
 
 _GUIDE_STOP = frozenset({"stop guiding", "stop guiding me", "stop the guide", "stop directions"})
 
+_VOICE = {
+    "repeat": frozenset({"repeat", "repeat that", "say that again", "say it again", "again", "what did you say", "pardon"}),
+    "slower": frozenset({"slower", "speak slower", "speak more slowly", "speak slowly", "slow down", "talk slower"}),
+    "faster": frozenset({"faster", "speak faster", "talk faster", "speed up", "speak more quickly"}),
+    "tutorial": frozenset({"teach me", "teach me how to use this", "tutorial", "start the tutorial", "how do i use this",
+                           "how do i use you", "how does this work", "how do you work", "what can i say",
+                           "what can i ask", "what can you do"}),
+}
+
 _DAY = re.compile(r"^(?:what did i do|where (?:have i been|was i|did i go)|how was my day)(?: (?P<day>today|yesterday))?$")
 _THINGS = re.compile(r"^(?:where (?:are|is) (?:all )?my (?:things|stuff|belongings)"
                      r"|(?:did|have) i (?:leave|left|forget|forgotten) (?:anything|something)(?: behind)?)$")
@@ -105,6 +114,9 @@ def classify(text: str) -> Intent:
         return Intent("guide_stop")
     if bare in _WHERE_AM_I:
         return Intent("where_am_i")
+    for kind, phrases in _VOICE.items():
+        if bare in phrases or t in phrases:
+            return Intent(kind)
     m = _FORGET_ALL.match(t) or _FORGET_ALL.match(bare)
     if m:
         return Intent("forget_yes" if m.group("yes") else "forget_all", m.group("x"))

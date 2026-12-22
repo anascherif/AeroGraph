@@ -13,11 +13,13 @@ import { inSentences, readPage } from "@/lib/aerograph/read-page"
 import { SafetyProvider, useSafety } from "@/lib/aerograph/safety-provider"
 import { SessionProvider } from "@/lib/aerograph/session-context"
 import { beaconTarget, pickSonarTarget, Sonar } from "@/lib/aerograph/sonar"
-import { type SpeechLevel, speak, stopSpeaking, ttsAvailable } from "@/lib/aerograph/tts"
+import { isSpeechBusy, setSpeechRate, type SpeechLevel, speak, stopSpeaking, ttsAvailable } from "@/lib/aerograph/tts"
+import { type Cue, runTutorial } from "@/lib/aerograph/tutorial"
 import type { CommandResult, PhoneEvent } from "@/lib/aerograph/types"
 import { useFallDetection, useMotionRecording } from "@/lib/aerograph/use-fall-detection"
 import { type PhoneCameraState, usePhoneCamera } from "@/lib/aerograph/use-phone-camera"
 import { useVoice, VoiceProvider } from "@/lib/aerograph/voice-context"
+import { changeRate } from "@/lib/aerograph/voice-settings"
 import { SafetyBanner } from "./safety-banner"
 
 // The phone screen for the person walking. The camera starts by itself and
@@ -27,6 +29,8 @@ import { SafetyBanner } from "./safety-banner"
 
 const QUIET_KEY = "aerograph:phone-quiet"
 const SONAR_KEY = "aerograph:phone-sonar"
+const RATE_KEY = "aerograph:phone-speech-rate"
+const GREETED_KEY = "aerograph:phone-greeted"
 const LOST_AFTER_MS = 3000
 // Time to hear "Hold it in front of the camera" and lift the thing up.
 const TEACH_DELAY_MS = 2500
@@ -72,6 +76,40 @@ function writeFlag(key: string, on: boolean) {
     window.localStorage.setItem(key, on ? "1" : "0")
   } catch {
     // Not remembered next time; harmless.
+  }
+}
+
+function readRate(): number {
+  try {
+    return Number(window.localStorage.getItem(RATE_KEY) ?? 1)
+  } catch {
+    return 1
+  }
+}
+
+function saveRate(rate: number) {
+  setSpeechRate(rate)
+  try {
+    window.localStorage.setItem(RATE_KEY, String(rate))
+  } catch {
+    // Not remembered next time; harmless.
+  }
+}
+
+/** Resolves once nothing is being said, so a sound never covers the words. */
+async function speechFinished(): Promise<void> {
+  do await pause(250)
+  while (isSpeechBusy())
+}
+
+function playCue(cue: Cue) {
+  if (cue === "beacon") {
+    playBeacon(0.8)
+  } else if (cue === "warning") {
+    playEarcon("alert", { pan: -0.8 })
+    buzz([80, 60, 80])
+  } else {
+    playEarcon(cue)
   }
 }
 
@@ -146,15 +184,18 @@ function PhoneScreen() {
 
   useEffect(() => {
     installAudioUnlock()
+    setSpeechRate(readRate())
   }, [])
 
   useEffect(() => {
     quietRef.current = quiet
   }, [quiet])
 
+  const lastAnswer = useRef("")
   const say = useCallback(
     (text: string, level: SpeechLevel) => {
       if (!text) return
+      if (level === "answer") lastAnswer.current = text
       setLastSaid(text)
       if (ttsAvailable()) for (const part of inSentences(text)) speak(part, { level })
       else announce(text, { assertive: level === "safety" || level === "hazard" })
@@ -221,6 +262,21 @@ function PhoneScreen() {
   }, [say, takePhoto])
   useEffect(() => stopReading, [stopReading])
 
+  const lessonId = useRef(0)
+  const stopLesson = useCallback(() => {
+    lessonId.current++
+  }, [])
+  const startLesson = useCallback(async () => {
+    const id = ++lessonId.current
+    await runTutorial({
+      say: (text) => say(text, "answer"),
+      show: playCue,
+      finished: speechFinished,
+      cancelled: () => lessonId.current !== id,
+    })
+  }, [say])
+  useEffect(() => stopLesson, [stopLesson])
+
   // Ticks would be recorded along with the question.
   const mayTick = running && !voice.isRecording
   useEffect(() => {
@@ -252,7 +308,10 @@ function PhoneScreen() {
       if (!greeted.current) {
         greeted.current = true
         playEarcon("ready")
-        say("AeroGraph ready.", "normal")
+        const first = !readFlag(GREETED_KEY)
+        writeFlag(GREETED_KEY, true)
+        const lesson = first ? " To learn how I work, tap Ask and say, teach me." : ""
+        say(`AeroGraph ready.${lesson}`, first ? "answer" : "normal")
       } else if (lost.current) {
         lost.current = false
         playEarcon("back")
@@ -326,6 +385,7 @@ function PhoneScreen() {
         stopReading()
         if (!res.speech) stopSpeaking("hazard")
       }
+      const before = lastAnswer.current
       say(res.speech, res.client_action === "help_countdown" ? "safety" : "answer")
       switch (res.client_action) {
         case "sonar_on":
@@ -345,13 +405,25 @@ function PhoneScreen() {
           playEarcon("done")
           return say(taught.speech, "answer")
         }
+        case "repeat":
+          return say(before || "I haven't said anything yet.", "answer")
+        case "slower":
+        case "faster": {
+          const next = changeRate(readRate(), res.client_action === "faster" ? 1 : -1)
+          saveRate(next.rate)
+          say(next.speech, "answer")
+          lastAnswer.current = before
+          return
+        }
+        case "tutorial":
+          return void startLesson()
         case "read":
           return void startReading()
         default:
           return
       }
     },
-    [cancelHelp, say, setQuietMode, setSonarMode, startHelp, startReading, stopReading],
+    [cancelHelp, say, setQuietMode, setSonarMode, startHelp, startLesson, startReading, stopReading],
   )
 
   const { setAudioHandler } = voice
@@ -364,11 +436,12 @@ function PhoneScreen() {
   useEffect(() => {
     if (voice.isRecording && !wasRecording.current) {
       stopReading()
+      stopLesson()
       playEarcon("listening")
     }
     if (!voice.isRecording && wasRecording.current) playEarcon("done")
     wasRecording.current = voice.isRecording
-  }, [voice.isRecording, stopReading])
+  }, [voice.isRecording, stopLesson, stopReading])
 
   function toggleReading() {
     if (reading) {
@@ -454,7 +527,7 @@ function PhoneScreen() {
       </button>
       <p id="ask-hint" className="-mt-2 text-base text-muted-foreground">
         {voice.voiceSupported
-          ? "Tap, speak, tap again. Try: where are my keys? Take me to my cup. Read this to me. What changed? Remember this as my wallet. Help."
+          ? "Tap, speak, tap again. Try: where are my keys? Take me to my cup. Read this to me. Remember this as my wallet. Teach me. Help."
           : "The microphone needs the secure https address. Open the pairing link from the laptop."}
       </p>
 

@@ -37,7 +37,7 @@ export function toSpeechLevel(options?: SpeakOptions | null): SpeechLevel {
 
 export interface SpeechEngine {
   /** Start speaking; call `done` once when the utterance ends or fails. */
-  speak(text: string, done: () => void): void
+  speak(text: string, done: () => void, level: SpeechLevel): void
   /** Stop whatever the engine is saying, without calling `done`. */
   cancel(): void
 }
@@ -236,7 +236,7 @@ export class SpeechQueue {
     // queue would stay busy forever and every later alert would wait.
     this.watchdog = this.timers.set(finish, 4000 + item.text.length * 120)
     this.emit()
-    this.engine.speak(item.text, finish)
+    this.engine.speak(item.text, finish, item.level)
   }
 
   private interrupt() {

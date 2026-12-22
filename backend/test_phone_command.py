@@ -420,3 +420,10 @@ def test_diary_and_things(env, monkeypatch) -> None:
     assert "nothing from today" in _say(env, "what did I do today")["speech"]
     env.personal.sightings["keys"] = PersonalSighting("keys", "s", "kitchen", NOW - 3600, "left", "near")
     assert _say(env, "where are my things")["speech"] == "I last saw your keys in the kitchen, about an hour ago."
+
+
+@pytest.mark.parametrize("text,action", [
+    ("say that again", "repeat"), ("slower", "slower"), ("faster", "faster"), ("teach me", "tutorial")])
+def test_voice_controls_are_done_by_the_phone(env, text, action) -> None:
+    res = _say(env, text)
+    assert (res["speech"], res["client_action"]) == ("", action)

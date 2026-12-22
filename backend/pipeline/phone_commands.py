@@ -38,6 +38,11 @@ _CLIENT_ONLY = {
     "sonar_off": "Sonar off.",
     "quieter": "Okay, I'll say less.",
     "louder": "Okay, I'll tell you more.",
+    # The phone knows what it last said, and how fast.
+    "repeat": "",
+    "slower": "",
+    "faster": "",
+    "tutorial": "",
 }
 
 # What "it" means in "where is my cup?", "take me to it".
