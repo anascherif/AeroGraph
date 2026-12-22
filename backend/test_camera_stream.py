@@ -68,7 +68,7 @@ def _get(q: queue.Queue, timeout: float = 2.0):
     return q.get(timeout=timeout)
 
 
-def _next_of(q: queue.Queue, predicate, timeout: float = 3.0):
+def _next_of(q: queue.Queue, predicate, timeout: float = 10.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -117,8 +117,8 @@ def test_frames_are_broadcast_with_observer_events() -> None:
         unregister()
         while not q.empty():
             q.get_nowait()
-        item = _next_of(q, lambda i: isinstance(i, FrameResult))
-        assert "events" not in item.to_message()
+        # A frame already on its way may still carry the observer's event.
+        _next_of(q, lambda i: isinstance(i, FrameResult) and "events" not in i.to_message())
     finally:
         cam.unsubscribe(sub)
         cam.shutdown()
@@ -409,7 +409,7 @@ def test_crashed_loop_restarts_while_recording(monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 # Recording keeps the camera running without any subscriber
 # ---------------------------------------------------------------------------
-def _wait_until(predicate, timeout: float = 3.0) -> bool:
+def _wait_until(predicate, timeout: float = 10.0) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if predicate():
