@@ -176,3 +176,37 @@ def test_a_kettle_is_called_hot_before_the_hand_goes_out() -> None:
         NOW[0] += 1.0
     text = next(e for e in said if e["state"] == "arrived")["text"]
     assert text.index("hot") < text.index("hold out your open hand")
+
+
+def test_the_slow_depth_model_runs_only_once_the_hand_is_lined_up() -> None:
+    NOW[0] = 0.0
+    tip = [0.1]
+    w, said = _worker(lambda _f: Hand((300, 220, 340, 260), (tip[0], 0.8), 0.9))
+    looks = []
+    w._depth = lambda: lambda _f: looks.append(1) or np.full((48, 64), 0.6)
+    while not any(e["state"] == "arrived" for e in said):
+        w.step()
+        NOW[0] += 1.0
+    looks.clear()
+    w.step()
+    assert said[-1]["text"] == "Move your hand right." and not looks
+    tip[0] = 0.5
+    w.step()
+    assert looks
+
+
+def test_a_busy_laptop_does_not_leave_the_hand_in_silence() -> None:
+    NOW[0] = 0.0
+    w, said = _worker(lambda _f: Hand((300, 220, 340, 260), (0.5, 0.5), 0.9))
+    while not any(e["state"] == "arrived" for e in said):
+        w.step()
+        NOW[0] += 1.0
+    before = []
+
+    def slow(_f):
+        before.append([e["text"] for e in said][-1])
+        return np.full((48, 64), 0.6)
+
+    w._depth, w._depth_took = lambda: slow, 4.0
+    w.step()
+    assert before == ["Straight ahead. Reach forward."]
