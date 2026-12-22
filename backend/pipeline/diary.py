@@ -15,6 +15,7 @@ MOMENT_S = 60
 MAX_STAYS = 5
 MAX_THINGS = 4
 _DAYS = ("today", "yesterday")
+NOTHING_TAUGHT = "You haven't shown me anything of yours yet. Hold your keys up and say, remember this as my keys."
 
 
 def day_start(now: float, days_ago: int = 0) -> float:
@@ -72,7 +73,7 @@ def day_text(walks: list[dict[str, Any]], seen: list[PersonalSighting], now: flo
 
 def things_text(last_seen: Mapping[str, Optional[PersonalSighting]], now: float) -> str:
     if not last_seen:
-        return "You haven't shown me anything of yours yet. Hold your keys up and say, remember this as my keys."
+        return NOTHING_TAUGHT
     lines = []
     for name, seen in last_seen.items():
         if seen is None:
@@ -81,3 +82,16 @@ def things_text(last_seen: Mapping[str, Optional[PersonalSighting]], now: float)
         else:
             lines.append(f"I last saw your {name} {_in(seen.place)}, {sp.recency_phrase(seen.ts, now)}.")
     return " ".join(lines)
+
+
+def left_behind_text(last_seen: Mapping[str, Optional[PersonalSighting]], here: str, now: float) -> str:
+    if not last_seen:
+        return NOTHING_TAUGHT
+    today = day_start(now)
+    elsewhere = [s for s in last_seen.values() if s is not None and s.ts >= today and (not here or s.place != here)]
+    if not elsewhere:
+        return "I haven't seen any of your things in another room today. I only notice what the camera sees."
+    said = [f"your {s.name} {_in(s.place)}, {sp.recency_phrase(s.ts, now)}"
+            for s in sorted(elsewhere, key=lambda s: s.ts, reverse=True)]
+    them = "them" if len(said) > 1 or sp.is_plural_noun(elsewhere[0].name) else "it"
+    return f"I last saw {'; '.join(said)}. I can't tell if you took {them} with you."

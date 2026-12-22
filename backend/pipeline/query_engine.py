@@ -584,12 +584,12 @@ class QueryEngine:
                 return summary, max(objs, key=lambda o: o.get("last_seen", 0.0))
         return None
 
-    def describe_surroundings(self, session_id: str) -> str:
+    def describe_surroundings(self, session_id: str, limit: int = _AROUND_MAX_ITEMS) -> str:
         """Answer "what's around me": live view if fresh, else this visit's memory."""
         now = self._clock()
         live = self._fresh_live_snapshot(now, session_id)
         if live is not None and live["detections"]:
-            return self._describe_live(live["detections"])
+            return self._describe_live(live["detections"], limit)
 
         objects = self.spatial_graph.get_objects(session_id)
         if not objects:
@@ -597,7 +597,7 @@ class QueryEngine:
                 return "I don't see anything I recognise right now. Try turning slowly."
             return "I haven't recognised anything yet. Try turning slowly so the camera can look around."
 
-        names = [sp.with_article(sp.spoken_name(o["class"])) for o in objects[:_AROUND_MAX_ITEMS]]
+        names = [sp.with_article(sp.spoken_name(o["class"])) for o in objects[:limit]]
         rest = len(objects) - len(names)
         if rest > 0:
             names.append(f"{rest} other {'thing' if rest == 1 else 'things'}")
@@ -610,7 +610,7 @@ class QueryEngine:
         )
 
     @staticmethod
-    def _describe_live(detections: list[dict[str, Any]]) -> str:
+    def _describe_live(detections: list[dict[str, Any]], limit: int = _AROUND_MAX_ITEMS) -> str:
         groups: dict[str, list[dict[str, Any]]] = {}
         for d in detections:
             groups.setdefault(d["class"], []).append(d)
@@ -624,7 +624,7 @@ class QueryEngine:
         # Closest first, then left to right.
         items.sort(key=lambda it: (it[0], it[1]))
         phrases = []
-        for _, _, cls, count, pos in items[:_AROUND_MAX_ITEMS]:
+        for _, _, cls, count, pos in items[:limit]:
             what = "someone" if cls == "person" and count == 1 else sp.count_phrase(sp.spoken_name(cls), count)
             phrases.append(f"{what} {pos['phrase']}")
         rest = len(items) - len(phrases)

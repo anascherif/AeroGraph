@@ -1183,9 +1183,12 @@ A spoken command (multipart `audio`) or typed (`{"text": "..."}`). Response:
 `forget`, `where_am_i`, `set_place`, `sonar_on`, `sonar_off`, `quieter`,
 `louder`, `help`, `okay`, `guide`, `guide_stop`, `read`, `read_all`, `spell`,
 `seat`, `day`, `things`, `forget_all`, `forget_yes`,
-`repeat`, `slower`, `faster`, `tutorial` or `question`. `client_action` tells the phone what
+`left_behind`, `more`, `shorter`, `longer`, `practice_help`,
+`repeat`, `slower`, `faster`, `tutorial` or `question`. Add `"brief": true` (a form
+field with audio) for a short answer; the command "tell me more" gives the rest. `client_action` tells the phone what
 to do itself: `sonar_on`, `sonar_off`, `quieter`, `louder`,
 `repeat`, `slower`, `faster`, `tutorial` (all four with an empty `speech`), `read` (take a sharp photo, then `POST /v1/phone/read`),
+`shorter`, `longer` (the phone keeps the choice), `practice_help` (the countdown, telling nobody),
 `help_countdown` (5 s to cancel, then `POST /v1/safety/help`), `ask_place`,
 or `teach` (a spoken "remember this as my X": the phone asks for it to be
 held up, then sends the typed command, which takes the pictures). Only an

@@ -304,14 +304,15 @@ export const getSafetyIncidents = (limit = 50) =>
   )
 
 /** A spoken command from the phone; the server transcribes it and does it. */
-export const phoneCommand = (audio: Blob) => {
+export const phoneCommand = (audio: Blob, brief = false) => {
   const form = new FormData()
+  form.append("brief", String(brief))
   form.append("audio", audio, audioFilename(audio.type))
   return request<CommandResult>("/v1/phone/command", { method: "POST", body: form })
 }
 
-export const phoneCommandText = (text: string) =>
-  request<CommandResult>("/v1/phone/command_text", { method: "POST", body: JSON.stringify({ text }) })
+export const phoneCommandText = (text: string, brief = false) =>
+  request<CommandResult>("/v1/phone/command_text", { method: "POST", body: JSON.stringify({ text, brief }) })
 
 /** One sharp photo of something to read; `final` asks for whatever can be read. */
 export const readPhoto = (photo: Blob, final: boolean) => {

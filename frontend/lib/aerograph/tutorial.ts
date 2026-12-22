@@ -19,8 +19,8 @@ export const STEPS: readonly Step[] = [
   { text: "I can miss glass, stairs and low things. When I say nothing, it does not mean there is nothing. Always use your cane or your dog." },
   { text: "To teach me your things, say: remember this as my keys. Then hold them up to the camera." },
   { text: "This means I lost the laptop, and I can't warn you until it is back.", cue: "lost" },
-  { text: "If you need someone, tap Ask and say help. You have five seconds to cancel by tapping the screen. Then I message your emergency contacts." },
-  { text: "You can also say: repeat, slower, faster, or be quiet. To hear this again, say: teach me. That's all." },
+  { text: "If you need someone, tap Ask and say help. You have five seconds to cancel by tapping the screen. Then I message your emergency contacts. To try it without telling anyone, say: practice help." },
+  { text: "You can also say: repeat, slower, faster, shorter answers, or be quiet. To hear this again, say: teach me. That's all." },
 ]
 
 export interface TutorialDeps {

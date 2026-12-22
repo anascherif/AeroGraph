@@ -84,17 +84,20 @@ and "my" are fine.
 | "When did I last see my mug?" / "Where do I usually keep my keys?" | Its story: last seen, and its usual place. |
 | "Remember this as my keys" | "Hold it in front of the camera." Hold it up, filling the middle of the view, until you hear it is remembered (about 5 seconds). From then on it is spotted on every walk. |
 | "Forget my keys" | Forgets a taught thing. |
-| "Where are my things?" / "Did I leave anything behind?" | Where each taught thing was last seen. |
+| "Where are my things?" | Where each taught thing was last seen. |
+| "Did I leave anything behind?" | Your taught things last seen today in another room. |
 | "What did I do today?" / "Where was I yesterday?" | The rooms you were in, with times, while the camera was on. |
 | "Forget today" / "Forget everything" | Deletes it from the laptop, after you say "yes, forget today" or "yes, forget everything" (below). |
 | "Where am I?" | The room's name. |
 | "I am in the bedroom" / "This is the bedroom" | Names the room for this walk and the next ones. |
 | "Sonar on" / "Sonar off" | The distance tick. |
 | "Be quiet" / "Talk more" | Only warnings, or everything again. Vibration always stays on. |
+| "Shorter answers" / "Longer answers" | Only the main point, or everything. "Tell me more" gives the rest of a short answer. Warnings, readings and confirmations are never cut. |
 | "Repeat" / "Say that again" | The last answer again. |
 | "Slower" / "Faster" | Changes the voice's speed, and remembers it. Warnings never go faster than 1.25 times. |
 | "Teach me" / "What can I say?" | A two-minute spoken lesson, with every sound. "Stop" ends it. |
 | "Help" / "I need help" | 5 seconds to cancel (tap anywhere or say "cancel"), then your emergency contacts are alerted. |
+| "Practice help" | The same countdown, but nobody is told. |
 | "I'm okay" | Answers "Are you okay?" after a fall. |
 | Anything else | Answered from memory, or by the language model when one is set. |
 

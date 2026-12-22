@@ -23,6 +23,8 @@ All notable changes are listed here. The format follows
 - "Forget today" and "forget everything", confirmed by voice.
 - Voice controls on the phone: repeat, slower, faster, and "teach me", a
   spoken lesson with every sound.
+- "Shorter answers" and "tell me more", "practice help" (alerts nobody), and
+  "did I leave anything behind?".
 - "Find me a seat": directions to one that looks empty.
 - Security headers on every answer (CSP, no framing, no sniffing), private
   answers never cached, a log line when someone keeps sending a wrong token,

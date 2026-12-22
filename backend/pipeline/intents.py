@@ -27,8 +27,8 @@ _SONAR_ON = frozenset({"sonar on", "start sonar", "turn on sonar", "turn on the 
                        "turn sonar on", "turn the sonar on", "sonar"})
 _SONAR_OFF = frozenset({"sonar off", "stop sonar", "stop the sonar", "turn off sonar",
                         "turn off the sonar", "turn sonar off", "turn the sonar off", "no sonar"})
-_QUIETER = ("be quiet", "quieter", "less talking", "talk less", "stop talking", "shorter")
-_LOUDER = ("talk more", "more detail", "say more", "tell me more", "longer")
+_QUIETER = ("be quiet", "quieter", "less talking", "talk less", "stop talking")
+_LOUDER = ("talk more",)
 _CHANGED = ("what changed", "what has changed", "what is different", "anything new",
             "anything changed", "what is new", "has anything changed")
 _AROUND = ("what is around me", "what is around", "what do you see", "what can you see",
@@ -48,14 +48,19 @@ _VOICE = {
     "repeat": frozenset({"repeat", "repeat that", "say that again", "say it again", "again", "what did you say", "pardon"}),
     "slower": frozenset({"slower", "speak slower", "speak more slowly", "speak slowly", "slow down", "talk slower"}),
     "faster": frozenset({"faster", "speak faster", "talk faster", "speed up", "speak more quickly"}),
+    "shorter": frozenset({"shorter", "shorter answers", "short answers", "give me short answers", "less detail"}),
+    "longer": frozenset({"longer", "longer answers", "full answers", "give me full answers"}),
+    "more": frozenset({"more", "more detail", "say more", "tell me more", "tell me the rest"}),
+    "practice_help": frozenset({"practice help", "practise help", "practice calling for help",
+                                "practise calling for help"}),
     "tutorial": frozenset({"teach me", "teach me how to use this", "tutorial", "start the tutorial", "how do i use this",
                            "how do i use you", "how does this work", "how do you work", "what can i say",
                            "what can i ask", "what can you do"}),
 }
 
 _DAY = re.compile(r"^(?:what did i do|where (?:have i been|was i|did i go)|how was my day)(?: (?P<day>today|yesterday))?$")
-_THINGS = re.compile(r"^(?:where (?:are|is) (?:all )?my (?:things|stuff|belongings)"
-                     r"|(?:did|have) i (?:leave|left|forget|forgotten) (?:anything|something)(?: behind)?)$")
+_THINGS = re.compile(r"^where (?:are|is) (?:all )?my (?:things|stuff|belongings)$")
+_LEFT_BEHIND = re.compile(r"^(?:did|have) i (?:leave|left|forget|forgotten) (?:anything|something)(?: behind)?$")
 _FORGET_ALL = re.compile(r"^(?P<yes>yes )?forget (?:about )?(?P<x>today|everything)(?: you know)?$")
 
 _READ_ALL = frozenset({"read everything", "read it all", "read all of it", "read the whole thing",
@@ -133,6 +138,8 @@ def classify(text: str) -> Intent:
         return Intent("day", "1" if m.group("day") == "yesterday" else "0")
     if _THINGS.match(bare):
         return Intent("things")
+    if _LEFT_BEHIND.match(bare):
+        return Intent("left_behind")
     if bare in _READ_ALL:
         return Intent("read_all")
     if _READ.match(bare):

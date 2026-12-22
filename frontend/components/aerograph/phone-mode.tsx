@@ -30,6 +30,7 @@ import { SafetyBanner } from "./safety-banner"
 const QUIET_KEY = "aerograph:phone-quiet"
 const SONAR_KEY = "aerograph:phone-sonar"
 const RATE_KEY = "aerograph:phone-speech-rate"
+const BRIEF_KEY = "aerograph:phone-brief"
 const GREETED_KEY = "aerograph:phone-greeted"
 const LOST_AFTER_MS = 3000
 // Time to hear "Hold it in front of the camera" and lift the thing up.
@@ -181,6 +182,8 @@ function PhoneScreen() {
   const [beacon] = useState(() => new Sonar((t) => playBeacon(t.pan ?? panFor(t.side))))
   const beaconTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [help] = useState(() => new HelpCountdown())
+  const [practice] = useState(() => new HelpCountdown())
+  const [practising, setPractising] = useState(false)
 
   useEffect(() => {
     installAudioUnlock()
@@ -348,12 +351,29 @@ function PhoneScreen() {
   const motion = useMotionRecording(recordMotion)
 
   const cancelHelp = useCallback(() => {
-    if (!help.cancel()) return
+    if (!help.cancel() && !practice.cancel()) return
     setHelpN(null)
     say("Cancelled.", "safety")
-  }, [help, say])
+  }, [help, practice, say])
+
+  const startPractice = useCallback(() => {
+    if (help.running) return
+    setPractising(true)
+    practice.start(
+      (n) => {
+        setHelpN(n)
+        buzz(vibrationFor("tick"))
+      },
+      () => {
+        setHelpN(null)
+        say("That was practice. Nobody was told. For a real call, say help.", "answer")
+      },
+    )
+  }, [help, practice, say])
 
   const startHelp = useCallback(() => {
+    practice.cancel()
+    setPractising(false)
     help.start(
       (n) => {
         setHelpN(n)
@@ -367,7 +387,7 @@ function PhoneScreen() {
         )
       },
     )
-  }, [help, say])
+  }, [help, practice, say])
 
   // While counting down, any tap anywhere cancels.
   const counting = helpN !== null
@@ -415,6 +435,13 @@ function PhoneScreen() {
           lastAnswer.current = before
           return
         }
+        case "shorter":
+          return writeFlag(BRIEF_KEY, true)
+        case "longer":
+          return writeFlag(BRIEF_KEY, false)
+        case "practice_help":
+          await speechFinished()
+          return startPractice()
         case "tutorial":
           return void startLesson()
         case "read":
@@ -423,12 +450,12 @@ function PhoneScreen() {
           return
       }
     },
-    [cancelHelp, say, setQuietMode, setSonarMode, startHelp, startLesson, startReading, stopReading],
+    [cancelHelp, say, setQuietMode, setSonarMode, startHelp, startLesson, startPractice, startReading, stopReading],
   )
 
   const { setAudioHandler } = voice
   useEffect(() => {
-    setAudioHandler(async (audio) => runResult(await phoneCommand(audio)))
+    setAudioHandler(async (audio) => runResult(await phoneCommand(audio, readFlag(BRIEF_KEY))))
     return () => setAudioHandler(null)
   }, [setAudioHandler, runResult])
 
@@ -457,7 +484,7 @@ function PhoneScreen() {
     if (aroundBusy) return
     setAroundBusy(true)
     try {
-      await runResult(await phoneCommandText("what is around me"))
+      await runResult(await phoneCommandText("what is around me", readFlag(BRIEF_KEY)))
     } catch (err) {
       say(
         err instanceof ApiError ? err.message : UNREACHABLE,
@@ -504,7 +531,7 @@ function PhoneScreen() {
           onClick={cancelHelp}
           className="flex min-h-32 items-center justify-center rounded-3xl bg-danger px-6 text-3xl font-bold text-white outline-none focus-visible:ring-4 focus-visible:ring-ring"
         >
-          Calling for help in {helpN}. Tap to cancel.
+          {practising ? "Practice" : "Calling for help"} in {helpN}. Tap to cancel.
         </button>
       )}
 

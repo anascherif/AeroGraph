@@ -39,6 +39,7 @@ test("it tells how to stop first, and how to get help, and promises no safety", 
   const all = STEPS.map((s) => s.text).join(" ")
   assert.match(STEPS[0].text, /stop/i)
   assert.match(all, /say help/i)
+  assert.match(all, /practice help/i)
   assert.match(all, /cane/i)
   assert.doesNotMatch(all, /\b(safe|clear) (path|way|to)\b/i)
 })

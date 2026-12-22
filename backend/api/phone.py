@@ -99,6 +99,7 @@ async def camera_push(ws: WebSocket) -> None:
 
 class CommandText(BaseModel):
     text: str = Field(..., min_length=1, max_length=500)
+    brief: bool = False
 
 
 class CommandResponse(BaseModel):
@@ -108,21 +109,22 @@ class CommandResponse(BaseModel):
     speech: str
     client_action: Optional[Literal["sonar_on", "sonar_off", "quieter", "louder",
                                     "help_countdown", "ask_place", "teach", "read",
-                                    "repeat", "slower", "faster", "tutorial"]] = None
+                                    "repeat", "slower", "faster", "tutorial",
+                                    "shorter", "longer", "practice_help"]] = None
 
 
 @router.post("/phone/command_text", response_model=CommandResponse)
 def phone_command_text(req: CommandText) -> dict:
-    return phone_commands.run_command(req.text)
+    return phone_commands.run_command(req.text, brief=req.brief)
 
 
 @router.post("/phone/command", response_model=CommandResponse)
-async def phone_command(audio: UploadFile = File(...)) -> dict:
+async def phone_command(audio: UploadFile = File(...), brief: bool = Form(False)) -> dict:
     data = await read_upload_limited(audio, MAX_AUDIO_BYTES)
     if not data:
         raise HTTPException(status_code=400, detail="Empty audio file.")
     text = await run_in_threadpool(_transcribe, data, audio.content_type or "audio/webm")
-    return await run_in_threadpool(lambda: phone_commands.run_command(text, spoken=True))
+    return await run_in_threadpool(lambda: phone_commands.run_command(text, spoken=True, brief=brief))
 
 
 class ReadResponse(BaseModel):

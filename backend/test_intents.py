@@ -49,7 +49,6 @@ CASES = [
     ("quieter please", "quieter", ""),
     ("less talking", "quieter", ""),
     ("Talk more", "louder", ""),
-    ("more detail", "louder", ""),
     ("Help!", "help", ""),
     ("help me", "help", ""),
     ("Call for help", "help", ""),
@@ -90,7 +89,7 @@ def test_reading_commands(text, kind) -> None:
 @pytest.mark.parametrize("text,kind,arg", [
     ("What did I do today?", "day", "0"), ("where have I been today", "day", "0"),
     ("what did I do yesterday", "day", "1"), ("where was I yesterday", "day", "1"),
-    ("Where are my things?", "things", ""), ("did I leave anything behind", "things", ""),
+    ("Where are my things?", "things", ""), ("did I leave anything behind", "left_behind", ""),
     ("forget today", "forget_all", "today"), ("Forget everything.", "forget_all", "everything"),
     ("forget everything you know", "forget_all", "everything"),
     ("Yes, forget everything", "forget_yes", "everything"), ("yes forget today", "forget_yes", "today"),
@@ -118,3 +117,15 @@ def test_voice_controls(text, kind) -> None:
 ])
 def test_finding_a_seat(text, kind, arg) -> None:
     assert classify(text) == Intent(kind, arg)
+
+
+@pytest.mark.parametrize("text,kind", [
+    ("Did I leave anything behind?", "left_behind"), ("have I forgotten something", "left_behind"),
+    ("where are my things", "things"),
+    ("practice help", "practice_help"), ("practise calling for help", "practice_help"),
+    ("help", "help"), ("help me", "help"),
+    ("shorter answers", "shorter"), ("shorter", "shorter"), ("longer answers", "longer"), ("full answers", "longer"),
+    ("tell me more", "more"), ("say more", "more"), ("more detail", "more"), ("talk more", "louder"),
+])
+def test_lengths_practice_and_left_behind(text, kind) -> None:
+    assert classify(text).kind == kind

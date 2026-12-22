@@ -22,8 +22,8 @@ class FakeEngine:
         self.found = found or {}
         self.calls = []
 
-    def describe_surroundings(self, sid):
-        return f"around {sid}"
+    def describe_surroundings(self, sid, limit=4):
+        return f"around {sid}, {limit} things"
 
     def answer_detailed(self, q, *, session_id, location_name):
         self.calls.append((q, session_id, location_name))
@@ -189,7 +189,7 @@ def test_around_and_questions_without_a_walk_never_say_start_a_session(env, monk
 
 
 def test_around_and_questions_with_a_walk(env) -> None:
-    assert _say(env, "what do you see")["speech"] == "around s1"
+    assert _say(env, "what do you see")["speech"] == "around s1, 4 things"
     assert _say(env, "is the stove on")["speech"] == "answer to is the stove on"
     assert env.engine.calls == [("is the stove on", "s1", "kitchen")]
 
@@ -198,7 +198,7 @@ def test_client_actions(env) -> None:
     assert _say(env, "sonar on")["client_action"] == "sonar_on"
     assert _say(env, "sonar off")["client_action"] == "sonar_off"
     assert _say(env, "be quiet")["client_action"] == "quieter"
-    assert _say(env, "more detail")["client_action"] == "louder"
+    assert _say(env, "talk more")["client_action"] == "louder"
 
 
 def test_audio_command_is_transcribed_first(env, monkeypatch) -> None:
@@ -438,3 +438,40 @@ def test_find_me_a_seat(env, guide) -> None:
     guide._visible = True
     assert _say(env, "find me a seat")["speech"] == (
         "I see a seat that looks empty. Let's go. Walk slowly and keep using your cane.")
+
+
+def _brief(env, text):
+    return env.client.post("/v1/phone/command_text", json={"text": text, "brief": True}).json()
+
+
+def test_short_answers_keep_the_first_sentence_and_more_gives_the_rest(env, monkeypatch) -> None:
+    long = "Today you were in the kitchen. I last saw your keys in the hall. Your bag is in the car."
+    monkeypatch.setattr(phone_commands, "_day", lambda *_a: long)
+    assert _brief(env, "what did I do today")["speech"] == "Today you were in the kitchen."
+    assert _brief(env, "tell me more")["speech"] == long
+    assert _say(env, "what did I do today")["speech"] == long
+
+
+def test_short_around_names_the_two_closest(env) -> None:
+    assert _brief(env, "what is around me")["speech"] == "around s1, 2 things"
+    assert _say(env, "tell me more")["speech"] == "around s1, 4 things"
+
+
+def test_more_after_a_full_answer_has_nothing_to_add(env) -> None:
+    _say(env, "what is around me")
+    assert _say(env, "tell me more")["speech"] == "That was all of it."
+
+
+def test_a_confirmation_or_a_warning_is_never_shortened(env) -> None:
+    assert "yes, forget everything" in _brief(env, "forget everything")["speech"]
+    assert _brief(env, "help")["speech"] == phone_commands.HELP_SPEECH
+
+
+def test_practice_help_is_its_own_action(env) -> None:
+    res = _say(env, "practice help")
+    assert res["client_action"] == "practice_help" and "nobody" in res["speech"].lower()
+
+
+def test_answer_length_is_kept_by_the_phone(env) -> None:
+    assert _say(env, "shorter answers")["client_action"] == "shorter"
+    assert _say(env, "longer answers")["client_action"] == "longer"

@@ -7,6 +7,7 @@ without one the answer says to point the camera, never to press a button.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any, Callable, Optional
 
@@ -29,6 +30,8 @@ clock: Callable[[], float] = time.time
 NO_VIEW = "I can't see anything yet. Hold the phone up with the camera facing ahead, then ask again."
 NOT_READY = "I'm still starting up. Try again in a minute."
 HELP_SPEECH = "Calling for help in 5 seconds. Tap the screen or say stop to cancel."
+PRACTICE_SPEECH = ("This is only practice, and nobody is told. A real call counts down like this. "
+                   "Tap the screen or say stop to cancel.")
 TEACH_FRAMES = 5
 TEACH_OVER_S = 2.0
 
@@ -43,6 +46,9 @@ _CLIENT_ONLY = {
     "slower": "",
     "faster": "",
     "tutorial": "",
+    "shorter": "Okay, short answers. Say, tell me more, for the rest.",
+    "longer": "Okay, full answers.",
+    "practice_help": PRACTICE_SPEECH,
 }
 
 # What "it" means in "where is my cup?", "take me to it".
@@ -50,6 +56,11 @@ _last_asked = ""
 
 # The last page read, for "read everything" and "spell that". Never stored.
 _reading: Optional[reader.Reading] = None
+
+# Kinds whose first sentence can stand alone, and the full text of the last one cut.
+_SHORTENED = frozenset({"day", "things", "story", "where", "changed", "question"})
+_BRIEF_AROUND = 2
+_more = ""
 
 CONFIRM_S = 60.0
 # What was asked to be forgotten, until when a "yes" counts.
@@ -248,13 +259,13 @@ def _forget_all(what: str, now: float) -> str:
 
 
 def _forget_confirmed(what: str, asked: Optional[tuple[str, float]], now: float) -> str:
-    global _reading, _last_asked
+    global _reading, _last_asked, _more
     if asked is None or asked[0] != what or now > asked[1]:
         return f"I haven't deleted anything. To delete, first say: forget {what}."
     if registry.spatial_graph is None:
         return NOT_READY
     _stop_guide()
-    _reading, _last_asked = None, ""
+    _reading, _last_asked, _more = None, "", ""
     try:
         retention.forget_since(diary.day_start(now) if what == "today" else None)
     except retention.NotAllForgotten:
@@ -276,6 +287,13 @@ def _things(now: float) -> str:
     if personal is None:
         return NOT_READY
     return diary.things_text({n: personal.last_seen(n) for n in personal.names()}, now)
+
+
+def _left_behind(here: str, now: float) -> str:
+    personal = registry.personal_objects
+    if personal is None:
+        return NOT_READY
+    return diary.left_behind_text({n: personal.last_seen(n) for n in personal.names()}, here, now)
 
 
 def _set_place(arg: str, sid: str) -> str:
@@ -355,6 +373,8 @@ def _speech(intent: Intent, text: str, now: float, spoken: bool = False) -> tupl
     if kind == "forget":
         return _forget(arg), None
     sid, place = _context()
+    if kind == "left_behind":
+        return _left_behind(place, now), None
     if kind == "where_am_i":
         if place:
             return f"You're {place_phrase(place)}.", None
@@ -381,8 +401,32 @@ def _speech(intent: Intent, text: str, now: float, spoken: bool = False) -> tupl
     return _engine().answer_detailed(text, session_id=sid, location_name=place)["answer"], None
 
 
-def run_command(text: str, *, spoken: bool = False) -> dict[str, Any]:
+def _in_brief(kind: str, speech: str) -> str:
+    """The short answer; what it leaves out waits for "tell me more"."""
+    global _more
+    if kind == "around":
+        sid = _context()[0]
+        if not sid:
+            return speech
+        short = _engine().describe_surroundings(sid, limit=_BRIEF_AROUND)
+    elif kind in _SHORTENED:
+        short = re.split(r"(?<=[.!?])\s+", speech, maxsplit=1)[0]
+    else:
+        return speech
+    _more = speech if short != speech else ""
+    return short
+
+
+def run_command(text: str, *, spoken: bool = False, brief: bool = False) -> dict[str, Any]:
+    global _more
     intent = classify(text)
-    speech, action = _speech(intent, text, clock(), spoken)
+    if intent.kind == "more":
+        speech, action = _more or "That was all of it.", None
+        _more = ""
+    else:
+        speech, action = _speech(intent, text, clock(), spoken)
+        _more = ""
+        if brief:
+            speech = _in_brief(intent.kind, speech)
     return {"transcription": text, "intent": intent.kind, "arg": intent.arg,
             "speech": speech, "client_action": action}

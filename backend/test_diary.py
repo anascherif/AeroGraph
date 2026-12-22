@@ -68,3 +68,24 @@ def test_my_things() -> None:
         "I last saw your keys in the kitchen, about an hour ago. "
         "I haven't seen your wallet since you showed it to me.")
     assert "Hold your keys up and say, remember this as my keys." in diary.things_text({}, NOW)
+
+
+def test_left_behind_names_only_what_was_seen_today_in_another_room() -> None:
+    last = {"keys": _seen("keys", "kitchen", _at(17)), "phone": _seen("phone", "hall", _at(17, 30)),
+            "wallet": _seen("wallet", "office", _at(9, 0, 21)), "bag": None}
+    assert diary.left_behind_text(last, "hall", NOW) == (
+        "I last saw your keys in the kitchen, about an hour ago. I can't tell if you took them with you.")
+
+
+def test_nothing_seen_elsewhere_is_not_a_promise() -> None:
+    last = {"phone": _seen("phone", "hall", _at(17, 30))}
+    text = diary.left_behind_text(last, "hall", NOW)
+    assert text == "I haven't seen any of your things in another room today. I only notice what the camera sees."
+    assert "Hold your keys up" in diary.left_behind_text({}, "hall", NOW)
+
+
+def test_left_behind_two_things_and_an_unknown_room() -> None:
+    last = {"keys": _seen("keys", "kitchen", _at(17)), "cup": _seen("cup", "Unknown place", _at(17))}
+    text = diary.left_behind_text(last, "", NOW)
+    assert "your keys in the kitchen" in text and "somewhere I didn't recognise" in text
+    assert text.endswith("I can't tell if you took them with you.")
