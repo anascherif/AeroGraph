@@ -30,6 +30,7 @@ SAME_DEPTH_M = 0.15
 # A taught thing found only as a ninth of the picture is too vague for a hand.
 WIDEST_TAUGHT = 0.3
 
+FORWARD = "Straight ahead. Reach forward."
 INVITE = "Now hold out your open hand, and I'll lead it there."
 _SHARP = frozenset({"knife", "scissors", "fork"})
 _HOT = frozenset({"kettle", "toaster", "coffee machine", "frying pan", "cooking pot", "stove", "oven"})
@@ -72,6 +73,10 @@ def can_lead_hand(target: "Target", thing: Thing) -> bool:
     return bool(target.classes) and all(sp.is_hand_sized(c) for c in target.classes)
 
 
+def _beside(thing: Thing) -> float:
+    return (thing.box[2] - thing.box[0]) / 2 + NEAR_EDGE
+
+
 class HandGuide:
     def __init__(self, target: "Target", started: float) -> None:
         self.target = target
@@ -86,6 +91,11 @@ class HandGuide:
         self._pan = 0.0
         self._band = ""
 
+    def lined_up(self, hand: HandSight, thing: Optional[Thing]) -> bool:
+        """Whether how far away things are matters yet, and not only left or right."""
+        thing = thing or self._thing
+        return thing is not None and abs(thing.cx - hand.x) <= _beside(thing)
+
     def _event(self, state: str, text: str = "") -> dict[str, Any]:
         return {"type": "guide", "state": state, "text": text, "priority": "answer",
                 "pan": round(self._pan, 2), "band": self._band}
@@ -96,6 +106,10 @@ class HandGuide:
             return self._event("guiding")
         self._said, self._spoke_at = text, now
         return self._event("guiding", text)
+
+    def reach(self, now: float) -> dict[str, Any]:
+        """What to say while a slow look at the distance is still going on."""
+        return self._say(FORWARD, now, SAY_AGAIN_S)
 
     def update(self, hand: Optional[HandSight], thing: Optional[Thing], now: float) -> dict[str, Any]:
         if now - self._started >= GIVE_UP_S:
@@ -132,12 +146,12 @@ class HandGuide:
                 return self._event("arrived", f"Your hand should be at {self.target.name}. Close it gently.")
             return self._event("guiding")
         self._touching = 0
-        return self._say(self._move(dx, dy, gap, (x2 - x1) / 2 + NEAR_EDGE), now, SAY_AGAIN_S)
+        return self._say(self._move(dx, dy, gap, _beside(target)), now, SAY_AGAIN_S)
 
     @staticmethod
     def _move(dx: float, dy: float, gap: Optional[float], beside: float) -> str:
         if abs(dx) > beside:
             return f"Move your hand {'a little ' if abs(dx) < A_LITTLE else ''}{'left' if dx < 0 else 'right'}."
         if gap is not None and gap >= SAME_DEPTH_M:
-            return "Straight ahead. Reach forward."
+            return FORWARD
         return "Now up." if dy < 0 else "Now down."
