@@ -165,3 +165,58 @@ def test_listing_and_cancelling(say) -> None:
     assert say("cancel the reminder to fly") == "I have no reminder to fly."
     assert say("cancel my reminders") == "Okay, I've cancelled your reminder."
     assert say("what are my reminders") == "You have no reminders."
+
+
+def _heard(text, now=NOW):
+    intent = classify(text)
+    assert intent.kind == "remind", intent
+    return parse(intent.arg, now)
+
+
+@pytest.mark.parametrize("said,due,daily", [
+    ("Remind me at 8 PM to eat", _at(20), False), ("At 8 PM, remind me to eat", _at(20), False),
+    ("remind me to eat at 8pm", _at(20), False), ("remind me to eat at 8:30pm", _at(20, 30), False),
+    ("remind me to eat every evening at 8", _at(20), True),
+    ("remind me to eat every morning at 8", _at(8, day=23), True),
+    ("remind me every morning at 8 to eat", _at(8, day=23), True),
+    ("remind me to eat at 8 every night", _at(20), True),
+    ("remind me to eat tonight at 8", _at(20), False), ("remind me to eat at 8 tonight", _at(20), False),
+    ("remind me to eat at 8 in the evening", _at(20), False),
+    ("remind me to eat at 8 in the morning", _at(8, day=23), False),
+    ("remind me to eat tomorrow morning at 8", _at(8, day=23), False),
+    ("remind me to eat tomorrow evening at 8", _at(20, day=23), False),
+    ("remind me tomorrow at 9 am to eat", _at(9, day=23), False),
+    ("remind me to eat at 9 am tomorrow", _at(9, day=23), False),
+    ("In 20 minutes, remind me to eat", NOW + 1200, False), ("remind me in 20 minutes to eat", NOW + 1200, False),
+    ("remind me to eat in twenty five minutes", NOW + 1500, False),
+    ("remind me to eat at quarter past 8 pm", _at(20, 15), False),
+    ("remind me to eat at a quarter to 8 pm", _at(19, 45), False),
+    ("remind me to eat at 8 o'clock", _at(20), False), ("remind me to eat at 12 at night", _at(0, day=23), False),
+])
+def test_the_ways_people_say_times(said, due, daily) -> None:
+    r = _heard(said)
+    assert (r.task, r.kind, r.due, r.daily) == ("eat", "time", due, daily)
+
+
+def test_morning_and_evening_hold_whatever_the_time_is_now() -> None:
+    late = _at(21, 30)
+    assert _heard("remind me to eat every evening at 8", late).due == _at(20, day=23)
+    assert _heard("remind me to eat every morning at 8", late).due == _at(8, day=23)
+
+
+@pytest.mark.parametrize("said,kind,value", [
+    ("When you see the kettle, remind me to eat", "see", "kettle"),
+    ("remind me when you see the kettle to eat", "see", "kettle"),
+    ("when I'm in the kitchen remind me to eat", "place", "kitchen"),
+    ("remind me when I get to the kitchen to eat", "place", "kitchen"),
+])
+def test_the_thing_or_room_may_come_first(said, kind, value) -> None:
+    r = _heard(said)
+    assert (r.task, r.kind, r.value) == ("eat", kind, value)
+
+
+@pytest.mark.parametrize("said", ["remind me to eat at 8 am and 8 pm", "remind me to eat tomorrow",
+                                  "remind me to eat every morning", "remind me to eat tonight at 8 am",
+                                  "remind me to look at two paintings"])
+def test_half_a_time_is_asked_about(said) -> None:
+    assert _heard(said) is None

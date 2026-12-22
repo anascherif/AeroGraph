@@ -129,7 +129,8 @@ clear, and silence does not mean that it is.
 
 It says back what it understood ("Okay. At 8 PM I'll remind you to take your
 pills"), so a misheard time is caught. "At 8" means whichever 8 o'clock comes
-next. A thing must first be out of view, and a room must be left and entered
+next, and "every evening at 8" or "8 in the morning" settles it. The time, thing
+or room can also come first ("at 8 PM, remind me to..."). A thing must first be out of view, and a room must be left and entered
 again, so it never reminds you the moment you ask.
 
 **Reminders only come while the phone page is open**, because a web page

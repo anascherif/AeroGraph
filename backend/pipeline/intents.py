@@ -64,6 +64,8 @@ _LEFT_BEHIND = re.compile(r"^(?:did|have) i (?:leave|left|forget|forgotten) (?:a
 _FORGET_ALL = re.compile(r"^(?P<yes>yes )?forget (?:about )?(?P<x>today|everything)(?: you know)?$")
 
 _REMIND = re.compile(r"^remind me (?:to |about )?(?P<x>.+)$")
+_WHEN_FIRST = re.compile(r"^(?P<when>(?:at|in|when|tomorrow|tonight|every|next time|the next time) .+?),? remind me "
+                         r"(?:to |about )?(?P<x>.+)$")
 _REMINDERS = re.compile(r"^(?:what are my reminders|(?:do i have|are there) any reminders|(?:list|tell me|read) my reminders"
                         r"|my reminders)$")
 _REMINDERS_OFF = re.compile(r"^(?:cancel|delete|forget|remove|clear) (?:(?:all )?(?:of )?(?:my |the )?reminders?"
@@ -147,6 +149,9 @@ def classify(text: str) -> Intent:
     m = _REMIND.match(bare)
     if m:
         return Intent("remind", m.group("x"))
+    m = _WHEN_FIRST.match(bare)
+    if m:
+        return Intent("remind", f"{m.group('x')} {m.group('when')}")
     if _REMINDERS.match(bare):
         return Intent("reminders")
     m = _REMINDERS_OFF.match(bare)
