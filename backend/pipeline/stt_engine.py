@@ -111,11 +111,16 @@ def decode_audio(audio_bytes: bytes) -> np.ndarray:
     import av
 
     out: list[np.ndarray] = []
-    with av.open(io.BytesIO(audio_bytes)) as container:
-        resampler = av.AudioResampler(format="flt", layout="mono", rate=SAMPLE_RATE)
-        for frame in container.decode(audio=0):
-            out.extend(f.to_ndarray().reshape(-1) for f in resampler.resample(frame))
-        out.extend(f.to_ndarray().reshape(-1) for f in resampler.resample(None))
+    try:
+        with av.open(io.BytesIO(audio_bytes)) as container:
+            resampler = av.AudioResampler(format="flt", layout="mono", rate=SAMPLE_RATE)
+            for frame in container.decode(audio=0):
+                out.extend(f.to_ndarray().reshape(-1) for f in resampler.resample(frame))
+            out.extend(f.to_ndarray().reshape(-1) for f in resampler.resample(None))
+    except (av.error.EOFError, av.error.OSError):
+        # A quick tap gives a recording that ends before any sound. That is
+        # silence, not a broken engine: the backups can't read it either.
+        logger.info("The recording ended early (%d bytes)", len(audio_bytes))
     if not out:
         return np.zeros(0, dtype=np.float32)
     return np.concatenate(out).astype(np.float32, copy=False)

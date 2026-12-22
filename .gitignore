@@ -82,4 +82,5 @@ node_modules/
 # Phone mode: certificates, the pairing token, the exported dashboard
 data/tls/
 data/phone-token.txt
+data/devices.json
 frontend/out/

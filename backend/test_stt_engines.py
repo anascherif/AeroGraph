@@ -105,3 +105,29 @@ def test_browser_audio_is_decoded_to_16khz_mono() -> None:
     assert samples.ndim == 1
     assert abs(len(samples) - 8000) < 400
     assert 0.1 < float(abs(samples).max()) <= 1.0
+
+
+def _webm_bytes() -> bytes:
+    import av
+    import numpy as np
+
+    out = io.BytesIO()
+    with av.open(out, "w", format="webm") as container:
+        stream = container.add_stream("libopus", rate=48000, layout="mono")
+        frame = av.AudioFrame.from_ndarray(np.zeros((1, 48000), np.int16), format="s16", layout="mono")
+        frame.rate = 48000
+        for packet in [*stream.encode(frame), *stream.encode(None)]:
+            container.mux(packet)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("kept", [36, 120, 300])
+def test_a_tap_too_short_to_hold_sound_is_silence(monkeypatch, kept) -> None:
+    def must_not_run(*_args):
+        raise AssertionError("a backup engine was tried")
+
+    monkeypatch.setattr(stt_engine, "STT_ENGINE", "auto")
+    monkeypatch.setattr(stt_engine, "GROQ_API_KEY", "")
+    monkeypatch.setattr(stt_engine, "parakeet_installed", lambda: True)
+    monkeypatch.setattr(stt_engine, "_transcribe_local", must_not_run)
+    assert stt_engine.transcribe_audio_bytes(_webm_bytes()[:kept]) == ""
