@@ -15,7 +15,8 @@ Everything here is deliberately boring:
 * ``check_outbound_url`` — refuse non-http(s) URLs and flag non-loopback
   targets for bridges that are meant to stay on this machine.
 * ``install_request_guards`` — ASGI middleware that refuses cross-origin
-  writes and WebSockets and oversized request bodies before they are read.
+  writes and WebSockets and oversized request bodies before they are read,
+  and adds the browser security headers.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 from urllib.parse import urlsplit
 
-from fastapi import HTTPException, Request, UploadFile, WebSocket, WebSocketException
+from fastapi import HTTPException, UploadFile, WebSocket, WebSocketException
 from starlette.requests import HTTPConnection
 
 from backend import config
@@ -76,6 +77,44 @@ def bearer_token(authorization: str) -> Optional[str]:
     return value.strip()
 
 
+def is_weak_token(token: str) -> bool:
+    """Short or repetitive enough to guess ("" means no token at all)."""
+    return bool(token) and (len(token) < 16 or len(set(token)) < 8)
+
+
+class FailedTokens:
+    """Reports guessing in the log. The right token is never locked out: that
+    could also stop the wearer's phone from calling for help. A long token,
+    not a lockout, is what makes guessing hopeless."""
+
+    REPORT_AT = 5
+    WINDOW_S = 60.0
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._seen: dict[str, tuple[float, int]] = {}
+
+    def reset(self) -> None:
+        with self._lock:
+            self._seen.clear()
+
+    def note(self, address: str) -> None:
+        now = time.monotonic()
+        with self._lock:
+            since, count = self._seen.get(address, (now, 0))
+            if now - since > self.WINDOW_S:
+                since, count = now, 0
+            if address not in self._seen and len(self._seen) >= 1024:
+                self._seen.clear()
+            self._seen[address] = (since, count + 1)
+        if count + 1 == self.REPORT_AT:
+            logger.warning("%s keeps sending a wrong token. If it is not your phone with an old pairing "
+                           "link, someone on this network may be guessing.", address)
+
+
+failed_tokens = FailedTokens()
+
+
 async def require_auth(conn: HTTPConnection) -> None:
     """FastAPI dependency: enforce the shared token when one is configured.
 
@@ -90,6 +129,7 @@ async def require_auth(conn: HTTPConnection) -> None:
         return
     if conn.scope.get("type") == "websocket":
         if not websocket_authorized(conn):
+            failed_tokens.note(client_key(conn))
             ws: WebSocket = conn  # type: ignore[assignment]
             await ws.accept(subprotocol=websocket_subprotocol(ws))
             raise WebSocketException(code=WS_UNAUTHORIZED, reason="unauthorized")
@@ -102,6 +142,7 @@ async def require_auth(conn: HTTPConnection) -> None:
             headers={"WWW-Authenticate": "Bearer"},
         )
     if not tokens_match(supplied, expected):
+        failed_tokens.note(client_key(conn))
         raise HTTPException(
             status_code=401,
             detail="Invalid auth token",
@@ -249,7 +290,7 @@ class RateLimiter:
             del self._hits[oldest]
 
 
-def client_key(request: Request) -> str:
+def client_key(request: HTTPConnection) -> str:
     return request.client.host if request.client else "unknown"
 
 
@@ -566,11 +607,56 @@ class ServerErrorMiddleware:
             await _send_json(send, 500, "Something went wrong on the server. Please try again.")
 
 
+# Scripts must allow 'unsafe-inline': the exported Next.js page starts with
+# inline scripts. Connections stay on this server, so a script that got in
+# could not send the camera or the token elsewhere.
+_CSP = "; ".join((
+    "default-src 'self'", "script-src 'self' 'unsafe-inline'", "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:", "media-src 'self' data: blob:", "font-src 'self' data:",
+    "connect-src 'self'", "worker-src 'self' blob:", "object-src 'none'", "base-uri 'none'",
+    "form-action 'self'", "frame-ancestors 'none'",
+))
+_HEADERS = (
+    (b"x-content-type-options", b"nosniff"),
+    (b"x-frame-options", b"DENY"),
+    (b"referrer-policy", b"no-referrer"),
+    (b"permissions-policy", b"camera=(self), microphone=(self), geolocation=(), payment=(), usb=()"),
+)
+
+
+class SecurityHeadersMiddleware:
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        extra = list(_HEADERS)
+        # The API docs load their page from a CDN; they are off with a token.
+        if path not in _DOCS_PATHS:
+            extra.append((b"content-security-policy", _CSP.encode("ascii")))
+        if path.startswith("/v1/"):
+            extra.append((b"cache-control", b"no-store"))
+
+        async def with_headers(message) -> None:
+            if message["type"] == "http.response.start":
+                message = {**message, "headers": [*message.get("headers", ()), *extra]}
+            await send(message)
+
+        await self.app(scope, receive, with_headers)
+
+
 def install_request_guards(app) -> None:
     """Add the origin and body-size guards (outermost) and warn when the API
     is open to anyone who can reach it."""
     app.add_middleware(OriginGuardMiddleware)
     app.add_middleware(BodySizeLimitMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware)
+    if is_weak_token(configured_token()):
+        logger.warning("AEROGRAPH_AUTH_TOKEN is easy to guess: use at least 16 random characters, "
+                       "or leave it empty and scripts/phone_mode.py makes one.")
     if not configured_token():
         logger.warning(
             "AEROGRAPH_AUTH_TOKEN is not set: anyone who can reach this server can "

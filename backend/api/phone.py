@@ -20,19 +20,37 @@ from typing import Literal, Optional
 
 import cv2
 import numpy as np
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from backend.api.query import MAX_AUDIO_BYTES, _transcribe
 from backend.pipeline import phone_camera, phone_commands, phone_link, registry
-from backend.security import read_upload_limited, websocket_subprotocol
+from backend.security import RateLimiter, client_key, read_upload_limited, websocket_subprotocol
 
 router = APIRouter(prefix="/v1", tags=["phone"])
 
 WS_NOT_PHONE_SOURCE = 4409
 MAX_PHOTO_BYTES = 8 * 1024 * 1024
 MAX_PHOTO_SIDE = 2400
+
+# Reading a photo takes a second of every CPU core, which obstacle warnings need.
+_limiter = RateLimiter(max_requests=40, window_s=60.0)
+
+
+async def photo_limit(request: Request) -> None:
+    _limiter.check(client_key(request))
+
 EVENT_POLL_S = 0.2
 
 
@@ -120,7 +138,7 @@ def _decode_photo(data: bytes) -> Optional[np.ndarray]:
     return photo if scale >= 1 else cv2.resize(photo, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
 
 
-@router.post("/phone/read", response_model=ReadResponse)
+@router.post("/phone/read", response_model=ReadResponse, dependencies=[Depends(photo_limit)])
 async def phone_read(image: UploadFile = File(...), final: bool = Form(False)) -> dict:
     data = await read_upload_limited(image, MAX_PHOTO_BYTES)
     photo = await run_in_threadpool(_decode_photo, data) if data else None

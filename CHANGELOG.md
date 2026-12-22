@@ -24,6 +24,9 @@ All notable changes are listed here. The format follows
 - Voice controls on the phone: repeat, slower, faster, and "teach me", a
   spoken lesson with every sound.
 - "Find me a seat": directions to one that looks empty.
+- Security headers on every answer (CSP, no framing, no sniffing), private
+  answers never cached, a log line when someone keeps sending a wrong token,
+  and a warning about a token that is easy to guess.
 - `THIRD_PARTY_NOTICES.md`: what the AGPL detector asks of people who share
   or host AeroGraph, and the licence of every model.
 - CI runs on feature branches and starts both Docker images.
@@ -62,6 +65,8 @@ All notable changes are listed here. The format follows
 ### Fixed
 - Models loading at the same moment could break each other: CLIP failed to
   load, or the weaker DINOv2 was used instead of DINOv3. They now load in turn.
+- A call for help could be refused in a busy minute, because it shared one
+  limit with other safety requests. It now counts alone.
 - Deleting a walk left its recorded video behind, and a model still working
   on it could write part of it back. Deleted memories are now overwritten.
 - On Windows, deleting a walk (or expiring an old one) failed while the

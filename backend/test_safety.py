@@ -913,5 +913,5 @@ def test_api_fall_and_help(api) -> None:
     assert r.status_code == 200 and r.json()["requested"] is True
     assert wait_for(resolved(store))
     assert last_incident(store)["outcome"] == OUTCOME_SENT
-    codes = [client.post("/v1/safety/fall", json={"source": "x"}).status_code for _ in range(8)]
+    codes = [client.post("/v1/safety/fall", json={"source": "x"}).status_code for _ in range(35)]
     assert 429 in codes

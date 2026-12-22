@@ -73,6 +73,15 @@ async def rate_limit(request: Request) -> None:
     _limiter.check(client_key(request))
 
 
+# A call for help must never wait behind other requests, so it counts alone:
+# one is refused only when 30 others got through in the same minute.
+_help_limiter = RateLimiter(max_requests=30, window_s=60.0)
+
+
+async def help_limit(request: Request) -> None:
+    _help_limiter.check(f"{request.url.path} {client_key(request)}")
+
+
 def _monitor() -> Any:
     from backend.pipeline import registry
 
@@ -253,7 +262,7 @@ def test_alert(_body: Optional[EmptyBody] = Body(default=None)) -> dict:
     return {"triggered": True, "state": sm.state.value, "incident_id": sm.current_incident_id}
 
 
-@router.post("/fall", dependencies=[Depends(rate_limit)])
+@router.post("/fall", dependencies=[Depends(help_limit)])
 def report_fall(body: SourceBody) -> dict:
     """A fall seen by the phone's accelerometer: start the usual check."""
     sm = _monitor()
@@ -265,7 +274,7 @@ def report_fall(body: SourceBody) -> dict:
     return {"triggered": True, "state": sm.state.value, "incident_id": sm.current_incident_id}
 
 
-@router.post("/help", dependencies=[Depends(rate_limit)])
+@router.post("/help", dependencies=[Depends(help_limit)])
 def request_help(body: SourceBody) -> dict:
     """The wearer asked for help: alert the emergency contacts now."""
     sm = _monitor()

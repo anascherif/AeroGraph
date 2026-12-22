@@ -31,6 +31,11 @@ The backend is meant to run on the user's own computer or home network. With
   DNS-rebinding guard for host names).
 - Ids are validated before they reach the file system; request bodies are
   size-checked before they are read.
+- Every answer carries a content security policy (this server only), and
+  refuses to be framed or sniffed; `/v1` answers are never cached.
+- Repeated wrong tokens are logged with the address they come from. They are
+  not locked out, because that could also stop a call for help: use a long
+  random token (phone mode makes one).
 - Logs leave out transcripts, answers, tokens and phone numbers.
 - The WhatsApp bridge listens on `127.0.0.1` only and requires a shared secret.
 

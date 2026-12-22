@@ -145,7 +145,7 @@ def test_open_server_logs_a_warning(monkeypatch, caplog) -> None:
         security.install_request_guards(FastAPI())
     assert any("AEROGRAPH_AUTH_TOKEN is not set" in r.message for r in caplog.records)
     caplog.clear()
-    monkeypatch.setattr(config, "AEROGRAPH_AUTH_TOKEN", "t" * 32)
+    monkeypatch.setattr(config, "AEROGRAPH_AUTH_TOKEN", "kJ8-s0Qe_vN2xRt7bWq1")
     with caplog.at_level(logging.WARNING, logger="aerograph.security"):
         security.install_request_guards(FastAPI())
     assert not caplog.records
