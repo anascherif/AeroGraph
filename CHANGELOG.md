@@ -6,6 +6,21 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed after the first test on a real phone
+- Whole spoken sentences are understood: "this is my mouse, can you see it?"
+  saved an object with that whole name, and "this is my kitchen" was saved as an
+  object. A recording that makes no known command gets a second opinion from
+  Groq, and words without sense are said back instead of answered.
+- Things are remembered before the room is known, and another room is a new walk.
+- A taught thing is learned from where it is in the picture, not from the middle.
+- Tall phone pictures get their own detector (YOLO11s, 640x384): 44% of things
+  found instead of 31%, and 23% of small ones instead of 10%, on 128 COCO pictures
+  cut to 9:16.
+- No more false "Are you okay?" from a phone held still, no more warnings about
+  bottles and bowls, and the same obstacle is not repeated within 30 seconds.
+- A quick tap on Ask no longer makes the phone wait for a model download.
+- `AEROGRAPH_LOG_SPEECH=1` keeps what was heard and answered, to find mistakes.
+
 ### Added
 - A blind-first phone (`docs/phone.md`): the camera starts with the page and
   walks start and stop by themselves; one large Ask button takes voice

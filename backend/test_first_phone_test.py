@@ -247,3 +247,25 @@ def test_a_second_opinion_never_calls_for_help_or_deletes(env, monkeypatch) -> N
     for risky in ("Help", "yes forget everything", "forget my keys"):
         _two_engines(monkeypatch, "elf in the wind", risky)
         assert _hear_audio(env)["transcription"] == "elf in the wind"
+
+
+def test_a_bottle_on_the_desk_is_not_an_obstacle_but_a_chair_is(monkeypatch) -> None:
+    from backend import main
+    from backend.pipeline import phone_camera, phone_link
+
+    monkeypatch.setattr(phone_camera, "phone_source_configured", lambda: True)
+    link = PhoneLink()
+    monkeypatch.setattr(phone_link, "phone_link", link)
+    observers, restarted = [], []
+    cam = SimpleNamespace(register_observer=lambda fn: observers.append(fn) or (lambda: None),
+                          add_start_listener=lambda fn: restarted.append(fn) or (lambda: None))
+    main._attach_hazard_announcer(cam)
+    near = [200, 300, 440, 1100]
+    for cls in ("bottle", "bowl", "vase", "teddy bear", "knife"):
+        assert observers[0]([{"class": cls, "bbox": near, "confidence": 0.9}], (1138, 640), 1.0) == []
+    chair = [{"class": "chair", "bbox": near, "confidence": 0.9}]
+    assert len(observers[0](chair, (1138, 640), 5.0)) == 1
+    # Another room is another recording: the same chair is not news.
+    for fn in restarted:
+        fn()
+    assert observers[0](chair, (1138, 640), 9.0) == []

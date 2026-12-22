@@ -317,10 +317,11 @@ def _attach_hazard_announcer(cam) -> Callable[[], None]:
     are also spoken on this computer. The announcer forgets what it said
     whenever the camera loop restarts. Returns a function that detaches it.
     """
-    from backend.pipeline.hazard_announcer import HazardAnnouncer
+    from backend.pipeline.hazard_announcer import WALK_INTO_CLASSES, HazardAnnouncer
 
-    announcer = HazardAnnouncer(
-        cooldown_s=PHONE_HAZARD_COOLDOWN_S if phone_camera.phone_source_configured() else 8.0)
+    on_phone = phone_camera.phone_source_configured()
+    announcer = (HazardAnnouncer(classes=WALK_INTO_CLASSES, cooldown_s=PHONE_HAZARD_COOLDOWN_S) if on_phone
+                 else HazardAnnouncer())
 
     def observe(
         detections: list[dict], frame_shape: tuple[int, int], ts: float
@@ -337,7 +338,8 @@ def _attach_hazard_announcer(cam) -> Callable[[], None]:
         return events
 
     unregister = cam.register_observer(observe)
-    remove_listener = cam.add_start_listener(announcer.reset)
+    # On the phone a new recording is only another room; what was said still counts.
+    remove_listener = (lambda: None) if on_phone else cam.add_start_listener(announcer.reset)
 
     def detach() -> None:
         unregister()

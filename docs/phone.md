@@ -76,7 +76,7 @@ The screen, in the order TalkBack reads it:
   is different since your last visit there, you hear the three most
   important changes: things in the way first, then things out of their
   usual place, moved, missing, new. "Say what changed for more."
-- **Obstacles.** "Chair ahead, within reach", from the side it is on (left
+- **Obstacles.** Things you can walk into: "Chair ahead, within reach", from the side it is on (left
   ear, right ear, both) with a tone, and a long double buzz when it is close
   in your way.
 - **Sonar**, when turned on: a tick that speeds up as the nearest thing gets
@@ -84,8 +84,10 @@ The screen, in the order TalkBack reads it:
 
 ### Voice commands
 
-Tap **Ask**, say one of these, tap again. Words like "please", "can you"
-and "my" are fine.
+Tap **Ask**, wait for the tone, speak normally, tap again. Small talk around the
+instruction is ignored ("this is my mouse, can you see it? It's on the desk"),
+and one sentence can hold two steps ("this is my bedroom and I'm going to the
+kitchen"). Words that make no sense are said back to you.
 
 | Say | What happens |
 |---|---|
@@ -96,7 +98,7 @@ and "my" are fine.
 | "Find me a seat" / "Where can I sit?" | Directions to a chair, couch or bench that looks empty (nobody and no bag on it). Feel it before you sit. |
 | "Read this to me" / "What does this say?" | Reads print (below). Then "Read everything" or "Spell that". |
 | "When did I last see my mug?" / "Where do I usually keep my keys?" | Its story: last seen, and its usual place. |
-| "Remember this as my keys" | "Hold it in front of the camera." Hold it up, filling the middle of the view, until you hear it is remembered (about 5 seconds). From then on it is spotted on every walk. |
+| "This is my mouse" / "Remember this as my keys" | "Point the camera at your mouse, about an arm's length away." Do that until you hear it is remembered (about 5 seconds). From then on it is spotted on every walk. |
 | "Forget my keys" | Forgets a taught thing. |
 | "Where are my things?" | Where each taught thing was last seen. |
 | "Did I leave anything behind?" | Your taught things last seen today in another room. |
@@ -105,7 +107,9 @@ and "my" are fine.
 | "Remind me to take my pills at 8 PM" / "...every day at 8 AM" / "...in 20 minutes" / "...when you see the kettle" / "...when I'm in the kitchen" | Reminds you then (below). "What are my reminders?" and "cancel my reminders" manage them. |
 | "Forget today" / "Forget everything" | Deletes it from the laptop, after you say "yes, forget today" or "yes, forget everything" (below). |
 | "Where am I?" | The room's name. |
-| "I am in the bedroom" / "This is the bedroom" | Names the room for this walk and the next ones. |
+| "I am in the bedroom" / "This is my bedroom" | Names the room. Saying another room later starts a new walk there. |
+| "I'm going to the kitchen" | Leaves this room. Say "I'm in the kitchen" when you get there. |
+| "What did you hear?" | The last words it heard, to find out if it misheard you. |
 | "Sonar on" / "Sonar off" | The distance tick. |
 | "Be quiet" / "Talk more" | Only warnings, or everything again. Vibration always stays on. |
 | "Shorter answers" / "Longer answers" | Only the main point, or everything. "Tell me more" gives the rest of a short answer. Warnings, readings and confirmations are never cut. |
@@ -211,20 +215,22 @@ The phone's motion sensor notices a fall (a drop, a hard impact, then
 lying still) and the phone asks "Are you okay?" out loud and with a buzz
 every 3 seconds. Say "I'm okay" or tap the screen to cancel. With no answer
 your contacts get a message with the time and the last known room. The
-laptop's camera-based check still runs too.
+laptop does not judge falls from the pictures: a phone held still or put down
+looks like one, which gave false alarms. `AEROGRAPH_PHONE_CAMERA_FALLS=1` turns
+that check on as well.
 
 ## What runs where
 
 | On the phone | On the laptop |
 |---|---|
-| Camera frames, about 6 a second, 640 px JPEG | Object detection (YOLO11n) and the walk's memory |
+| Camera frames, about 6 a second, 640 px JPEG | Object detection (YOLO11s, shaped for a phone held upright) and the walk's memory |
 | Recording questions, the fall detector, earcons and sonar | Speech-to-text with Parakeet V3, the offline model from [Handy](https://github.com/cjpais/handy); Groq when it fails or for "Are you okay?" answers, which can be Arabic |
 | Speaking answers and warnings | Answers: from memory, or Groq / NVIDIA for open questions |
 | Vibration | Object identities and the lasting memory, after [REMIND](https://github.com/cvar-vision-dl/remind-reid-tracker), on DINOv3; room recognition and taught things on CLIP |
 
-Audio and pictures go only to the laptop, except: a question goes to Groq if
-the offline model fails, and the text of an open question goes to the
-language model. Set `AEROGRAPH_STT_ENGINE=local` to keep all audio on the
+Audio and pictures go only to the laptop, except: a recording goes to Groq if
+the offline model fails or what it heard makes no known command, and the text
+of an open question or an unknown command goes to the language model. Set `AEROGRAPH_STT_ENGINE=local` to keep all audio on the
 laptop.
 
 ## Lasting memory
@@ -274,6 +280,8 @@ behaviour below happens in your home.
 | `AEROGRAPH_VISUAL_SEARCH_MIN_SIM` | 0.25 | "I may have seen something like that" comes too often for wrong things: raise it. |
 | `AEROGRAPH_DEPTH` | 1 | 0 guides by apparent size only, which saves CPU and memory; no step counts, no "something is in the way". |
 | `AEROGRAPH_DEPTH_SCALE` | 1.0 | It says 4 steps when it is 2: use 0.5. It says 2 when it is 4: use 2.0. |
+| `AEROGRAPH_PHONE_HAZARD_COOLDOWN_S` | 30 | The same obstacle is announced too often: raise it. It is always announced again when it gets closer. |
+| `AEROGRAPH_LOG_SPEECH` | 0 | 1 keeps each recording of your voice, what was heard and what was answered in `data/speech/`, to find out why it misunderstands. "Forget everything" deletes them. |
 | `AEROGRAPH_RECORD_WALK` | 0 | 1 saves every walk as a video in `data/recordings/` for tuning. It records your home: turn it off after. |
 | `AEROGRAPH_REID` | 1 | 0 turns object identities and the lasting memory off. |
 

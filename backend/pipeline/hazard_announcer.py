@@ -53,6 +53,10 @@ DEFAULT_CLASSES: frozenset[str] = frozenset(
     {c for c, cat in OBJECT_CATEGORIES.items() if cat == "hazard"} | OBSTACLE_CLASSES
 )
 
+# On the phone, which looks at desks and shelves too: only what stands in the way.
+WALK_INTO_CLASSES: frozenset[str] = DEFAULT_CLASSES - {
+    "bottle", "bowl", "vase", "teddy bear", "knife", "scissors", "handbag", "umbrella"}
+
 # Bands that are worth saying out loud; "across the room" is not.
 _ANNOUNCE_BANDS = frozenset({sp.REACH, sp.NEAR, sp.STEPS})
 
