@@ -20,3 +20,4 @@ groq==1.1.2
 
 pytest==9.1.1
 ruff==0.8.6
+av==12.3.0                 # decodes recordings; the app gets it with faster-whisper
