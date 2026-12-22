@@ -77,6 +77,16 @@ CREATE TABLE IF NOT EXISTS personal_sightings (
     distance TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS personal_sightings_item ON personal_sightings(personal_id, ts);
+CREATE TABLE IF NOT EXISTS reminders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    value TEXT NOT NULL,
+    matches TEXT NOT NULL,
+    due REAL,
+    daily INTEGER NOT NULL,
+    created REAL NOT NULL
+);
 """
 
 
@@ -297,11 +307,28 @@ class MemoryStore:
     def delete_personal(self, name: str) -> bool:
         return self._write("DELETE FROM personal WHERE name=?", (name,)).rowcount > 0
 
+    def add_reminder(self, task: str, kind: str, value: str, matches: str, due: Optional[float],
+                     daily: bool, ts: float) -> None:
+        self._write(
+            "INSERT INTO reminders (task, kind, value, matches, due, daily, created) VALUES (?,?,?,?,?,?,?)",
+            (task, kind, value, matches, due, int(daily), ts),
+        )
+
+    def reminders(self) -> list[tuple]:
+        return self._read("SELECT id, task, kind, value, matches, due, daily FROM reminders ORDER BY id")
+
+    def move_reminder(self, reminder_id: int, due: float) -> None:
+        self._write("UPDATE reminders SET due=? WHERE id=?", (due, reminder_id))
+
+    def delete_reminder(self, reminder_id: int) -> None:
+        self._write("DELETE FROM reminders WHERE id=?", (reminder_id,))
+
     def wipe(self) -> None:
         with self._lock:
             # The tables below these go with them (ON DELETE CASCADE).
             self._db.execute("DELETE FROM personal")
             self._db.execute("DELETE FROM objects")
+            self._db.execute("DELETE FROM reminders")
             self._db.commit()
             self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 

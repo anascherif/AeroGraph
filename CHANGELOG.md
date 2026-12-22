@@ -23,6 +23,8 @@ All notable changes are listed here. The format follows
 - "Forget today" and "forget everything", confirmed by voice.
 - Voice controls on the phone: repeat, slower, faster, and "teach me", a
   spoken lesson with every sound.
+- Reminders by voice, for a time, a room or a thing ("remind me to take my
+  pills when you see the kettle").
 - Hand guidance: once a thing is within reach, "a little right, reach forward"
   until the hand is at it, with sharp and hot things said first.
 - About 60 more kinds of things (glasses, doors, taps, kettle, bins...) from an

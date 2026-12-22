@@ -63,6 +63,12 @@ _THINGS = re.compile(r"^where (?:are|is) (?:all )?my (?:things|stuff|belongings)
 _LEFT_BEHIND = re.compile(r"^(?:did|have) i (?:leave|left|forget|forgotten) (?:anything|something)(?: behind)?$")
 _FORGET_ALL = re.compile(r"^(?P<yes>yes )?forget (?:about )?(?P<x>today|everything)(?: you know)?$")
 
+_REMIND = re.compile(r"^remind me (?:to |about )?(?P<x>.+)$")
+_REMINDERS = re.compile(r"^(?:what are my reminders|(?:do i have|are there) any reminders|(?:list|tell me|read) my reminders"
+                        r"|my reminders)$")
+_REMINDERS_OFF = re.compile(r"^(?:cancel|delete|forget|remove|clear) (?:(?:all )?(?:of )?(?:my |the )?reminders?"
+                            r"|(?:my |the )?reminder to (?P<x>.+))$")
+
 _READ_ALL = frozenset({"read everything", "read it all", "read all of it", "read the whole thing",
                        "read the rest", "read it again", "read that again"})
 _READ = re.compile(
@@ -138,6 +144,14 @@ def classify(text: str) -> Intent:
         return Intent("day", "1" if m.group("day") == "yesterday" else "0")
     if _THINGS.match(bare):
         return Intent("things")
+    m = _REMIND.match(bare)
+    if m:
+        return Intent("remind", m.group("x"))
+    if _REMINDERS.match(bare):
+        return Intent("reminders")
+    m = _REMINDERS_OFF.match(bare)
+    if m:
+        return Intent("reminders_off", m.group("x") or "")
     if _LEFT_BEHIND.match(bare):
         return Intent("left_behind")
     if bare in _READ_ALL:

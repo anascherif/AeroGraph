@@ -109,3 +109,10 @@ test("guiding: speaks only when there is something new, warns hard, celebrates a
   assert.deepEqual(parsePushMessage(JSON.stringify(base)), base)
   assert.equal(parsePushMessage('{"type":"guide","text":"x"}'), null)
 })
+
+test("a reminder is spoken even in quiet mode, and felt", () => {
+  const e = parsePushMessage(JSON.stringify({ type: "reminder", text: "You asked me to remind you to eat." }))
+  assert.ok(e && e.type === "reminder")
+  assert.deepEqual(spokenFor(e), { text: "You asked me to remind you to eat.", priority: "answer", pan: 0 })
+  assert.ok(vibrationFor(e))
+})

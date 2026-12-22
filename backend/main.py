@@ -70,6 +70,7 @@ from backend.security import (
 )
 
 NEARBY_INTERVAL_S = 0.5
+REMINDER_FRESH_S = 3.0
 
 logger = logging.getLogger("aerograph")
 logging.basicConfig(
@@ -401,6 +402,52 @@ def _start_auto_walks(cam) -> Callable[[], None]:
     return detach
 
 
+def _start_reminders(cam) -> Callable[[], None]:
+    from backend.pipeline.reminders import Reminders
+    from backend.pipeline.safety_monitor import SafetyState
+
+    store = registry.memory_store
+    if store is None or not phone_camera.phone_source_configured():
+        return lambda: None
+    items = registry.reminders = Reminders(store)
+    stop = threading.Event()
+
+    def step() -> None:
+        monitor = registry.safety_monitor
+        if monitor is not None and monitor.state in (SafetyState.CONFIRMING, SafetyState.ESCALATING):
+            return
+        now = time.time()
+        seen: set[str] = set()
+        snapshot = cam.get_live_snapshot()
+        if snapshot is not None and now - float(snapshot.get("timestamp") or 0.0) < REMINDER_FRESH_S:
+            seen.update(d["class"] for d in snapshot["detections"])
+        personal = registry.personal_objects
+        for name in personal.names() if personal is not None else ():
+            box = personal.last_box(name)
+            if box is not None and now - box[1] < REMINDER_FRESH_S:
+                seen.add(name)
+        walk = registry.auto_walk
+        link = phone_link.phone_link
+        for text in items.check(now, place=walk.place if walk is not None else "", seen=frozenset(seen),
+                                connected=link.connected):
+            link.publish({"type": "reminder", "text": text})
+
+    def run() -> None:
+        while not stop.wait(1.0):
+            try:
+                step()
+            except Exception:
+                logger.exception("Checking the reminders failed")
+
+    threading.Thread(target=run, name="reminders", daemon=True).start()
+
+    def detach() -> None:
+        stop.set()
+        registry.reminders = None
+
+    return detach
+
+
 def _guide_first(*, personal: bool) -> bool:
     guide = registry.guide
     return guide is not None and guide.wants_quiet(personal=personal)
@@ -636,6 +683,7 @@ async def lifespan(_app: FastAPI):
     stop_auto_walks = _start_auto_walks(cam)
     stop_personal = _start_personal_scanner(cam)
     stop_guide = _start_guide(cam)
+    stop_reminders = _start_reminders(cam)
     retention_task = (
         asyncio.create_task(_retention_loop())
         if RETENTION_DAYS > 0 and registry.spatial_graph is not None
@@ -646,6 +694,7 @@ async def lifespan(_app: FastAPI):
 
     if retention_task is not None:
         retention_task.cancel()
+    stop_reminders()
     stop_guide()
     stop_personal()
     stop_auto_walks()

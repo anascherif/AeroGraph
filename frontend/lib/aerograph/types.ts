@@ -254,6 +254,7 @@ export type PhoneEvent =
   | { type: "place"; name: string; how: "told" | "recognised" }
   | { type: "place_unknown" }
   | { type: "changes"; text: string }
+  | { type: "reminder"; text: string }
   | { type: "nearby"; items: NearbyItem[]; ts?: number }
   | GuideEvent
   | AnnounceEvent

@@ -87,6 +87,7 @@ and "my" are fine.
 | "Where are my things?" | Where each taught thing was last seen. |
 | "Did I leave anything behind?" | Your taught things last seen today in another room. |
 | "What did I do today?" / "Where was I yesterday?" | The rooms you were in, with times, while the camera was on. |
+| "Remind me to take my pills at 8 PM" / "...every day at 8 AM" / "...in 20 minutes" / "...when you see the kettle" / "...when I'm in the kitchen" | Reminds you then (below). "What are my reminders?" and "cancel my reminders" manage them. |
 | "Forget today" / "Forget everything" | Deletes it from the laptop, after you say "yes, forget today" or "yes, forget everything" (below). |
 | "Where am I?" | The room's name. |
 | "I am in the bedroom" / "This is the bedroom" | Names the room for this walk and the next ones. |
@@ -123,6 +124,18 @@ Something is in the way. There is more room on your right."
 comes about once a second, so walk slowly. The camera can miss glass,
 mirrors, stairs, holes and low things. AeroGraph never says that a way is
 clear, and silence does not mean that it is.
+
+### Reminders
+
+It says back what it understood ("Okay. At 8 PM I'll remind you to take your
+pills"), so a misheard time is caught. "At 8" means whichever 8 o'clock comes
+next. A thing must first be out of view, and a room must be left and entered
+again, so it never reminds you the moment you ask.
+
+**Reminders only come while the phone page is open**, because a web page
+can't speak on a locked phone. One that was missed is told when you come
+back ("At 8 PM, while I was off, I should have reminded you..."). Don't let
+this be your only alarm for medicine.
 
 ### The last half metre
 

@@ -37,6 +37,7 @@ memory_store: Any = None
 object_memory: Any = None
 auto_walk: Any = None
 personal_objects: Any = None
+reminders: Any = None
 guide: Any = None
 notifier_bus: Any = None
 

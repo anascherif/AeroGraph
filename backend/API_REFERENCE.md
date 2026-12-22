@@ -1185,7 +1185,7 @@ A spoken command (multipart `audio`) or typed (`{"text": "..."}`). Response:
 `forget`, `where_am_i`, `set_place`, `sonar_on`, `sonar_off`, `quieter`,
 `louder`, `help`, `okay`, `guide`, `guide_stop`, `read`, `read_all`, `spell`,
 `seat`, `day`, `things`, `forget_all`, `forget_yes`,
-`left_behind`, `more`, `shorter`, `longer`, `practice_help`,
+`remind`, `reminders`, `reminders_off`, `left_behind`, `more`, `shorter`, `longer`, `practice_help`,
 `repeat`, `slower`, `faster`, `tutorial` or `question`. Add `"brief": true` (a form
 field with audio) for a short answer; the command "tell me more" gives the rest. `client_action` tells the phone what
 to do itself: `sonar_on`, `sonar_off`, `quieter`, `louder`,

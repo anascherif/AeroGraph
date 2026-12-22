@@ -12,7 +12,7 @@ import time
 from typing import Any, Callable, Optional
 
 from backend.config import VISUAL_SEARCH_MIN_SIM
-from backend.pipeline import diary, phone_camera, reader, registry, retention
+from backend.pipeline import diary, phone_camera, reader, registry, reminders, retention
 from backend.pipeline import spatial_phrasing as sp
 from backend.pipeline.auto_walk import UNKNOWN_PLACE
 from backend.pipeline.guide import SEAT, Target
@@ -247,7 +247,7 @@ def _forget(arg: str) -> str:
 _FORGET_PROMPT = {
     "today": ("That deletes today's walks: where you were and what I saw. The things you taught me stay. "
               "To go ahead, say: yes, forget today."),
-    "everything": ("That deletes everything I remember: every walk, every room, and the things you taught me. "
+    "everything": ("That deletes everything I remember: every walk, every room, and the things you taught me, and your reminders. "
                    "Your emergency contacts stay. To go ahead, say: yes, forget everything."),
 }
 
@@ -294,6 +294,38 @@ def _left_behind(here: str, now: float) -> str:
     if personal is None:
         return NOT_READY
     return diary.left_behind_text({n: personal.last_seen(n) for n in personal.names()}, here, now)
+
+
+def _remind(arg: str, now: float) -> str:
+    if registry.reminders is None:
+        return NOT_READY
+    r = reminders.parse(arg, now)
+    if r is None:
+        return reminders.HOW
+    thing, classes = "", ()
+    if r.kind == "see":
+        name = normalise_name(r.value)
+        personal = registry.personal_objects
+        if personal is not None and name in personal.names():
+            thing, classes = f"your {name}", (name,)
+        else:
+            classes = tuple(resolve_classes(r.value))
+            if not classes:
+                return (f"I don't know what the {name} looks like. Hold {_them(name)} up and say, remember this as my "
+                        f"{name}, then ask me again. Or give me a time.")
+            thing = sp.object_reference(classes[0])
+    registry.reminders.add(r, now, classes=classes)
+    return f"Okay. {reminders.when_text(r, now, thing)} I'll remind you to {reminders.yours(r.task)}."
+
+
+def _cancel_reminders(task: str) -> str:
+    if registry.reminders is None:
+        return NOT_READY
+    n = registry.reminders.cancel(task)
+    if task:
+        return (f"Okay, I've cancelled the reminder to {reminders.yours(task)}." if n
+                else f"I have no reminder to {reminders.yours(task)}.")
+    return f"Okay, I've cancelled your reminder{'' if n == 1 else 's'}." if n else "You have no reminders."
 
 
 def _set_place(arg: str, sid: str) -> str:
@@ -350,6 +382,13 @@ def _speech(intent: Intent, text: str, now: float, spoken: bool = False) -> tupl
         return _forget_confirmed(arg, asked, now), None
     if kind == "day":
         return _day(int(arg), now), None
+    if kind == "remind":
+        return _remind(arg, now), None
+    if kind == "reminders":
+        items = registry.reminders.all() if registry.reminders is not None else []
+        return reminders.list_text(items, now), None
+    if kind == "reminders_off":
+        return _cancel_reminders(arg), None
     if kind == "things":
         return _things(now), None
     if kind == "help":

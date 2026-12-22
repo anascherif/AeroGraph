@@ -38,6 +38,7 @@ export function spokenFor(e: PhoneEvent): Spoken | null {
     case "place_unknown":
       return { text: PLACE_UNKNOWN_SPEECH, priority: "answer", pan: 0 }
     case "changes":
+    case "reminder":
       return e.text ? { text: e.text, priority: "answer", pan: 0 } : null
     case "announce":
       return e.text ? { text: e.text, priority: e.priority === "high" ? "high" : "normal", pan: panFor(e.side) } : null
@@ -67,6 +68,7 @@ export function routePhoneEvent(e: PhoneEvent, handlers: PhoneEventHandlers): vo
       break
     case "place_unknown":
     case "changes":
+    case "reminder":
       break
     default:
       return
@@ -87,6 +89,7 @@ const VIBRATIONS = {
 export function vibrationFor(e: PhoneEvent | "confirming" | "tick"): number[] | null {
   if (e === "confirming" || e === "tick") return VIBRATIONS[e]
   if (e.type === "announce") return e.priority === "high" ? VIBRATIONS.high : VIBRATIONS.normal
+  if (e.type === "reminder") return VIBRATIONS.normal
   if (e.type === "guide") {
     if (e.state === "arrived") return VIBRATIONS.arrived
     return e.text && e.priority === "high" ? VIBRATIONS.high : null
@@ -118,6 +121,7 @@ export function parsePushMessage(raw: string): PhoneEvent | { type: "ack"; ok: b
     case "place_unknown":
       return { type: "place_unknown" }
     case "changes":
+    case "reminder":
       return str("text") ? (msg as PhoneEvent) : null
     case "nearby":
       return Array.isArray(msg.items) ? (msg as PhoneEvent) : null
