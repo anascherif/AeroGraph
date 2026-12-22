@@ -20,7 +20,9 @@ HOW = ("When? Say, for example: remind me to take my pills at 8 PM, when you see
 LATE_S = 300.0
 _WORDS = {w: i for i, w in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve".split())}
-_WORDS |= {"a": 1, "an": 1, "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40, "forty five": 45, "fifty": 50}
+_WORDS |= {"a": 1, "an": 1, "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50}
+_WORDS |= {f"{tens} {one}": _WORDS[tens] + _WORDS[one] for tens in ("twenty", "thirty", "forty", "fifty")
+           for one in ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine")}
 _NUM = r"(?P<n>\d+|" + "|".join(sorted(_WORDS, key=len, reverse=True)) + ")"
 _YOURS = {"my": "your", "me": "you", "i": "you", "myself": "yourself", "mine": "yours", "am": "are"}
 
@@ -28,9 +30,15 @@ _SEE = re.compile(r"^(?P<task>.+?) (?:when|next time|the next time) you (?:next 
 _PLACE = re.compile(r"^(?P<task>.+?) when i (?:am (?:in|at)|get (?:in |in)?to|go (?:in |in)?to|enter|arrive (?:in|at)) "
                     r"(?:my |the )?(?P<x>.+)$")
 _IN = re.compile(rf"^(?P<task>.+?) in (?:(?P<half>half an hour)|{_NUM} (?P<unit>minute|hour)s?)$")
-_AT = re.compile(rf"^(?P<task>.+?)(?P<tomorrow> tomorrow)? at (?:(?P<word>noon|midnight)|(?P<past>half past )?{_NUM}"
-                 r"(?: (?P<min>\d\d))?(?: (?P<ap>[ap]) ?m)?)$")
-_DAILY = re.compile(r" (?:every day|daily|each day|every morning|every evening)\b")
+_AT = re.compile(rf"^(?P<task>.+?) at (?:(?P<word>noon|midnight)|(?P<rel>half past |(?:a )?quarter past |(?:a )?quarter to )?"
+                 rf"{_NUM}(?: (?P<min>\d\d))?(?: (?P<ap>[ap]) ?m)?)$")
+_DAY = re.compile(r" (?:(?P<daily>every|each) (?P<d>day|morning|afternoon|evening|night)|(?P<every>daily)|(?P<tonight>tonight)"
+                  r"|(?P<tomorrow>tomorrow)(?: (?P<t>morning|afternoon|evening|night))?"
+                  r"|(?:in the|this) (?P<i>morning|afternoon|evening)|at (?P<n>night))\b")
+_MINUTES = {"half past ": 30, "quarter past ": 15, "a quarter past ": 15, "quarter to ": -15, "a quarter to ": -15}
+
+
+_STARTS_WITH_WHEN = re.compile(r"^(?:at|in|when|tomorrow|tonight|every|next time|the next time) ")
 
 
 @dataclass(frozen=True)
@@ -52,40 +60,58 @@ def _day_at(now: float, days: int, hour: int, minute: int) -> float:
     return time.mktime((t.tm_year, t.tm_mon, t.tm_mday + days, hour, minute, 0, 0, 0, -1))
 
 
-def _due(m: re.Match[str], now: float) -> Optional[float]:
-    minute = 30 if m["past"] else int(m["min"] or 0)
+def _hours(hour: int, half: str, part: str) -> list[int]:
+    """The hours of the day "eight" can mean, given am/pm or a part of the day."""
+    if half:
+        hours = [hour % 12 + (12 if half == "p" else 0)] if 1 <= hour <= 12 else []
+        return [h for h in hours if not part or (h < 12) == (part == "morning") or (part == "night" and h < 6)]
+    if part and 1 <= hour <= 12:
+        after_noon = part != "morning" and not (part == "night" and (hour == 12 or hour < 6))
+        return [hour % 12 + (12 if after_noon else 0)]
+    return [hour, hour + 12] if 1 <= hour <= 11 else [hour] if hour <= 23 else []
+
+
+def _due(m: re.Match[str], now: float, part: str, tomorrow: bool) -> Optional[float]:
+    minute = _MINUTES[m["rel"]] if m["rel"] else int(m["min"] or 0)
     if m["word"]:
         hours = [12 if m["word"] == "noon" else 0]
     else:
-        hour = _number(m["n"])
-        if m["ap"]:
-            if not 1 <= hour <= 12:
-                return None
-            hours = [hour % 12 + (12 if m["ap"] == "p" else 0)]
-        else:
-            # "At eight" is whichever eight comes next.
-            hours = [hour, hour + 12] if 1 <= hour <= 11 else [hour]
-    if minute > 59 or max(hours) > 23:
+        hours = _hours(_number(m["n"]), m["ap"] or "", part)
+    if minute > 59 or not hours:
         return None
-    if m["tomorrow"]:
+    if tomorrow:
         return _day_at(now, 1, hours[0], minute)
     return min(t for d in (0, 1) for h in hours if (t := _day_at(now, d, h, minute)) > now)
 
 
 def parse(said: str, now: float) -> Optional[Reminder]:
     """``said`` is what follows "remind me to", normalised; None when it has no clear when."""
+    said = re.sub(r"(\d)([ap]m)\b", r"\1 \2", re.sub(r" o ?clock\b", "", said))
+    if _STARTS_WITH_WHEN.match(said):
+        # "at 8 pm to eat": the task comes after one of the "to"s.
+        parts = said.split(" to ")
+        turned = (f"{' to '.join(parts[i:])} {' to '.join(parts[:i])}" for i in range(1, len(parts)))
+        return next((r for t in turned if (r := _parse(t, now)) is not None), None)
+    return _parse(said, now)
+
+
+def _parse(said: str, now: float) -> Optional[Reminder]:
     for kind, pattern in (("see", _SEE), ("place", _PLACE)):
         m = pattern.match(said)
         if m:
             return Reminder(m["task"], kind, m["x"])
-    plain = _DAILY.sub("", said)
-    daily = plain != said
+    # "Every morning" can stand before or after "at eight".
+    day = _DAY.search(said)
+    plain = said[:day.start()] + said[day.end():] if day else said
+    daily = bool(day and (day["daily"] or day["every"]))
+    part = ((day["d"] or day["t"] or day["i"] or day["n"] or ("night" if day["tonight"] else "")) if day else "")
+    part = "" if part == "day" else part
     m = _IN.match(plain)
-    if m and not daily:
+    if m and not day:
         seconds = 1800 if m["half"] else _number(m["n"]) * (60 if m["unit"] == "minute" else 3600)
         return Reminder(m["task"], "time", due=now + seconds)
     m = _AT.match(plain)
-    due = _due(m, now) if m else None
+    due = _due(m, now, part, bool(day and day["tomorrow"])) if m else None
     return Reminder(m["task"], "time", due=due, daily=daily) if due is not None else None
 
 
