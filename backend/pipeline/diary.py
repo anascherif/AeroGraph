@@ -72,7 +72,7 @@ def day_text(walks: list[dict[str, Any]], seen: list[PersonalSighting], now: flo
 
 def things_text(last_seen: Mapping[str, Optional[PersonalSighting]], now: float) -> str:
     if not last_seen:
-        return "You haven't shown me anything of yours yet. For your keys, hold it up and say, remember this as my keys."
+        return "You haven't shown me anything of yours yet. Hold your keys up and say, remember this as my keys."
     lines = []
     for name, seen in last_seen.items():
         if seen is None:

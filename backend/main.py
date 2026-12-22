@@ -157,7 +157,14 @@ def _start_speech_model_loader() -> None:
     seconds, and the first download minutes."""
     from backend.pipeline.stt_engine import preload
 
-    threading.Thread(target=preload, name="speech-model-loader", daemon=True).start()
+    def load() -> None:
+        preload()
+        if phone_camera.phone_source_configured():
+            from backend.pipeline import reader
+
+            reader.preload()
+
+    threading.Thread(target=load, name="speech-model-loader", daemon=True).start()
 
 
 def _active_session_id() -> str:

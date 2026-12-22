@@ -8,6 +8,7 @@ looked for and not found is said too. Text is kept in memory only.
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import re
 import statistics
 import threading
@@ -15,6 +16,8 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 SURE = 0.9
 LEGIBLE = 0.75
@@ -71,6 +74,16 @@ def read_lines(frame_bgr: np.ndarray) -> list[Line]:
             lines.append(Line(text.strip(), float(score),
                               (float(x.min()), float(y.min()), float(x.max()), float(y.max()))))
     return in_reading_order(lines)
+
+
+def preload() -> None:
+    """Load the model and run it once: the first reading is several times slower."""
+    try:
+        page = np.full((640, 480, 3), 255, np.uint8)
+        page[300:320, 100:380] = 0
+        read_lines(page)
+    except Exception:
+        logger.warning("The text reader could not be loaded", exc_info=True)
 
 
 def in_reading_order(lines: list[Line]) -> list[Line]:

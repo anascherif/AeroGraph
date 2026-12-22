@@ -67,4 +67,4 @@ def test_my_things() -> None:
     assert diary.things_text(last, NOW) == (
         "I last saw your keys in the kitchen, about an hour ago. "
         "I haven't seen your wallet since you showed it to me.")
-    assert "hold it up and say" in diary.things_text({}, NOW)
+    assert "Hold your keys up and say, remember this as my keys." in diary.things_text({}, NOW)

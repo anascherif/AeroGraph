@@ -146,6 +146,12 @@ def test_the_real_model_reads_a_label() -> None:
     assert 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1
 
 
+def test_preload_makes_the_model_ready(monkeypatch) -> None:
+    monkeypatch.setattr(reader, "_engine", None)
+    reader.preload()
+    assert reader._engine is not None
+
+
 def test_the_real_model_on_an_empty_picture() -> None:
     assert reader.read_lines(np.full((300, 400, 3), 200, np.uint8)) == []
 
