@@ -47,7 +47,7 @@ const CAMERA_TEXT: Record<PhoneCameraState, string> = {
   denied: "The camera is blocked. Allow the camera for this site in Chrome's settings, then reload the page.",
   unsupported: "This page needs its secure https address to use the camera. Open the pairing link from the laptop.",
   "not-phone-source": "The laptop is set to use another camera, not this phone.",
-  unauthorized: "The laptop refused this phone. Open the pairing link from the laptop again.",
+  unauthorized: "The laptop doesn't know this phone any more. Open a new pairing link from the laptop.",
   reconnecting: "Lost the laptop. Reconnecting.",
 }
 
@@ -305,15 +305,19 @@ function PhoneScreen() {
 
   const cameraText = CAMERA_TEXT[camera.state]
   const saidCamera = useRef("")
+  const greeted = useRef(false)
   useEffect(() => {
     if (!cameraText || cameraText === saidCamera.current) return
     saidCamera.current = cameraText
     const trouble = !["starting", "streaming", "off", "reconnecting"].includes(camera.state)
-    announce(cameraText, { assertive: trouble })
+    // In use, the phone is worn and maybe without TalkBack: it has to speak.
+    if (trouble && greeted.current) {
+      playEarcon("lost")
+      say(cameraText, "answer")
+    } else announce(cameraText, { assertive: trouble })
     if (trouble) buzz([80, 60, 80, 60, 80])
-  }, [cameraText, camera.state, announce])
+  }, [cameraText, camera.state, announce, say])
 
-  const greeted = useRef(false)
   const lost = useRef(false)
   useEffect(() => {
     if (camera.state === "streaming") {

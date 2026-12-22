@@ -141,8 +141,8 @@ def print_pairing(url: str) -> None:
         import segno
 
         segno.make(url, error="m").terminal(compact=True)
-    except ImportError:
-        pass
+    except (ImportError, UnicodeEncodeError):
+        pass  # no QR code, or a console that can't draw it: the link is enough
     print("  The link works once, for 10 minutes. A phone paired before can just reopen the page.")
     print("  First time: Chrome warns the connection is not private. Tap Advanced,")
     print("  then Proceed. Allow the camera and the microphone when asked.\n")
