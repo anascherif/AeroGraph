@@ -406,6 +406,39 @@ def test_crashed_loop_restarts_while_recording(monkeypatch) -> None:
     assert FakeCapture.open_now == 0
 
 
+def test_a_viewer_who_joins_while_a_crashed_loop_winds_down_gets_frames(monkeypatch) -> None:
+    from backend.pipeline import camera_stream as cs
+
+    winding_down, let_go = threading.Event(), threading.Event()
+    real_wait, real_join = cs._LatestFrameReader.wait_for_frame, cs._LatestFrameReader.join
+    crashed = []
+
+    def crash_once(self, after_seq, timeout):
+        if not crashed:
+            crashed.append(self)
+            raise RuntimeError("reader broke")
+        return real_wait(self, after_seq, timeout)
+
+    def slow_join(self, timeout=None):
+        if crashed and self is crashed[0]:
+            winding_down.set()
+            assert let_go.wait(5)
+        real_join(self, timeout)
+
+    monkeypatch.setattr(cs._LatestFrameReader, "wait_for_frame", crash_once)
+    monkeypatch.setattr(cs._LatestFrameReader, "join", slow_join)
+    cam = CameraStream(capture_factory=lambda _src: FakeCapture(), fps=0)
+    try:
+        assert cam.start_recording("session_a")
+        assert winding_down.wait(5)
+        _, q = cam.subscribe()
+        let_go.set()
+        _next_of(q, lambda i: isinstance(i, FrameResult), timeout=3.0)
+    finally:
+        let_go.set()
+        cam.shutdown()
+
+
 # ---------------------------------------------------------------------------
 # Recording keeps the camera running without any subscriber
 # ---------------------------------------------------------------------------

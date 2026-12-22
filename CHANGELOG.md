@@ -67,6 +67,8 @@ All notable changes are listed here. The format follows
   load, or the weaker DINOv2 was used instead of DINOv3. They now load in turn.
 - A call for help could be refused in a busy minute, because it shared one
   limit with other safety requests. It now counts alone.
+- A viewer who opened the camera while it recovered from a crash got a dead
+  stream.
 - Deleting a walk left its recorded video behind, and a model still working
   on it could write part of it back. Deleted memories are now overwritten.
 - On Windows, deleting a walk (or expiring an old one) failed while the

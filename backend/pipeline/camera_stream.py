@@ -804,7 +804,9 @@ class CameraStream:
             if restart:
                 logger.warning("Restarting the detection loop for the recording session.")
                 self._start_locked()
-        if crashed and not restart:
+        # An error ends every viewer's stream, so not when a newer loop, started
+        # by a viewer who joined meanwhile, already serves them.
+        if crashed and current and not restart:
             self._broadcast(
                 {"type": "error", "code": "pipeline_error", "detail": "Detection loop crashed."}
             )
