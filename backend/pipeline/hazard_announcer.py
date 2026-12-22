@@ -61,6 +61,14 @@ WALK_INTO_CLASSES: frozenset[str] = DEFAULT_CLASSES - {
 _ANNOUNCE_BANDS = frozenset({sp.REACH, sp.NEAR, sp.STEPS})
 
 
+RETRY_S = 3.0
+
+
+def is_own_body(bbox: list[float], frame_h: float) -> bool:
+    """Hands and legs come in from the bottom edge and stay low."""
+    return bbox[3] >= 0.97 * frame_h and bbox[1] >= 0.4 * frame_h
+
+
 @dataclass
 class _Track:
     """What we know about one class across frames."""
@@ -82,6 +90,7 @@ class HazardAnnouncer:
         cooldown_s: float = 8.0,
         min_gap_s: float = 2.5,
         absent_reset_s: float = 3.0,
+        worn: bool = False,
     ) -> None:
         """
         ``cooldown_s``      — per-class quiet time after an announcement,
@@ -89,11 +98,15 @@ class HazardAnnouncer:
         ``min_gap_s``       — minimum time between any two announcements.
         ``absent_reset_s``  — how long a class must be out of view before
                               it counts as gone (absorbs detector flicker).
+        ``worn``            — the camera is on the person, whose own hands
+                              and legs are not someone ahead. Events then
+                              carry the box, to be measured.
         """
         self.classes = frozenset(classes) if classes is not None else DEFAULT_CLASSES
         self.cooldown_s = cooldown_s
         self.min_gap_s = min_gap_s
         self.absent_reset_s = absent_reset_s
+        self.worn = worn
         self._tracks: dict[str, _Track] = {}
         self._last_spoken_at = float("-inf")
 
@@ -120,7 +133,7 @@ class HazardAnnouncer:
                 track.announced_rank = len(sp.DISTANCE_BANDS)
 
         candidates: list[tuple[int, int, str, dict[str, Any]]] = []
-        for cls, (_det, pos) in closest.items():
+        for cls, (det, pos) in closest.items():
             track = self._tracks.setdefault(cls, _Track())
             track.last_seen = now
 
@@ -145,6 +158,7 @@ class HazardAnnouncer:
                 "side": pos["side"],
                 "clock": pos["clock"],
                 "timestamp": now,
+                **({"bbox": list(det["bbox"])} if self.worn else {}),
             }))
 
         if not candidates or now - self._last_spoken_at < self.min_gap_s:
@@ -159,6 +173,15 @@ class HazardAnnouncer:
         self._last_spoken_at = now
         return [event]
 
+    def withdraw(self, cls: str, now: float) -> None:
+        """What was just announced turned out to be far: look again soon."""
+        track = self._tracks.get(cls)
+        if track is not None:
+            track.announced = False
+            track.announced_rank = len(sp.DISTANCE_BANDS)
+            track.last_rank = 0
+            track.last_announced_at = now + RETRY_S - self.cooldown_s
+
     # ------------------------------------------------------------------
     def _closest_per_class(
         self,
@@ -171,6 +194,8 @@ class HazardAnnouncer:
             cls = det.get("class")
             bbox = det.get("bbox")
             if cls not in self.classes or not bbox or len(bbox) != 4:
+                continue
+            if self.worn and cls == "person" and is_own_body(bbox, frame_h):
                 continue
             shaped = {**det, "frame_w": frame_w, "frame_h": frame_h}
             pos = sp.position_of(shaped)

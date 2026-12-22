@@ -42,6 +42,10 @@ def missing_dependencies() -> list[str]:
     return [m for m in _REQUIRED_MODULES if importlib.util.find_spec(m) is None]
 
 
+def _unit(v: np.ndarray) -> np.ndarray:
+    return v / np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-9)
+
+
 class KeyframeIndex:
     """Thin wrapper around CLIP + ChromaDB for visual memory retrieval."""
 
@@ -283,30 +287,24 @@ class KeyframeIndex:
             self._collection.update(ids=ids, metadatas=metas)
         return len(ids)
 
-    def place_scores(self, embeddings: list[np.ndarray], n_results: int = 200) -> dict[str, float]:
+    def place_scores(self, embeddings: list[np.ndarray]) -> dict[str, float]:
         """Per known place, the mean over the query frames of its best keyframe similarity."""
         from backend.pipeline.place_recognition import NOT_PLACES
 
-        total = self._collection.count()
-        if total == 0 or not embeddings:
+        if not embeddings:
             return {}
-        results = self._collection.query(
-            query_embeddings=[np.asarray(e).tolist() for e in embeddings],
-            n_results=min(n_results, total),
-            include=["metadatas", "distances"],
-        )
-        best_per_frame: list[dict[str, float]] = []
-        for metas, dists in zip(results["metadatas"], results["distances"], strict=True):
-            best: dict[str, float] = {}
-            for meta, dist in zip(metas, dists, strict=True):
-                place = (meta or {}).get("location_name", "") or ""
-                if place.strip().lower() in NOT_PLACES:
-                    continue
-                best[place] = max(best.get(place, -1.0), 1.0 - float(dist))
-            best_per_frame.append(best)
-        places = {p for b in best_per_frame for p in b}
-        n = len(best_per_frame)
-        return {p: sum(b.get(p, 0.0) for b in best_per_frame) / n for p in places}
+        # Compared one by one: the approximate index refuses to return this many neighbours.
+        metas = self._collection.get(include=["metadatas"])
+        names = {i: (m or {}).get("location_name", "") or ""
+                 for i, m in zip(metas["ids"], metas["metadatas"], strict=True)}
+        named = [i for i, place in names.items() if place.strip().lower() not in NOT_PLACES]
+        if not named:
+            return {}
+        stored = self._collection.get(ids=named, include=["embeddings"])
+        vecs = _unit(np.asarray(stored["embeddings"], np.float32))
+        sims = _unit(np.asarray(embeddings, np.float32)) @ vecs.T
+        places = np.array([names[i] for i in stored["ids"]])
+        return {str(p): float(sims[:, places == p].max(axis=1).mean()) for p in np.unique(places)}
 
     def count(self) -> int:
         return self._collection.count()

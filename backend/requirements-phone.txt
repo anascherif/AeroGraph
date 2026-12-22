@@ -1,7 +1,7 @@
 # Phone mode (scripts/phone_mode.py) and offline speech-to-text.
 # Install on top of requirements.txt (and requirements-visual.txt for
 # object identities and scene search).
-onnx-asr[hub]==0.13.0      # runs Parakeet V3, Handy's offline speech model
+onnx-asr[hub]==0.13.0      # runs Parakeet V2, Handy's offline speech model
 hf_xet==1.8.2              # resumable model downloads
 cryptography==51.0.1       # HTTPS certificate for the phone
 segno==1.6.6               # pairing QR code in the terminal

@@ -71,14 +71,18 @@ The screen, in the order TalkBack reads it:
 - **The room.** A few seconds into a walk AeroGraph recognises the room
   from earlier visits and says it ("Kitchen."). If it isn't sure it asks
   "Where are you?": answer by tapping Ask and saying "I am in the kitchen".
-  It remembers that name for next time.
+  It remembers that name for next time. In a room it doesn't know yet, it
+  goes by the things in it: "This looks like the kitchen. I can see a
+  refrigerator on your right." It knows kitchens, bathrooms, bedrooms and
+  living rooms that way, and what you say always wins over its guess.
 - **What changed.** About 8 seconds after the room is known, if anything
   is different since your last visit there, you hear the three most
   important changes: things in the way first, then things out of their
   usual place, moved, missing, new. "Say what changed for more."
 - **Obstacles.** Things you can walk into: "Chair ahead, within reach", from the side it is on (left
   ear, right ear, both) with a tone, and a long double buzz when it is close
-  in your way.
+  in your way. The distance is measured before anything is said, and things
+  more than about 2.5 metres away are not announced.
 - **Sonar**, when turned on: a tick that speeds up as the nearest thing gets
   closer, panned to its side.
 
@@ -224,7 +228,7 @@ that check on as well.
 | On the phone | On the laptop |
 |---|---|
 | Camera frames, about 6 a second, 640 px JPEG | Object detection (YOLO11s, shaped for a phone held upright) and the walk's memory |
-| Recording questions, the fall detector, earcons and sonar | Speech-to-text with Parakeet V3, the offline model from [Handy](https://github.com/cjpais/handy); Groq when it fails or for "Are you okay?" answers, which can be Arabic |
+| Recording questions, the fall detector, earcons and sonar | Speech-to-text with Parakeet V2, the offline model from [Handy](https://github.com/cjpais/handy); Groq when it fails or for "Are you okay?" answers, which can be Arabic |
 | Speaking answers and warnings | Answers: from memory, or Groq / NVIDIA for open questions |
 | Vibration | Object identities and the lasting memory, after [REMIND](https://github.com/cvar-vision-dl/remind-reid-tracker), on DINOv3; room recognition and taught things on CLIP |
 

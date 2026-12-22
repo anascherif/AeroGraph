@@ -15,6 +15,7 @@ Auth is the router-level ``require_auth``.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import Literal, Optional
 
@@ -43,6 +44,8 @@ router = APIRouter(prefix="/v1", tags=["phone"])
 WS_NOT_PHONE_SOURCE = 4409
 MAX_PHOTO_BYTES = 8 * 1024 * 1024
 MAX_PHOTO_SIDE = 2400
+
+logger = logging.getLogger("aerograph.phone")
 
 # Reading a photo takes a second of every CPU core, which obstacle warnings need.
 _limiter = RateLimiter(max_requests=40, window_s=60.0)
@@ -129,10 +132,15 @@ async def phone_command(audio: UploadFile = File(...), brief: bool = Form(False)
 
 
 def _hear(data: bytes, mime: str) -> str:
+    start = time.monotonic()
     text = _transcribe(data, mime)
-    if understand.by_rules(text):
-        return text
-    return understand.better_heard(text, stt_engine.second_opinion(data, mime))
+    heard = time.monotonic()
+    known = bool(understand.by_rules(text))
+    if not known:
+        text = understand.better_heard(text, stt_engine.second_opinion(data, mime))
+    logger.info("Heard a command in %.1f s, second opinion %.1f s", heard - start,
+                0.0 if known else time.monotonic() - heard)
+    return text
 
 
 class ReadResponse(BaseModel):

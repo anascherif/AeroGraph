@@ -318,10 +318,13 @@ def _attach_hazard_announcer(cam) -> Callable[[], None]:
     whenever the camera loop restarts. Returns a function that detaches it.
     """
     from backend.pipeline.hazard_announcer import WALK_INTO_CLASSES, HazardAnnouncer
+    from backend.pipeline.hazard_check import HazardCheck
 
     on_phone = phone_camera.phone_source_configured()
-    announcer = (HazardAnnouncer(classes=WALK_INTO_CLASSES, cooldown_s=PHONE_HAZARD_COOLDOWN_S) if on_phone
+    announcer = (HazardAnnouncer(classes=WALK_INTO_CLASSES, cooldown_s=PHONE_HAZARD_COOLDOWN_S, worn=True) if on_phone
                  else HazardAnnouncer())
+    check = HazardCheck(lambda: registry.depth_estimate, cam.latest_frame,
+                        lambda event: phone_link.phone_link.publish(event), announcer.withdraw)
 
     def observe(
         detections: list[dict], frame_shape: tuple[int, int], ts: float
@@ -330,7 +333,7 @@ def _attach_hazard_announcer(cam) -> Callable[[], None]:
         events = announcer.update(detections, frame_w, frame_h, ts)
         if events and phone_camera.phone_source_configured():
             for event in events:
-                phone_link.phone_link.publish(event)
+                check.submit(event, frame_shape)
         if SERVER_SPEECH:
             for event in events:
                 if event.get("priority") == "high":
@@ -404,6 +407,12 @@ def _start_auto_walks(cam) -> Callable[[], None]:
         place_min_sim=PLACE_MIN_SIM, place_margin=PLACE_MARGIN,
     )
     registry.auto_walk = walk
+
+    def look(detections: list[dict], frame_shape: tuple[int, int], ts: float) -> list[dict]:
+        walk.on_detections(detections, frame_shape, ts)
+        return []
+
+    unregister = cam.register_observer(look)
     stop = threading.Event()
 
     def run() -> None:
@@ -417,6 +426,7 @@ def _start_auto_walks(cam) -> Callable[[], None]:
 
     def detach() -> None:
         stop.set()
+        unregister()
         walk.stop()
         registry.auto_walk = None
 
@@ -534,7 +544,7 @@ def _start_guide(cam) -> Callable[[], None]:
 
         t0 = time.perf_counter()
         try:
-            loaded["estimate"] = load_estimator(DEPTH_SCALE)
+            loaded["estimate"] = registry.depth_estimate = load_estimator(DEPTH_SCALE)
             logger.info("Depth model ready in %.2fs", time.perf_counter() - t0)
         except Exception:
             logger.warning("No depth model: guiding by apparent size only.", exc_info=True)
@@ -565,6 +575,7 @@ def _start_guide(cam) -> Callable[[], None]:
     def detach() -> None:
         guide.stop()
         registry.guide = None
+        registry.depth_estimate = None
 
     return detach
 

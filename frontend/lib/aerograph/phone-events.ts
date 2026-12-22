@@ -15,7 +15,7 @@ export interface Spoken {
 
 export interface PhoneEventHandlers {
   onWalk?: (e: { state: "started" | "ended"; session_id?: string }) => void
-  onPlace?: (e: { name: string; how: "told" | "recognised" }) => void
+  onPlace?: (e: { name: string; how: "told" | "recognised" | "seen" }) => void
   onNearby?: (e: { items: NearbyItem[] }) => void
   onGuide?: (e: GuideEvent) => void
   onAnnounce?: (e: AnnounceEvent) => void
@@ -34,6 +34,7 @@ export function spokenFor(e: PhoneEvent): Spoken | null {
   switch (e.type) {
     case "place":
       // A place the person said is already confirmed by the command's answer.
+      if (e.how === "seen") return { text: e.text ?? `This looks like the ${e.name}.`, priority: "answer", pan: 0 }
       return e.how === "recognised" ? { text: `You're in the ${e.name}.`, priority: "normal", pan: 0 } : null
     case "place_unknown":
       return { text: PLACE_UNKNOWN_SPEECH, priority: "answer", pan: 0 }
@@ -117,7 +118,7 @@ export function parsePushMessage(raw: string): PhoneEvent | { type: "ack"; ok: b
     case "walk":
       return msg.state === "started" || msg.state === "ended" ? (msg as PhoneEvent) : null
     case "place":
-      return str("name") && (msg.how === "told" || msg.how === "recognised") ? (msg as PhoneEvent) : null
+      return str("name") && (msg.how === "told" || msg.how === "recognised" || msg.how === "seen") ? (msg as PhoneEvent) : null
     case "place_unknown":
       return { type: "place_unknown" }
     case "changes":

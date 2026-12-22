@@ -257,7 +257,8 @@ def test_a_bottle_on_the_desk_is_not_an_obstacle_but_a_chair_is(monkeypatch) -> 
     link = PhoneLink()
     monkeypatch.setattr(phone_link, "phone_link", link)
     observers, restarted = [], []
-    cam = SimpleNamespace(register_observer=lambda fn: observers.append(fn) or (lambda: None),
+    cam = SimpleNamespace(latest_frame=lambda: None,
+                          register_observer=lambda fn: observers.append(fn) or (lambda: None),
                           add_start_listener=lambda fn: restarted.append(fn) or (lambda: None))
     main._attach_hazard_announcer(cam)
     near = [200, 300, 440, 1100]

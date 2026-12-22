@@ -1,8 +1,9 @@
 """Speech-to-text for AeroGraph.
 
 Engines, in the order AEROGRAPH_STT_ENGINE sets:
-- Parakeet V3, the offline model Handy (github.com/cjpais/handy) uses, run
+- Parakeet V2, the English model of Handy (github.com/cjpais/handy), run
   with onnx-asr: private, no internet, under a second for a question on CPU.
+  V3 guesses among 25 languages and misheard accents more.
 - Groq cloud Whisper (fast, free tier, every language).
 - faster-whisper "base" (offline, slower and less accurate).
 
@@ -16,6 +17,7 @@ import importlib.util
 import io
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Optional
 
 import numpy as np
@@ -150,6 +152,11 @@ def _get_parakeet():
 def preload() -> None:
     """Load the offline model now (downloads ~660 MB the first time) so the
     first question is not slow. Failures only mean Groq answers instead."""
+    if GROQ_API_KEY and STT_ENGINE != "local":
+        try:
+            _get_groq_client()
+        except Exception as exc:
+            logger.warning("Groq speech-to-text not available: %s", redact_secrets(str(exc)))
     if STT_ENGINE == "groq" or not parakeet_installed():
         return
     try:
@@ -199,15 +206,22 @@ _HINT = ("Someone tells their phone: This is my mouse. I'm in the kitchen. This 
          "Guide me to my keys. Where is my phone? What is around me? Read this to me. Remember this as my wallet.")
 
 
+# The client's own timeout restarts at every step (name lookup, connect, send,
+# read), so a bad network could keep a blind person waiting much longer.
+SECOND_OPINION_S = 4.0
+_second = ThreadPoolExecutor(max_workers=2, thread_name_prefix="second-opinion")
+
+
 def second_opinion(audio_bytes: bytes, mime_type: str) -> str:
     """What Groq's Whisper hears in words that made no command; "" when it
     can't be asked (offline, no key, or AEROGRAPH_STT_ENGINE=local)."""
     if not GROQ_API_KEY or STT_ENGINE == "local":
         return ""
     try:
-        return _transcribe_groq(audio_bytes, mime_type, "en", prompt=_HINT, timeout=5.0)
+        return _second.submit(_transcribe_groq, audio_bytes, mime_type, "en",
+                              prompt=_HINT, timeout=SECOND_OPINION_S).result(SECOND_OPINION_S)
     except Exception as exc:
-        logger.info("No second opinion on the words: %s", redact_secrets(str(exc)))
+        logger.info("No second opinion on the words: %s", redact_secrets(str(exc)) or type(exc).__name__)
         return ""
 
 

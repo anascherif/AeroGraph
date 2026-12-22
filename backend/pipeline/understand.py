@@ -111,6 +111,9 @@ unclear (the words make no sense)
 A room is never a thing. Leave out small talk. Use question when unsure."""
 
 
+_SAVES = {"remember", "set_place", "going"}
+
+
 def _ask_model(text: str) -> str:
     from backend.pipeline import llm_client
 
@@ -226,6 +229,9 @@ def _from_model(text: str) -> list[Intent]:
         if do in _NEEDS_NAME:
             if not name or len(name.split()) > MAX_NAME_WORDS or not set(name.split()) <= said:
                 continue
+            # Misheard words are often two nouns, and the model then guesses "remember".
+            if do in _SAVES and set(_tidy(normalise(text)).split()) <= set(name.split()):
+                return [Intent("unclear", text.strip())]
             out.append(Intent(do, name))
         else:
             out.append(Intent(do))

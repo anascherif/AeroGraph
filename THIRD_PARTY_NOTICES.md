@@ -36,7 +36,7 @@ Downloaded on first use; none is stored in this repository.
 | Depth Anything V2 Small, indoor metric | Distance from one camera | Apache-2.0 (the Small models only; Base and Large are non-commercial) |
 | MediaPipe palm detection (Google), ONNX copy by OpenCV | Leading the hand | Apache-2.0 |
 | PP-OCRv6 small (PaddlePaddle), inside the `rapidocr` package | Reading print | Apache-2.0 |
-| Parakeet TDT 0.6B v3 (NVIDIA) | Offline speech-to-text | CC-BY-4.0 |
+| Parakeet TDT 0.6B v2 (NVIDIA) | Offline speech-to-text | CC-BY-4.0 |
 
 `scripts/wide_vocabulary.npz` holds the names YOLOE looks for as numbers. They
 were computed with Apple's MobileCLIP text model, which has

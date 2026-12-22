@@ -19,6 +19,9 @@ test("spoken text and priority for each event", () => {
     pan: 0,
   })
   assert.equal(spokenFor({ type: "place", name: "kitchen", how: "told" }), null)
+  const text = "This looks like the kitchen. I can see an oven ahead of you."
+  const seen = parsePushMessage(JSON.stringify({ type: "place", name: "kitchen", how: "seen", text }))
+  assert.deepEqual(spokenFor(seen as PhoneEvent), { text, priority: "answer", pan: 0 })
   assert.deepEqual(spokenFor({ type: "place_unknown" }), {
     text: "Where are you? Tap Ask and say, for example, I'm in the kitchen.",
     priority: "answer",

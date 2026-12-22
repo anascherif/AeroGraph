@@ -29,6 +29,18 @@ const MIME_CANDIDATES = [
   "audio/mp4",
 ]
 
+// The page is silent while it records, so there is no echo to cancel, and on
+// Android echo cancellation switches to the phone-call microphone.
+const MICROPHONE: MediaTrackConstraints = {
+  echoCancellation: false,
+  noiseSuppression: true,
+  autoGainControl: true,
+  channelCount: 1,
+}
+const AUDIO_BITS_PER_SECOND = 96_000
+// People tap while still saying the last word.
+const TAIL_MS = 400
+
 function pickMimeType(): string | undefined {
   if (typeof MediaRecorder === "undefined" || !MediaRecorder.isTypeSupported) {
     return undefined
@@ -49,6 +61,7 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderResult
   // does not end up in the recording; important speech plays afterwards.
   const releaseSpeechRef = useRef<(() => void) | null>(null)
   const startingRef = useRef(false)
+  const endingRef = useRef<Promise<Blob | null> | null>(null)
   const mountedRef = useRef(true)
   const onMaxRef = useRef(options.onMaxDuration)
   useEffect(() => {
@@ -92,12 +105,13 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderResult
   const start = useCallback(async () => {
     if (recorderRef.current || startingRef.current) return
     startingRef.current = true
+    await endingRef.current
     releaseSpeechRef.current?.()
     releaseSpeechRef.current = holdSpeech()
     try {
       let stream: MediaStream
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+        stream = await navigator.mediaDevices.getUserMedia({ audio: MICROPHONE })
       } catch (err) {
         releaseStream()
         throw err
@@ -111,7 +125,10 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderResult
       let recorder: MediaRecorder
       try {
         const mimeType = pickMimeType()
-        recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
+        recorder = new MediaRecorder(stream, {
+          audioBitsPerSecond: AUDIO_BITS_PER_SECOND,
+          ...(mimeType ? { mimeType } : {}),
+        })
         chunksRef.current = []
         recorder.ondataavailable = (e) => {
           if (e.data.size > 0) chunksRef.current.push(e.data)
@@ -146,12 +163,13 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderResult
     const recorder = recorderRef.current
     if (!recorder || recorder.state === "inactive") return Promise.resolve(null)
     recorderRef.current = null
-    return new Promise((resolve) => {
+    const ending = new Promise<Blob | null>((resolve) => {
       recorder.onstop = () => {
         const blob = new Blob(chunksRef.current, {
           type: recorder.mimeType || "audio/webm",
         })
         chunksRef.current = []
+        endingRef.current = null
         releaseStream()
         if (mountedRef.current) {
           setIsRecording(false)
@@ -159,8 +177,13 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderResult
         }
         resolve(blob.size > 0 ? blob : null)
       }
-      recorder.stop()
+      setTimeout(() => {
+        // The limit or the browser may have stopped it meanwhile.
+        if (recorder.state !== "inactive") recorder.stop()
+      }, TAIL_MS)
     })
+    endingRef.current = ending
+    return ending
   }, [releaseStream])
 
   useEffect(() => {

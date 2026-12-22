@@ -34,8 +34,9 @@ ARM_M = 0.5
 ARRIVE_M = 0.8
 ARRIVE_LOOKS = 2
 CLOSE_M = 1.3
-# A look takes up to a second on a laptop CPU: warn early enough to stop.
-BLOCKED_M = 1.4
+# Nearer than a bare floor looks to a phone 1.3 m up and tilted 50 degrees
+# down (1.4 m). Cutting the floor out of the picture hid real obstacles.
+BLOCKED_M = 1.1
 BLOCKED_MARGIN_M = 0.6
 MORE_ROOM_M = 1.5
 STRAIGHT = 0.12
@@ -43,6 +44,9 @@ SLIGHT = 0.30
 LOST_AFTER_S = 2.0
 REPEAT_S = 8.0
 OBSTACLE_REPEAT_S = 4.0
+# One look can be wrong; nearer than this there is no time for a second one.
+VERY_NEAR_M = 0.9
+CLOSE_LOOKS = 2
 SPEAK_GAP_S = 2.5
 GIVE_UP_S = 45.0
 STEP_GAP_S = 0.15
@@ -105,6 +109,11 @@ def _steps(metres: float) -> int:
     return max(1, round((metres - ARM_M) / STEP_M))
 
 
+def steps_phrase(metres: float) -> str:
+    n = _steps(metres)
+    return f"about {n} step{'' if n == 1 else 's'}"
+
+
 def _band(metres: float) -> str:
     if metres <= ARRIVE_M:
         return sp.REACH
@@ -133,6 +142,7 @@ class Guide:
         self._said = ""
         self._spoke_at = -math.inf
         self._warned_at = -math.inf
+        self._close_looks = 0
 
     def _event(self, state: str, text: str = "", *, priority: str = "answer", band: str = "") -> dict[str, Any]:
         cx = self._last.cx if self._last else 0.5
@@ -169,8 +179,7 @@ class Guide:
 
     def _direction(self, cx: float, metres: Optional[float], band: str, first: bool) -> str:
         if metres is not None:
-            n = _steps(metres)
-            far = f"about {n} step{'' if n == 1 else 's'}"
+            far = steps_phrase(metres)
         else:
             far = sp.distance_phrase(band)
         off = cx - 0.5
@@ -213,14 +222,20 @@ class Guide:
 
     def _in_the_way(self, sight: Optional[Sight], clear: Optional[Clearance], now: float) -> str:
         """Close to the target, what it stands on is not an obstacle."""
-        if clear is None or now - self._warned_at < OBSTACLE_REPEAT_S:
+        if clear is None:
             return ""
         limit = BLOCKED_M
         if sight is not None:
             if sight.metres is None or sight.metres <= CLOSE_M:
+                self._close_looks = 0
                 return ""
             limit = min(BLOCKED_M, sight.metres - BLOCKED_MARGIN_M)
         if clear.ahead >= limit:
+            self._close_looks = 0
+            return ""
+        self._close_looks += 1
+        if ((self._close_looks < CLOSE_LOOKS and clear.ahead > VERY_NEAR_M)
+                or now - self._warned_at < OBSTACLE_REPEAT_S):
             return ""
         self._warned_at = now
         side, room = max((("left", clear.left), ("right", clear.right)), key=lambda s: s[1])

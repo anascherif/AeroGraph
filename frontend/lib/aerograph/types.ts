@@ -251,7 +251,7 @@ export interface GuideEvent {
 /** Events the server pushes to the phone on its camera socket. */
 export type PhoneEvent =
   | { type: "walk"; state: "started" | "ended"; session_id?: string }
-  | { type: "place"; name: string; how: "told" | "recognised" }
+  | { type: "place"; name: string; how: "told" | "recognised" | "seen"; text?: string }
   | { type: "place_unknown" }
   | { type: "changes"; text: string }
   | { type: "reminder"; text: string }

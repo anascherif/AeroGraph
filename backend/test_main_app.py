@@ -336,6 +336,7 @@ def test_phone_gets_warnings_and_what_is_nearby(monkeypatch) -> None:
     monkeypatch.setattr(phone_link, "phone_link", link)
     monkeypatch.setattr(phone_camera, "phone_source_configured", lambda: True)
     cam = _ObserverCam()
+    cam.latest_frame = lambda: None
     main._attach_hazard_announcer(cam)
     main._attach_phone_link(cam)
     chair = [{"class": "chair", "confidence": 0.9, "bbox": [200, 60, 440, 479], "centroid": [320, 270]}]

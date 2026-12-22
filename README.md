@@ -65,7 +65,7 @@ unless you turn on an optional cloud service.
   how long ago it was seen. Things the detector can't recognise yet (keys,
   glasses) get an honest "I can't recognise keys yet" instead of a guess.
 - **Your voice stays at home.** Questions are transcribed on the laptop by
-  Parakeet V3, the offline model of [Handy](https://github.com/cjpais/handy);
+  Parakeet V2, the offline model of [Handy](https://github.com/cjpais/handy);
   the cloud is only a fallback.
 - **Which chair is which.** Objects of one kind are told apart and recognised
   when they come back, after [REMIND](https://github.com/cvar-vision-dl/remind-reid-tracker),
@@ -260,7 +260,7 @@ It builds on [Ultralytics YOLO](https://github.com/ultralytics/ultralytics),
 [OpenCLIP](https://github.com/mlfoundations/open_clip),
 [ChromaDB](https://www.trychroma.com/), [FastAPI](https://fastapi.tiangolo.com/),
 [Next.js](https://nextjs.org/) and [whatsapp-web.js](https://wwebjs.dev/).
-Offline speech-to-text uses Parakeet V3 as chosen by
+Offline speech-to-text uses Parakeet V2 as chosen by
 [Handy](https://github.com/cjpais/handy) (MIT), run with
 [onnx-asr](https://github.com/istupakov/onnx-asr). Object identities and
 the lasting memory follow the method of

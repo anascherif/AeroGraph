@@ -210,7 +210,9 @@ def test_the_loop_thread_runs_and_ends(monkeypatch) -> None:
 
 
 def test_blocked_leaves_room_for_a_slow_look() -> None:
-    e = Guide(CUP).update(Sight(0.5, 0.5, 3.0), Clearance(1.2, 1.2, 1.2), 0.0)
+    g = Guide(CUP)
+    g.update(Sight(0.5, 0.5, 3.0), Clearance(1.0, 1.0, 1.0), 0.0)
+    e = g.update(Sight(0.5, 0.5, 3.0), Clearance(1.0, 1.0, 1.0), 0.5)
     assert e["text"] == "Stop. Something is in the way."
 
 

@@ -143,3 +143,11 @@ def test_what_an_accent_does_to_commands(text, want) -> None:
 def test_rules_say_when_they_do_not_know() -> None:
     assert u.by_rules("Amir") == [] and u.by_rules("What you saw how and move.") == []
     assert u.by_rules("where is my cup") == [Intent("where", "cup")]
+
+
+@pytest.mark.parametrize("do", ["remember", "set_place", "going"])
+def test_a_bare_name_never_saves_anything(monkeypatch, do: str) -> None:
+    """ "Where am I?" was heard as "Royal honey." and that thing was then learned."""
+    monkeypatch.setattr(u, "_ask_model", lambda text: json.dumps({"steps": [{"do": do, "name": "royal honey"}]}))
+    assert [(i.kind, i.arg) for i in u.understand("Royal honey.")] == [("unclear", "Royal honey.")]
+    assert u.understand("uh so that one there is royal honey yes")[0].kind == do

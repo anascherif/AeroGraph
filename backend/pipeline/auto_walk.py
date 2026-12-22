@@ -16,8 +16,10 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 
+from backend.pipeline import spatial_phrasing as sp
 from backend.pipeline.phone_link import PhoneLink
 from backend.pipeline.place_recognition import recognise
+from backend.pipeline.room_signs import SIGNS, RoomSigns
 
 logger = logging.getLogger("aerograph.auto_walk")
 
@@ -28,9 +30,25 @@ PLACE_MIN_FRAMES = 3
 PLACE_FRAMES = 5
 PLACE_FRAME_GAP_S = 0.5
 PLACE_GIVE_UP_S = 15.0
+PLACE_RETRY_S = 20.0
+# A room told this soon after a guess corrects the guess; later it is another room.
+CORRECTION_S = 30.0
+ROOM_ITEMS = 3
 ARRIVAL_DELAY_S = 8.0
 ARRIVAL_MAX_ITEMS = 3
 REQUEST_MAX_ITEMS = 6
+
+
+def _arrival_text(detections: list[dict[str, Any]], shape: tuple[int, int], room: str) -> str:
+    h, w = shape
+    signs = SIGNS.get(room, {})
+    seen: dict[str, str] = {}
+    for d in sorted(detections, key=lambda d: (d["class"] not in signs, -sp.apparent_size(d["bbox"], w, h))):
+        if d["class"] != "person" and d["class"] not in seen:
+            side = sp.side_phrase((d["bbox"][0] + d["bbox"][2]) / 2 / w)
+            seen[d["class"]] = f"{sp.with_article(sp.spoken_name(d['class']))} {side}"
+    things = f" I can see {sp.join_and(list(seen.values())[:ROOM_ITEMS])}." if seen else ""
+    return f"This looks like the {room}.{things}"
 
 
 class AutoWalk:
@@ -74,6 +92,9 @@ class AutoWalk:
         self._place_frames: list[np.ndarray] = []
         self._last_place_frame = float("-inf")
         self._place_settled = False
+        self._retry_at = float("inf")
+        self._asked = False
+        self._signs = RoomSigns()
         self._changes_text = changes_text
         self._place_known_at: Optional[float] = None
         self._arrival_done = False
@@ -112,6 +133,8 @@ class AutoWalk:
         self._place_frames = []
         self._last_place_frame = float("-inf")
         self._place_settled = bool(place) or self._place_scores is None
+        self._retry_at = float("inf")
+        self._asked = False
         self._place_known_at = ts if place else None
         self._arrival_done = False
         self._camera.start_recording(self._session_id)
@@ -162,6 +185,9 @@ class AutoWalk:
         return found[0]
 
     def _place_frames_due(self, now: float) -> Optional[list[np.ndarray]]:
+        if self._place_settled and not self._place and now >= self._retry_at:
+            self._place_settled = False
+            self._retry_at = float("inf")
         if self._place_settled or now - self._started_at < PLACE_AFTER_S:
             return None
         if len(self._place_frames) < PLACE_MIN_FRAMES:
@@ -184,9 +210,11 @@ class AutoWalk:
                 return
             self._place_settled = True
             self._place_frames = []
+            self._retry_at = now + PLACE_RETRY_S
+            asked, self._asked = self._asked, True
         if name:
             self.set_place(name, how="recognised")
-        else:
+        elif not asked:
             self._link.publish({"type": "place_unknown"})
 
     def _begin_memory(self) -> None:
@@ -210,7 +238,19 @@ class AutoWalk:
         self._link.publish({"type": "walk", "state": "ended", "session_id": sid})
         logger.info("Walk ended after no frames: %s", sid)
 
-    def set_place(self, name: str, *, how: str = "told") -> None:
+    def on_detections(self, detections: list[dict[str, Any]], shape: tuple[int, int], ts: float) -> None:
+        room = self._signs.update(detections, shape, ts)
+        if room:
+            self.saw(detections, shape, room)
+
+    def saw(self, detections: list[dict[str, Any]], shape: tuple[int, int], room: str) -> None:
+        """The things in view belong to ``room``: say so when that is news."""
+        with self._lock:
+            if not self._session_id or room == self._place.removeprefix("the ").removeprefix("my "):
+                return
+            self.set_place(room, how="seen", text=_arrival_text(detections, shape, room))
+
+    def set_place(self, name: str, *, how: str = "told", text: str = "") -> None:
         name = name.strip()
         if not name:
             return
@@ -221,8 +261,11 @@ class AutoWalk:
             self._heading = ""
             if name == self._place:
                 return
-            if self._place and self._place_how == "told":
+            known_for = self._last_frame - self._place_known_at if self._place_known_at is not None else 0.0
+            if self._place and (self._place_how == "told" or how == "seen" or known_for > CORRECTION_S):
                 self._next_walk()
+            if how == "told":
+                self._signs.told(self._last_frame)
             self._place_settled = True
             self._place_frames = []
             self._sg.rename_session(self._session_id, name)
@@ -239,7 +282,8 @@ class AutoWalk:
             if self._place_known_at is None:
                 self._place_known_at = self._last_frame
             self._begin_memory()
-        self._link.publish({"type": "place", "name": name, "how": how})
+        event = {"type": "place", "name": name, "how": how}
+        self._link.publish({**event, "text": text} if text else event)
 
     def _next_walk(self) -> None:
         """Another room: what was seen in the last one stays there."""
@@ -254,6 +298,8 @@ class AutoWalk:
             # The pictures now are still of the old room.
             self._place_settled = True
             self._place_frames = []
+            self._retry_at = self._last_frame + PLACE_RETRY_S
+            self._asked = True
             self._heading = room
 
     def arrive(self) -> str:

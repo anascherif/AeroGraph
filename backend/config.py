@@ -44,7 +44,7 @@ GROQ_LLM_MODEL: str = os.getenv("GROQ_LLM_MODEL", "openai/gpt-oss-120b")
 # Keeps recordings of the voice in data/speech/, to find out what went wrong.
 LOG_SPEECH: bool = os.getenv("AEROGRAPH_LOG_SPEECH", "0").strip().lower() in ("1", "true", "yes", "on")
 STT_ENGINE: str = os.getenv("AEROGRAPH_STT_ENGINE", "auto").strip().lower() or "auto"
-PARAKEET_MODEL: str = os.getenv("AEROGRAPH_PARAKEET_MODEL", "nemo-parakeet-tdt-0.6b-v3")
+PARAKEET_MODEL: str = os.getenv("AEROGRAPH_PARAKEET_MODEL", "nemo-parakeet-tdt-0.6b-v2")
 
 # "auto" asks NVIDIA, then Groq, with whichever keys are set; "nvidia" or
 # "groq" uses only that one.

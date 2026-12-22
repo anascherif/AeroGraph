@@ -6,6 +6,19 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed after the second test on a real phone
+- Speech-to-text uses Parakeet V2, the English model of Handy, instead of V3.
+  On 39 recordings of Arabic and French speakers with added noise it got 5.7%
+  and 18.2% of the words wrong instead of 10.9% and 23.4%.
+- The phone keeps recording 0.4 s after the tap, so the last word is not cut.
+- A second opinion on unclear words is given up after 4 seconds.
+- Misheard words that are only a name ("royal honey") no longer save anything.
+- A room not visited before is named from what is in it ("This looks like the
+  kitchen. I can see a refrigerator on your right.").
+- Room recognition no longer stops for the whole walk after one error.
+- Obstacles are measured before they are announced, the wearer's own legs and
+  hands are not obstacles, and a bare floor is no longer "in the way".
+
 ### Fixed after the first test on a real phone
 - Whole spoken sentences are understood: "this is my mouse, can you see it?"
   saved an object with that whole name, and "this is my kitchen" was saved as an
@@ -81,7 +94,7 @@ All notable changes are listed here. The format follows
   HTTPS address with its own certificate and a pairing QR code.
 - `CAMERA_SOURCE=phone` and `WS /v1/camera/push`: frames pushed by the phone
   feed the normal detection loop.
-- Offline speech-to-text with Parakeet V3, the model Handy uses, via
+- Offline speech-to-text with Parakeet, the model Handy uses, via
   onnx-asr (`AEROGRAPH_STT_ENGINE`). Groq and faster-whisper remain fallbacks.
 - Object identities after REMIND: "chair 1" and "chair 2" told apart by
   appearance and the objects around them, recognised when they come back,

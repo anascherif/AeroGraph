@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import math
 import struct
+import time
 import wave
 
 import pytest
@@ -158,3 +159,26 @@ def test_the_second_opinion_is_groq_with_a_hint_and_never_fails(engines, monkeyp
         raise RuntimeError("no internet")
     monkeypatch.setattr(stt_engine, "_transcribe_groq", broken)
     assert stt_engine.second_opinion(b"audio", "audio/webm") == ""
+
+
+def test_a_slow_second_opinion_is_not_waited_for(monkeypatch) -> None:
+    monkeypatch.setattr(stt_engine, "GROQ_API_KEY", "key")
+    monkeypatch.setattr(stt_engine, "STT_ENGINE", "auto")
+    monkeypatch.setattr(stt_engine, "SECOND_OPINION_S", 0.2, raising=False)
+    monkeypatch.setattr(stt_engine, "_transcribe_groq", lambda *a, **k: time.sleep(1.5) or "late")
+    start = time.monotonic()
+    assert stt_engine.second_opinion(b"audio", "audio/webm") == ""
+    assert time.monotonic() - start < 1.0
+
+
+def test_the_cloud_client_is_ready_before_the_first_question(monkeypatch) -> None:
+    made = []
+    monkeypatch.setattr(stt_engine, "GROQ_API_KEY", "key")
+    monkeypatch.setattr(stt_engine, "STT_ENGINE", "auto")
+    monkeypatch.setattr(stt_engine, "_get_groq_client", lambda: made.append(1))
+    monkeypatch.setattr(stt_engine, "_get_parakeet", lambda: None)
+    stt_engine.preload()
+    assert made
+    monkeypatch.setattr(stt_engine, "STT_ENGINE", "local")
+    stt_engine.preload()
+    assert len(made) == 1
