@@ -265,6 +265,11 @@ _SIZE_SCALE: dict[str, float] = {
     )},
 }
 
+def is_hand_sized(cls: str) -> bool:
+    """Something a hand can take hold of, so not furniture, people or animals."""
+    return _SIZE_SCALE.get(cls, 1.0) >= 2.0
+
+
 # Apparent-size thresholds (fraction of the frame) for each band.
 _REACH_MIN = 0.55
 _NEAR_MIN = 0.35

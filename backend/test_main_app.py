@@ -403,15 +403,16 @@ def test_personal_scanner_looks_for_taught_things_while_walking(tmp_path, monkey
 
 
 def test_the_phone_gets_a_guide_and_a_failed_depth_model_is_survived(app_env, monkeypatch) -> None:
-    from backend.pipeline import depth
+    from backend.pipeline import depth, hands
 
     main, _ = app_env
 
-    def broken(_scale):
+    def broken(*_):
         raise RuntimeError("offline")
 
     monkeypatch.setattr(main, "DEPTH_ENABLED", True)
     monkeypatch.setattr(depth, "load_estimator", broken)
+    monkeypatch.setattr(hands, "load_hand_finder", broken)
     with TestClient(main.app):
         assert registry.guide is None
     monkeypatch.setattr(config, "CAMERA_SOURCE", "phone")

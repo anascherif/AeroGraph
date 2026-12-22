@@ -24,6 +24,8 @@ import numpy as np
 from backend.pipeline import depth as dp
 from backend.pipeline import spatial_phrasing as sp
 from backend.pipeline.depth import Clearance
+from backend.pipeline.hand_guide import INVITE, HandGuide, HandSight, Thing, can_lead_hand, caution
+from backend.pipeline.hands import FindHand
 
 logger = logging.getLogger("aerograph.guide")
 
@@ -46,6 +48,8 @@ GIVE_UP_S = 45.0
 STEP_GAP_S = 0.15
 SNAPSHOT_MAX_AGE_S = 1.5
 PERSONAL_MAX_AGE_S = 2.5
+# The hand is not looked for until the arrival has been said.
+ARRIVAL_SPEECH_S = 6.0
 
 
 @dataclass(frozen=True)
@@ -177,7 +181,7 @@ class Guide:
 
     def _arrival(self, sight: Sight) -> str:
         height = ", low down" if sight.cy >= 0.7 else ", high up" if sight.cy <= 0.3 else ""
-        return f"Stop. {sp.capitalize_first(self.target.name)} {self._be} within reach, {_where(sight.cx)}{height}. {self.target.on_arrival}".rstrip()
+        return f"Stop. {sp.capitalize_first(self.target.name)} {self._be} within reach, {_where(sight.cx)}{height}. {self.target.on_arrival}{caution(self.target)}".rstrip()
 
     def _unseen(self, now: float, warning: str) -> dict[str, Any]:
         since = self._last_seen if self._last_seen is not None else self._started
@@ -234,6 +238,7 @@ class GuideWorker:
         busy: Callable[[], bool] = lambda: False,
         clock: Callable[[], float] = time.time,
         threaded: bool = True,
+        find_hand: Callable[[], Optional[FindHand]] = lambda: None,
     ) -> None:
         # depth() is None until the model has loaded; busy() is True during a
         # safety check, when nothing else may talk.
@@ -244,6 +249,8 @@ class GuideWorker:
         self._busy = busy
         self._clock = clock
         self._threaded = threaded
+        self._find_hand = find_hand
+        self._hand: Optional[HandGuide] = None
         self._lock = threading.Lock()
         self._guide: Optional[Guide] = None
         self._thread: Optional[threading.Thread] = None
@@ -268,6 +275,7 @@ class GuideWorker:
         guide = Guide(target)
         with self._lock:
             self._guide = guide
+            self._hand = None
         if self._threaded:
             self._thread = threading.Thread(target=self._run, args=(guide,), name="guide", daemon=True)
             self._thread.start()
@@ -310,6 +318,12 @@ class GuideWorker:
         now = self._clock()
         bbox, shape, frame = self._find(guide.target, guide._last)
         metres_map = self._estimate(frame)
+        leading = self._hand
+        if leading is not None:
+            hand = self._hand_sight(frame, metres_map)
+            thing = self._thing(bbox, shape, metres_map) if bbox is not None else None
+            self._publish(guide, leading.update(hand, thing, now), leading.done)
+            return
         sight = None
         if bbox is not None:
             h, w = shape
@@ -317,13 +331,42 @@ class GuideWorker:
             band = sp.distance_band(bbox, w, h, guide.target.classes[0]) if guide.target.classes else ""
             sight = Sight((bbox[0] + bbox[2]) / 2 / w, (bbox[1] + bbox[3]) / 2 / h, metres, band)
         event = guide.update(sight, dp.clearance(metres_map) if metres_map is not None else None, now)
+        finished = guide.done
+        if event["state"] == "arrived" and self._find_hand() is not None and can_lead_hand(
+                guide.target, self._thing(bbox, shape, metres_map)):
+            event["text"] = f"{event['text']} {INVITE}"
+            with self._lock:
+                if self._guide is guide:
+                    self._hand = HandGuide(guide.target, started=now + ARRIVAL_SPEECH_S)
+            finished = False
+        self._publish(guide, event, finished)
+
+    def _publish(self, guide: Guide, event: dict[str, Any], finished: bool) -> None:
         # Published under the lock, so nothing follows a "stopped".
         with self._lock:
             if self._guide is not guide:
                 return
             self._link.publish(event)
-            if guide.done:
+            if finished:
                 self._guide = None
+
+    @staticmethod
+    def _thing(bbox: list[float], shape: tuple[int, int], metres_map: Optional[np.ndarray]) -> Thing:
+        h, w = shape
+        x1, y1, x2, y2 = bbox
+        metres = dp.distance_in(metres_map, bbox, w, h) if metres_map is not None else None
+        return Thing((x1 / w, y1 / h, x2 / w, y2 / h), metres)
+
+    def _hand_sight(self, frame: Optional[np.ndarray], metres_map: Optional[np.ndarray]) -> Optional[HandSight]:
+        find = self._find_hand()
+        if find is None or frame is None:
+            return None
+        hand = find(frame)
+        if hand is None:
+            return None
+        h, w = frame.shape[:2]
+        metres = dp.distance_in(metres_map, hand.bbox, w, h) if metres_map is not None else None
+        return HandSight(hand.tip[0], hand.tip[1], metres)
 
     def _estimate(self, frame: Optional[np.ndarray]) -> Optional[np.ndarray]:
         estimate = self._depth()

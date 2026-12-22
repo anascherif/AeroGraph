@@ -1167,7 +1167,9 @@ While guiding ("take me to my cup") a `guide` event comes with every look,
 about once a second: `state` (`guiding`, `searching`, `arrived`, `stopped`),
 `text` (empty when there is nothing new to say), `priority` (`high` for
 something in the way), `pan` (-1 far left to 1 far right) and `band`
-(`within_reach`, `close`, `few_steps`, `far` or empty).
+(`within_reach`, `close`, `few_steps`, `far` or empty). For a thing a hand can
+pick up, `guiding` goes on after the first `arrived`, now for the hand (`pan` is
+where it has to move), and a second `arrived` ends it.
 
 ### `POST /v1/phone/command` and `POST /v1/phone/command_text`
 

@@ -15,6 +15,7 @@ export const STEPS: readonly Step[] = [
   { text: "Try: what is around me? Or: where are my keys? Or: read this to me." },
   { text: "Say: take me to my cup, and I give you directions. This beep comes from the side it is on, and gets faster as you get closer.", cue: "beacon" },
   { text: "This means you have arrived.", cue: "arrived" },
+  { text: "Then hold out your open hand, and I lead it to small things: a little right, reach forward." },
   { text: "This sound and buzz mean something is in your way. It comes from the side it is on.", cue: "warning" },
   { text: "I can miss glass, stairs and low things. When I say nothing, it does not mean there is nothing. Always use your cane or your dog." },
   { text: "To teach me your things, say: remember this as my keys. Then hold them up to the camera." },

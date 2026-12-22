@@ -124,6 +124,20 @@ comes about once a second, so walk slowly. The camera can miss glass,
 mirrors, stairs, holes and low things. AeroGraph never says that a way is
 clear, and silence does not mean that it is.
 
+### The last half metre
+
+When a thing you can pick up is within reach, AeroGraph says "Now hold out
+your open hand, and I'll lead it there": "Move your hand a little right",
+"Straight ahead. Reach forward", then "Your hand should be at your cup. Close
+it gently." The beep now comes from the side your hand has to move to. "Stop"
+ends it, and it stops by itself after 45 seconds.
+
+Keep the hand open: the fingertips are worked out from the palm, so a fist
+reads as further forward than it is. Knives, scissors, kettles and pans are
+called sharp or hot before your hand goes out, and your hand is never led to
+a stove, an oven, a person or an animal. It knows the kind of thing, not
+whether it really is hot: always feel for heat yourself.
+
 ### More kinds of things
 
 The standard detector knows 49 kinds of things. For about 60 more (glasses,

@@ -469,6 +469,14 @@ def _start_guide(cam) -> Callable[[], None]:
         except Exception:
             logger.warning("No depth model: guiding by apparent size only.", exc_info=True)
 
+    def load_hands() -> None:
+        from backend.pipeline.hands import load_hand_finder
+
+        try:
+            loaded["hand"] = load_hand_finder()
+        except Exception:
+            logger.warning("No hand model: guiding ends within reach.", exc_info=True)
+
     def personal_box(name: str):
         personal = registry.personal_objects
         return personal.last_box(name) if personal is not None else None
@@ -480,7 +488,8 @@ def _start_guide(cam) -> Callable[[], None]:
     if DEPTH_ENABLED:
         threading.Thread(target=load, name="depth-loader", daemon=True).start()
     guide = GuideWorker(cam, phone_link.phone_link, depth=lambda: loaded.get("estimate"),
-                        personal_box=personal_box, busy=busy)
+                        personal_box=personal_box, busy=busy, find_hand=lambda: loaded.get("hand"))
+    threading.Thread(target=load_hands, name="hand-loader", daemon=True).start()
     registry.guide = guide
 
     def detach() -> None:
