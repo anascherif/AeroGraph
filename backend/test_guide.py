@@ -221,3 +221,33 @@ def test_worker_tells_which_other_work_can_wait() -> None:
     assert w.wants_quiet(personal=False) and w.wants_quiet(personal=True)
     w.start(Target(name="your keys", personal="keys"))
     assert w.wants_quiet(personal=False) and not w.wants_quiet(personal=True)
+
+
+def _box(cls, x1, y1, x2, y2, conf=0.9):
+    return {"class": cls, "confidence": conf, "bbox": [x1, y1, x2, y2]}
+
+
+def test_a_seat_with_someone_or_something_on_it_is_not_free() -> None:
+    empty, taken, bagged = (_box("chair", x, 200, x + 100, 400) for x in (0, 200, 400))
+    others = [_box("person", 210, 100, 290, 390), _box("backpack", 420, 260, 480, 320)]
+    assert guide.free_seats([empty, taken, bagged, *others]) == [empty]
+
+
+def test_things_near_a_seat_do_not_take_it() -> None:
+    chair = _box("chair", 200, 200, 300, 400)
+    beside = [_box("person", 320, 50, 420, 400), _box("backpack", 150, 380, 205, 440), _box("dining table", 100, 200, 400, 400)]
+    assert guide.free_seats([chair, *beside]) == [chair]
+
+
+def test_the_worker_leads_to_the_free_seat_even_when_less_sure_of_it() -> None:
+    link = Link()
+    w = _worker(link, [_box("chair", 0, 200, 100, 400, 0.95), _box("person", 5, 100, 95, 390),
+                       _box("chair", 480, 200, 580, 400, 0.6)], estimate=lambda f: np.full((60, 60), 2.3, np.float32))
+    w.start(guide.SEAT)
+    w.step()
+    assert link.events[-1]["text"] == "I see an empty seat. Turn right, about 3 steps."
+
+
+def test_arriving_at_a_seat_says_to_feel_it_first() -> None:
+    _, second = _run(Guide(guide.SEAT), [Sight(0.5, 0.5, 0.7)] * 2)
+    assert second["text"] == "Stop. An empty seat is within reach, ahead of you. Feel it before you sit."

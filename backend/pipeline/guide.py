@@ -53,6 +53,37 @@ class Target:
     name: str
     classes: tuple[str, ...] = ()
     personal: str = ""
+    must_be_free: bool = False
+    on_arrival: str = ""
+
+
+SEAT = Target(name="an empty seat", classes=("chair", "couch", "bench"), must_be_free=True,
+              on_arrival="Feel it before you sit.")
+_SITTERS = frozenset({"person", "cat", "dog"})
+_LEFT_ON_SEATS = frozenset({"backpack", "handbag", "suitcase", "laptop", "book", "teddy bear", "umbrella", "bowl",
+                            "cup", "bottle", "keyboard", "remote", "cell phone"})
+SITTER_OVERLAP = 0.3
+
+
+def _share_inside(inner: list[float], outer: list[float]) -> float:
+    w = min(inner[2], outer[2]) - max(inner[0], outer[0])
+    h = min(inner[3], outer[3]) - max(inner[1], outer[1])
+    area = (inner[2] - inner[0]) * (inner[3] - inner[1])
+    return max(0.0, w) * max(0.0, h) / area if area > 0 else 0.0
+
+
+def free_seats(detections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Seats with nobody and nothing seen on them. Someone standing in front
+    counts as on it: a wrong "taken" costs a step, a wrong "free" a collision."""
+    def taken(seat: list[float]) -> bool:
+        for d in detections:
+            if d["class"] in _SITTERS and _share_inside(d["bbox"], seat) >= SITTER_OVERLAP:
+                return True
+            if d["class"] in _LEFT_ON_SEATS and _share_inside(d["bbox"], seat) >= 0.5:
+                return True
+        return False
+
+    return [d for d in detections if d["class"] in SEAT.classes and not taken(d["bbox"])]
 
 
 @dataclass(frozen=True)
@@ -146,7 +177,7 @@ class Guide:
 
     def _arrival(self, sight: Sight) -> str:
         height = ", low down" if sight.cy >= 0.7 else ", high up" if sight.cy <= 0.3 else ""
-        return f"Stop. {sp.capitalize_first(self.target.name)} {self._be} within reach, {_where(sight.cx)}{height}."
+        return f"Stop. {sp.capitalize_first(self.target.name)} {self._be} within reach, {_where(sight.cx)}{height}. {self.target.on_arrival}".rstrip()
 
     def _unseen(self, now: float, warning: str) -> dict[str, Any]:
         since = self._last_seen if self._last_seen is not None else self._started
@@ -310,7 +341,8 @@ class GuideWorker:
             found = self._personal_box(target.personal)
             fresh = found is not None and now - found[1] <= PERSONAL_MAX_AGE_S
             return (list(found[0]) if fresh else None), shape, frame
-        hits = [d for d in snap["detections"] if d["class"] in target.classes]
+        seen = free_seats(snap["detections"]) if target.must_be_free else snap["detections"]
+        hits = [d for d in seen if d["class"] in target.classes]
         if not hits:
             return None, shape, frame
         # Two cups: stay with the one already being followed.

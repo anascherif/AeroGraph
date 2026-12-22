@@ -14,7 +14,7 @@ from backend.config import VISUAL_SEARCH_MIN_SIM
 from backend.pipeline import diary, phone_camera, reader, registry, retention
 from backend.pipeline import spatial_phrasing as sp
 from backend.pipeline.auto_walk import UNKNOWN_PLACE
-from backend.pipeline.guide import Target
+from backend.pipeline.guide import SEAT, Target
 from backend.pipeline.intents import Intent, classify, normalise
 from backend.pipeline.object_memory import place_phrase
 from backend.pipeline.personal_objects import normalise_name
@@ -172,6 +172,17 @@ def _guide(arg: str, sid: str, place: str, now: float) -> str:
         known = known or _engine().find(arg, session_id=sid, location_name=place, include_past=True)
     known = known or f"I can't see {target.name} yet."
     return f"{known} Turn slowly, and I'll tell you when I see {_them(name)}."
+
+
+def _seat() -> str:
+    guide = registry.guide
+    if guide is None:
+        return NOT_READY
+    in_view = guide.visible(SEAT)
+    guide.start(SEAT)
+    if in_view:
+        return "I see a seat that looks empty. Let's go. Walk slowly and keep using your cane."
+    return "I can't see an empty seat yet. Turn slowly, and I'll tell you when I see one."
 
 
 def _story(text: str, arg: str, sid: str, place: str, now: float) -> str:
@@ -363,6 +374,8 @@ def _speech(intent: Intent, text: str, now: float, spoken: bool = False) -> tupl
         return NO_VIEW, None
     if kind == "guide":
         return _guide(arg, sid, place, now), None
+    if kind == "seat":
+        return _seat(), None
     if kind == "around":
         return _engine().describe_surroundings(sid), None
     return _engine().answer_detailed(text, session_id=sid, location_name=place)["answer"], None

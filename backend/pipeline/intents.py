@@ -38,6 +38,12 @@ _WHERE_AM_I = frozenset({"where am i", "where am i now", "what room is this",
 
 _GUIDE_STOP = frozenset({"stop guiding", "stop guiding me", "stop the guide", "stop directions"})
 
+_SEAT = re.compile(
+    r"^(?:(?:find|show|take|guide|lead|bring|walk)(?: me)?(?: to)?|is there|are there|i need|look for) "
+    r"(?:(?:a|an|the|any|some) )?(?:(?:empty|free) (?:seats?|chairs?)|seats?|(?:place|somewhere) to sit(?: down)?)"
+    r"(?: here| free| empty)?$"
+    r"|^where can i sit(?: down)?$|^i (?:need|want) to sit(?: down)?$")
+
 _VOICE = {
     "repeat": frozenset({"repeat", "repeat that", "say that again", "say it again", "again", "what did you say", "pardon"}),
     "slower": frozenset({"slower", "speak slower", "speak more slowly", "speak slowly", "slow down", "talk slower"}),
@@ -76,7 +82,7 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("where", re.compile(r"^where (?:is|are) " + _OBJ + "$")),
     ("where", re.compile(r"^where did i (?:leave|put) " + _OBJ + "$")),
     ("where", re.compile(r"^have you seen " + _OBJ + "$")),
-    ("where", re.compile(r"^(?:can you )?(?:help me )?(?:find|locate) " + _OBJ + "$")),
+    ("where", re.compile(r"^(?:can you )?(?:help me )?(?:find|locate) (?:me )?" + _OBJ + "$")),
 ]
 _TRAILING = re.compile(r"(?: please| for me| now)+$")
 _LEADING = re.compile(r"^(?:hey |okay |ok |so |please |can you |could you )+")
@@ -120,6 +126,8 @@ def classify(text: str) -> Intent:
     m = _FORGET_ALL.match(t) or _FORGET_ALL.match(bare)
     if m:
         return Intent("forget_yes" if m.group("yes") else "forget_all", m.group("x"))
+    if _SEAT.match(bare):
+        return Intent("seat")
     m = _DAY.match(bare)
     if m:
         return Intent("day", "1" if m.group("day") == "yesterday" else "0")

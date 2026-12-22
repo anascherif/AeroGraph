@@ -23,6 +23,7 @@ All notable changes are listed here. The format follows
 - "Forget today" and "forget everything", confirmed by voice.
 - Voice controls on the phone: repeat, slower, faster, and "teach me", a
   spoken lesson with every sound.
+- "Find me a seat": directions to one that looks empty.
 - `THIRD_PARTY_NOTICES.md`: what the AGPL detector asks of people who share
   or host AeroGraph, and the licence of every model.
 - CI runs on feature branches and starts both Docker images.

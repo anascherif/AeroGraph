@@ -1182,7 +1182,7 @@ A spoken command (multipart `audio`) or typed (`{"text": "..."}`). Response:
 `intent` is one of `around`, `changed`, `where`, `story`, `remember`,
 `forget`, `where_am_i`, `set_place`, `sonar_on`, `sonar_off`, `quieter`,
 `louder`, `help`, `okay`, `guide`, `guide_stop`, `read`, `read_all`, `spell`,
-`day`, `things`, `forget_all`, `forget_yes`,
+`seat`, `day`, `things`, `forget_all`, `forget_yes`,
 `repeat`, `slower`, `faster`, `tutorial` or `question`. `client_action` tells the phone what
 to do itself: `sonar_on`, `sonar_off`, `quieter`, `louder`,
 `repeat`, `slower`, `faster`, `tutorial` (all four with an empty `speech`), `read` (take a sharp photo, then `POST /v1/phone/read`),

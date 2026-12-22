@@ -109,3 +109,12 @@ def test_diary_and_forgetting_commands(text, kind, arg) -> None:
 ])
 def test_voice_controls(text, kind) -> None:
     assert classify(text).kind == kind
+
+
+@pytest.mark.parametrize("text,kind,arg", [
+    ("Find me a seat", "seat", ""), ("find an empty chair", "seat", ""), ("where can I sit?", "seat", ""),
+    ("is there a free seat", "seat", ""), ("take me to an empty seat", "seat", ""), ("I need to sit down", "seat", ""),
+    ("take me to the chair", "guide", "chair"), ("find the chair", "where", "chair"), ("find me my keys", "where", "keys"),
+])
+def test_finding_a_seat(text, kind, arg) -> None:
+    assert classify(text) == Intent(kind, arg)

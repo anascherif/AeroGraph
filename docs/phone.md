@@ -79,6 +79,7 @@ and "my" are fine.
 | "What changed?" | Everything different since the last visit here. |
 | "Where are my keys?" / "Have you seen the remote?" / "Help me find my wallet" | Where it is now, or when and where it was last seen, or "I may have seen something like that" from the pictures. |
 | "Take me to my cup" / "Guide me to the chair" / "Take me to it" | Directions until it is within reach (below). "Stop" ends them. |
+| "Find me a seat" / "Where can I sit?" | Directions to a chair, couch or bench that looks empty (nobody and no bag on it). Feel it before you sit. |
 | "Read this to me" / "What does this say?" | Reads print (below). Then "Read everything" or "Spell that". |
 | "When did I last see my mug?" / "Where do I usually keep my keys?" | Its story: last seen, and its usual place. |
 | "Remember this as my keys" | "Hold it in front of the camera." Hold it up, filling the middle of the view, until you hear it is remembered (about 5 seconds). From then on it is spotted on every walk. |

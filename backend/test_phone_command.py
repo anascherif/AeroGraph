@@ -427,3 +427,14 @@ def test_diary_and_things(env, monkeypatch) -> None:
 def test_voice_controls_are_done_by_the_phone(env, text, action) -> None:
     res = _say(env, text)
     assert (res["speech"], res["client_action"]) == ("", action)
+
+
+def test_find_me_a_seat(env, guide) -> None:
+    from backend.pipeline.guide import SEAT
+
+    body = _say(env, "find me a seat")
+    assert guide.targets == [SEAT]
+    assert body["speech"] == "I can't see an empty seat yet. Turn slowly, and I'll tell you when I see one."
+    guide._visible = True
+    assert _say(env, "find me a seat")["speech"] == (
+        "I see a seat that looks empty. Let's go. Walk slowly and keep using your cane.")
