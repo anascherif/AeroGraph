@@ -1181,13 +1181,22 @@ A spoken command (multipart `audio`) or typed (`{"text": "..."}`). Response:
 
 `intent` is one of `around`, `changed`, `where`, `story`, `remember`,
 `forget`, `where_am_i`, `set_place`, `sonar_on`, `sonar_off`, `quieter`,
-`louder`, `help`, `okay`, `guide`, `guide_stop` or `question`. `client_action` tells the phone what
+`louder`, `help`, `okay`, `guide`, `guide_stop`, `read`, `read_all`, `spell` or `question`. `client_action` tells the phone what
 to do itself: `sonar_on`, `sonar_off`, `quieter`, `louder`,
+`read` (take a sharp photo, then `POST /v1/phone/read`),
 `help_countdown` (5 s to cancel, then `POST /v1/safety/help`), `ask_place`,
 or `teach` (a spoken "remember this as my X": the phone asks for it to be
 held up, then sends the typed command, which takes the pictures). Only an
 utterance that is wholly a call for help ("help", "call for help", "I need
 help") is `help`; "help me find my keys" is a search.
+
+### `POST /v1/phone/read`
+
+Multipart `image` (JPEG or PNG, 8 MB at most) and `final` (`true` on the last
+try). Response: `{"done": false, "speech": "Move closer."}` when a better
+photo is needed, else `{"done": true, "speech": "It says: Fire exit."}`. With
+`final` it always answers with what it could read. The photo is not stored;
+the text stays in memory for "read everything" and "spell that".
 
 ### `POST /v1/safety/fall` and `POST /v1/safety/help`
 

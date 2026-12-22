@@ -48,6 +48,7 @@ The screen, in the order TalkBack reads it:
 |---|---|
 | **Ask** (half the screen) | Tap, speak, tap again. Every command below works here. |
 | **What is around me?** | One tap: what the camera sees now, closest first. |
+| **Read this to me** | One tap: reads a letter, box or sign. Tap again to stop. |
 | **Pause camera / Resume camera** | Stops the camera without closing the page. |
 | **Open the full dashboard** | For a sighted helper. |
 
@@ -78,6 +79,7 @@ and "my" are fine.
 | "What changed?" | Everything different since the last visit here. |
 | "Where are my keys?" / "Have you seen the remote?" / "Help me find my wallet" | Where it is now, or when and where it was last seen, or "I may have seen something like that" from the pictures. |
 | "Take me to my cup" / "Guide me to the chair" / "Take me to it" | Directions until it is within reach (below). "Stop" ends them. |
+| "Read this to me" / "What does this say?" | Reads print (below). Then "Read everything" or "Spell that". |
 | "When did I last see my mug?" / "Where do I usually keep my keys?" | Its story: last seen, and its usual place. |
 | "Remember this as my keys" | "Hold it in front of the camera." Hold it up, filling the middle of the view, until you hear it is remembered (about 5 seconds). From then on it is spotted on every walk. |
 | "Forget my keys" | Forgets a taught thing. |
@@ -111,6 +113,24 @@ Something is in the way. There is more room on your right."
 comes about once a second, so walk slowly. The camera can miss glass,
 mirrors, stairs, holes and low things. AeroGraph never says that a way is
 clear, and silence does not mean that it is.
+
+### Read this to me
+
+Hold the page or box flat in front of the camera. The phone takes a sharp
+photo; if the print isn't all in view you hear how to move ("The left side
+is cut off. Move the phone left.") and it tries again, up to six times.
+
+- **A letter:** who it is from, then the lines that ask something of you
+  (what to pay, by when). "Read everything" reads the rest.
+- **Medicine:** name, strength and expiry date exactly as printed, and
+  whether the date has passed. Anything it can't read well, or can't find,
+  it says so instead of guessing.
+- **Anything short:** all of it.
+
+**Never take medicine on its word alone.** It can misread a digit; check
+with a person or a pharmacist. It reads print, not handwriting, in English,
+French and other Latin alphabets, with the phone's English voice. The photo
+is read on the laptop and is not saved.
 
 ### Falls
 

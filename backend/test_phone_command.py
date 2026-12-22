@@ -305,3 +305,63 @@ def test_guiding_needs_the_camera(env, guide) -> None:
     env.walk.session_id = ""
     assert "Hold the phone up" in _say(env, "take me to my cup")["speech"]
     assert not guide.active
+
+
+@pytest.fixture()
+def pages(monkeypatch):
+    from backend.pipeline import reader
+
+    shown = []
+    monkeypatch.setattr(reader, "read_lines", lambda _frame: shown[-1])
+    monkeypatch.setattr(phone_commands, "_reading", None)
+    return shown
+
+
+def _photo(env, final=False):
+    import cv2
+
+    ok, jpg = cv2.imencode(".jpg", np.zeros((40, 60, 3), np.uint8))
+    assert ok
+    return env.client.post("/v1/phone/read", files={"image": ("p.jpg", jpg.tobytes(), "image/jpeg")},
+                           data={"final": "true" if final else "false"})
+
+
+def _line(text, x0=0.2, x1=0.8, y=0.3, score=0.99):
+    from backend.pipeline.reader import Line
+
+    return Line(text, score, (x0, y, x1, y + 0.05))
+
+
+def test_read_this_asks_the_phone_for_a_sharp_picture(env) -> None:
+    res = _say(env, "read this to me")
+    assert res["client_action"] == "read" and "in front of the camera" in res["speech"]
+
+
+def test_a_badly_framed_page_gets_a_hint_then_is_read(env, pages) -> None:
+    pages.append([_line("Fire exit", x0=0.0)])
+    assert _photo(env).json() == {"done": False, "speech": "The left side is cut off. Move the phone left."}
+    pages.append([_line("Fire exit")])
+    assert _photo(env).json() == {"done": True, "speech": "It says: Fire exit."}
+
+
+def test_the_last_try_reads_what_it_can_and_admits_it(env, pages) -> None:
+    pages.append([_line("Fire exit", x0=0.0)])
+    res = _photo(env, final=True).json()
+    assert res["done"] and res["speech"] == "I could only see part of it. It says: Fire exit."
+    pages.append([])
+    assert _photo(env, final=True).json() == {
+        "done": True, "speech": "I couldn't find any writing. Try more light, then ask me again."}
+
+
+def test_read_everything_and_spell_use_the_last_page(env, pages) -> None:
+    assert "haven't read anything" in _say(env, "read everything")["speech"]
+    assert "haven't read anything" in _say(env, "spell that")["speech"]
+    pages.append([_line("Exit 4B")])
+    _photo(env)
+    assert _say(env, "read everything")["speech"] == "Exit 4B."
+    assert _say(env, "spell that")["speech"] == "E, X, I, T, space, 4, B."
+
+
+def test_something_that_is_not_a_picture_is_refused(env, pages) -> None:
+    res = env.client.post("/v1/phone/read", files={"image": ("p.jpg", b"not a jpeg", "image/jpeg")})
+    assert res.status_code == 400

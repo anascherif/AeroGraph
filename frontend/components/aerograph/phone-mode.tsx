@@ -1,14 +1,15 @@
 "use client"
 
-import { Loader2, Mic, Pause, Play, Radar, Send } from "lucide-react"
+import { BookOpenText, Loader2, Mic, Pause, Play, Radar, Send, Square } from "lucide-react"
 import Link from "next/link"
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { AnnouncerProvider, useAnnounce } from "@/lib/aerograph/announcer"
-import { ApiError, phoneCommand, phoneCommandText, requestHelp } from "@/lib/aerograph/client"
+import { ApiError, phoneCommand, phoneCommandText, readPhoto, requestHelp } from "@/lib/aerograph/client"
 import { adoptLinkToken } from "@/lib/aerograph/config"
 import { installAudioUnlock, panFor, playBeacon, playEarcon, playSonarTick } from "@/lib/aerograph/earcons"
 import { HelpCountdown } from "@/lib/aerograph/help-countdown"
 import { routePhoneEvent, type SpokenPriority, vibrationFor } from "@/lib/aerograph/phone-events"
+import { inSentences, readPage } from "@/lib/aerograph/read-page"
 import { SafetyProvider, useSafety } from "@/lib/aerograph/safety-provider"
 import { SessionProvider } from "@/lib/aerograph/session-context"
 import { beaconTarget, pickSonarTarget, Sonar } from "@/lib/aerograph/sonar"
@@ -29,6 +30,9 @@ const SONAR_KEY = "aerograph:phone-sonar"
 const LOST_AFTER_MS = 3000
 // Time to hear "Hold it in front of the camera" and lift the thing up.
 const TEACH_DELAY_MS = 2500
+const UNREACHABLE = "I couldn't reach the laptop. Check that it is on the same Wi-Fi."
+
+const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 const CAMERA_TEXT: Record<PhoneCameraState, string> = {
   off: "Camera paused.",
@@ -152,7 +156,7 @@ function PhoneScreen() {
     (text: string, level: SpeechLevel) => {
       if (!text) return
       setLastSaid(text)
-      if (ttsAvailable()) speak(text, { level })
+      if (ttsAvailable()) for (const part of inSentences(text)) speak(part, { level })
       else announce(text, { assertive: level === "safety" || level === "hazard" })
     },
     [announce],
@@ -185,6 +189,37 @@ function PhoneScreen() {
 
   const camera = usePhoneCamera(!paused, onEvent)
   const running = !paused && camera.state === "streaming"
+  const { takePhoto } = camera
+
+  // Each reading gets a number; a newer number, or stopping, ends the older one.
+  const readId = useRef(0)
+  const [reading, setReading] = useState(false)
+  const stopReading = useCallback(() => {
+    readId.current++
+    setReading(false)
+  }, [])
+  const startReading = useCallback(async () => {
+    const id = ++readId.current
+    setReading(true)
+    try {
+      await pause(TEACH_DELAY_MS)
+      await readPage({
+        takePhoto: () => {
+          playEarcon("listening")
+          return takePhoto()
+        },
+        send: readPhoto,
+        say: (text) => say(text, "answer"),
+        wait: pause,
+        cancelled: () => readId.current !== id,
+      })
+    } catch (err) {
+      if (readId.current === id) say(err instanceof ApiError ? err.message : UNREACHABLE, "answer")
+    } finally {
+      if (readId.current === id) setReading(false)
+    }
+  }, [say, takePhoto])
+  useEffect(() => stopReading, [stopReading])
 
   // Ticks would be recorded along with the question.
   const mayTick = running && !voice.isRecording
@@ -288,6 +323,7 @@ function PhoneScreen() {
     async (res: CommandResult): Promise<void> => {
       if (res.intent === "okay") {
         cancelHelp()
+        stopReading()
         if (!res.speech) stopSpeaking("hazard")
       }
       say(res.speech, res.client_action === "help_countdown" ? "safety" : "answer")
@@ -303,17 +339,19 @@ function PhoneScreen() {
         case "help_countdown":
           return startHelp()
         case "teach": {
-          await new Promise((r) => setTimeout(r, TEACH_DELAY_MS))
+          await pause(TEACH_DELAY_MS)
           playEarcon("listening")
           const taught = await phoneCommandText(`remember this as my ${res.arg}`)
           playEarcon("done")
           return say(taught.speech, "answer")
         }
+        case "read":
+          return void startReading()
         default:
           return
       }
     },
-    [cancelHelp, say, setQuietMode, setSonarMode, startHelp],
+    [cancelHelp, say, setQuietMode, setSonarMode, startHelp, startReading, stopReading],
   )
 
   const { setAudioHandler } = voice
@@ -324,10 +362,23 @@ function PhoneScreen() {
 
   const wasRecording = useRef(false)
   useEffect(() => {
-    if (voice.isRecording && !wasRecording.current) playEarcon("listening")
+    if (voice.isRecording && !wasRecording.current) {
+      stopReading()
+      playEarcon("listening")
+    }
     if (!voice.isRecording && wasRecording.current) playEarcon("done")
     wasRecording.current = voice.isRecording
-  }, [voice.isRecording])
+  }, [voice.isRecording, stopReading])
+
+  function toggleReading() {
+    if (reading) {
+      stopReading()
+      stopSpeaking("answer")
+      return say("Stopped.", "answer")
+    }
+    say("Hold it flat in front of the camera.", "answer")
+    void startReading()
+  }
 
   async function aroundMe() {
     if (aroundBusy) return
@@ -336,7 +387,7 @@ function PhoneScreen() {
       await runResult(await phoneCommandText("what is around me"))
     } catch (err) {
       say(
-        err instanceof ApiError ? err.message : "I couldn't reach the laptop. Check that it is on the same Wi-Fi.",
+        err instanceof ApiError ? err.message : UNREACHABLE,
         "answer",
       )
     } finally {
@@ -347,6 +398,7 @@ function PhoneScreen() {
   function togglePause() {
     const next = !paused
     setPaused(next)
+    stopReading()
     buzz([60])
     say(next ? "Camera paused. Nothing is being sent." : "Camera on.", "answer")
   }
@@ -402,7 +454,7 @@ function PhoneScreen() {
       </button>
       <p id="ask-hint" className="-mt-2 text-base text-muted-foreground">
         {voice.voiceSupported
-          ? "Tap, speak, tap again. Try: where are my keys? Take me to my cup. What changed? Remember this as my wallet. Help."
+          ? "Tap, speak, tap again. Try: where are my keys? Take me to my cup. Read this to me. What changed? Remember this as my wallet. Help."
           : "The microphone needs the secure https address. Open the pairing link from the laptop."}
       </p>
 
@@ -420,6 +472,16 @@ function PhoneScreen() {
       >
         <Radar className="size-8" aria-hidden />
         What is around me?
+      </button>
+
+      <button
+        type="button"
+        onClick={toggleReading}
+        disabled={!running}
+        className="flex min-h-24 items-center justify-center gap-4 rounded-3xl border-2 border-border bg-card px-6 text-2xl font-bold outline-none focus-visible:ring-4 focus-visible:ring-ring disabled:opacity-60"
+      >
+        {reading ? <Square className="size-8" aria-hidden /> : <BookOpenText className="size-8" aria-hidden />}
+        {reading ? "Stop reading" : "Read this to me"}
       </button>
 
       <button

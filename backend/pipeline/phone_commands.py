@@ -11,7 +11,7 @@ import time
 from typing import Any, Callable, Optional
 
 from backend.config import VISUAL_SEARCH_MIN_SIM
-from backend.pipeline import phone_camera, registry
+from backend.pipeline import phone_camera, reader, registry
 from backend.pipeline import spatial_phrasing as sp
 from backend.pipeline.auto_walk import UNKNOWN_PLACE
 from backend.pipeline.guide import Target
@@ -42,6 +42,9 @@ _CLIENT_ONLY = {
 
 # What "it" means in "where is my cup?", "take me to it".
 _last_asked = ""
+
+# The last page read, for "read everything" and "spell that". Never stored.
+_reading: Optional[reader.Reading] = None
 
 _query_engine: Optional[QueryEngine] = None
 
@@ -234,6 +237,23 @@ def _stop_guide() -> Optional[str]:
     return "Okay, stopped." if guide is not None and guide.stop() else None
 
 
+def read_page(frame_bgr: Any, *, final: bool) -> dict[str, Any]:
+    """One photo of something to read: its text, or how to take a better one."""
+    global _reading
+    lines = reader.read_lines(frame_bgr)
+    hint = reader.framing(lines)
+    if hint and not final:
+        return {"done": False, "speech": hint}
+    if not lines:
+        return {"done": True, "speech": "I couldn't find any writing. Try more light, then ask me again."}
+    _reading = reader.summarise(lines)
+    return {"done": True, "speech": f"{'I could only see part of it. ' if hint else ''}{_reading.speech}"}
+
+
+def _spell(text: str) -> str:
+    return ", ".join("space" if c.isspace() else c.upper() for c in text) + "."
+
+
 HOLD_IT_UP = "Hold it in front of the camera."
 
 
@@ -246,6 +266,12 @@ def _speech(intent: Intent, text: str, now: float, spoken: bool = False) -> tupl
         return _CLIENT_ONLY[kind], kind
     if kind == "okay":
         return _okay(), None
+    if kind == "read":
+        return "Hold it flat in front of the camera.", "read"
+    if kind in ("read_all", "spell"):
+        if _reading is None:
+            return "I haven't read anything yet. Say, read this to me.", None
+        return (_reading.full if kind == "read_all" else _spell(_reading.spell)), None
     if kind == "guide_stop":
         return _stop_guide() or "I'm not guiding you anywhere right now.", None
     if kind == "remember":

@@ -33,6 +33,7 @@ Downloaded on first use; none is stored in this repository.
 | DINOv3 ViT-S/16 (Meta) | Telling objects apart | [DINOv3 License](https://ai.meta.com/resources/models-and-libraries/dinov3-license/), accepted by each user |
 | DINOv2-small (Meta) | The same, when DINOv3 is not available | Apache-2.0 |
 | Depth Anything V2 Small, indoor metric | Distance from one camera | Apache-2.0 (the Small models only; Base and Large are non-commercial) |
+| PP-OCRv6 small (PaddlePaddle), inside the `rapidocr` package | Reading print | Apache-2.0 |
 | Parakeet TDT 0.6B v3 (NVIDIA) | Offline speech-to-text | CC-BY-4.0 |
 
 ## Main libraries
@@ -40,7 +41,7 @@ Downloaded on first use; none is stored in this repository.
 | Library | Licence |
 |---|---|
 | PyTorch | BSD-3-Clause |
-| Transformers, ChromaDB | Apache-2.0 |
+| Transformers, ChromaDB, RapidOCR | Apache-2.0 |
 | OpenCLIP, onnx-asr, faster-whisper, FastAPI, Next.js | MIT |
 | python-telegram-bot | LGPL-3.0 |
 | pyttsx3 | MPL-2.0 |

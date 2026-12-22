@@ -264,7 +264,7 @@ export interface CommandResult {
   intent: string
   arg: string
   speech: string
-  client_action: "sonar_on" | "sonar_off" | "quieter" | "louder" | "help_countdown" | "ask_place" | "teach" | null
+  client_action: "sonar_on" | "sonar_off" | "quieter" | "louder" | "help_countdown" | "ask_place" | "teach" | "read" | null
 }
 
 /** Events attached to a frame by server-side frame observers. */

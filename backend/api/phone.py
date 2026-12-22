@@ -8,6 +8,7 @@ what changed, obstacle warnings. Closed with 4409 unless CAMERA_SOURCE=phone.
 
 POST /v1/phone/command (audio) and /v1/phone/command_text run one spoken
 command (pipeline.phone_commands) and return what to say and do.
+POST /v1/phone/read takes one sharp photo and returns the words on it.
 Auth is the router-level ``require_auth``.
 """
 
@@ -17,7 +18,9 @@ import asyncio
 import time
 from typing import Literal, Optional
 
-from fastapi import APIRouter, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+import cv2
+import numpy as np
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -28,6 +31,8 @@ from backend.security import read_upload_limited, websocket_subprotocol
 router = APIRouter(prefix="/v1", tags=["phone"])
 
 WS_NOT_PHONE_SOURCE = 4409
+MAX_PHOTO_BYTES = 8 * 1024 * 1024
+MAX_PHOTO_SIDE = 2400
 EVENT_POLL_S = 0.2
 
 
@@ -84,7 +89,7 @@ class CommandResponse(BaseModel):
     arg: str
     speech: str
     client_action: Optional[Literal["sonar_on", "sonar_off", "quieter", "louder",
-                                    "help_countdown", "ask_place", "teach"]] = None
+                                    "help_countdown", "ask_place", "teach", "read"]] = None
 
 
 @router.post("/phone/command_text", response_model=CommandResponse)
@@ -99,3 +104,25 @@ async def phone_command(audio: UploadFile = File(...)) -> dict:
         raise HTTPException(status_code=400, detail="Empty audio file.")
     text = await run_in_threadpool(_transcribe, data, audio.content_type or "audio/webm")
     return await run_in_threadpool(lambda: phone_commands.run_command(text, spoken=True))
+
+
+class ReadResponse(BaseModel):
+    done: bool
+    speech: str
+
+
+def _decode_photo(data: bytes) -> Optional[np.ndarray]:
+    photo = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if photo is None:
+        return None
+    scale = MAX_PHOTO_SIDE / max(photo.shape[:2])
+    return photo if scale >= 1 else cv2.resize(photo, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+
+
+@router.post("/phone/read", response_model=ReadResponse)
+async def phone_read(image: UploadFile = File(...), final: bool = Form(False)) -> dict:
+    data = await read_upload_limited(image, MAX_PHOTO_BYTES)
+    photo = await run_in_threadpool(_decode_photo, data) if data else None
+    if photo is None:
+        raise HTTPException(status_code=400, detail="That is not a picture.")
+    return await run_in_threadpool(lambda: phone_commands.read_page(photo, final=final))

@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { openSocket, useApiConfig, WS_AUTH_CLOSE_CODES } from "./config"
 import { parsePushMessage } from "./phone-events"
 import type { PhoneEvent } from "./types"
@@ -19,6 +19,8 @@ export type PhoneCameraState =
   | "reconnecting"
 
 const FRAME_WIDTH = 640
+const PHOTO_SIDE = 2000
+const PHOTO_TIMEOUT_MS = 4000
 const JPEG_QUALITY = 0.7
 const MAX_FPS = 6
 const RECONNECT_MS = 2000
@@ -35,6 +37,36 @@ export interface PhoneCamera {
   state: PhoneCameraState
   /** Frames the server accepted in the last second. */
   fps: number
+  /** One full-resolution photo for reading print, or null without a camera. */
+  takePhoto: () => Promise<Blob | null>
+}
+
+type StillCamera = { takePhoto: () => Promise<Blob> }
+
+/** A still has several times the video's detail; not every phone gives one. */
+async function stillOf(video: HTMLVideoElement): Promise<CanvasImageSource & { width: number; height: number }> {
+  const track = (video.srcObject as MediaStream | null)?.getVideoTracks()[0]
+  const Still = (window as unknown as { ImageCapture?: new (t: MediaStreamTrack) => StillCamera }).ImageCapture
+  if (track && Still) {
+    try {
+      const late = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("slow camera")), PHOTO_TIMEOUT_MS))
+      return await createImageBitmap(await Promise.race([new Still(track).takePhoto(), late]))
+    } catch {
+      // Falls through to the video picture.
+    }
+  }
+  return createImageBitmap(video)
+}
+
+async function photoFrom(video: HTMLVideoElement): Promise<Blob | null> {
+  if (!video.videoWidth) return null
+  const still = await stillOf(video)
+  const scale = Math.min(1, PHOTO_SIDE / Math.max(still.width, still.height))
+  const canvas = document.createElement("canvas")
+  canvas.width = Math.round(still.width * scale)
+  canvas.height = Math.round(still.height * scale)
+  canvas.getContext("2d")?.drawImage(still, 0, 0, canvas.width, canvas.height)
+  return new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.88))
 }
 
 /** ``onEvent`` gets what the server pushes back: walk, place, changes, warnings, nearby things. */
@@ -43,6 +75,8 @@ export function usePhoneCamera(enabled: boolean, onEvent?: (e: PhoneEvent) => vo
   const [fps, setFps] = useState(0)
   const { key } = useApiConfig()
   const sent = useRef<number[]>([])
+  const videoRef = useRef<HTMLVideoElement | null>(null)
+  const takePhoto = useCallback(async () => (videoRef.current ? photoFrom(videoRef.current) : null), [])
   const supported = useSyncExternalStore(noSubscribe, cameraApi, cameraApiOnServer)
   const onEventRef = useRef(onEvent)
   useEffect(() => {
@@ -153,6 +187,7 @@ export function usePhoneCamera(enabled: boolean, onEvent?: (e: PhoneEvent) => vo
         stream = media
         video.srcObject = media
         await video.play().catch(() => undefined)
+        videoRef.current = video
         void keepAwake()
         connect()
       })
@@ -168,6 +203,7 @@ export function usePhoneCamera(enabled: boolean, onEvent?: (e: PhoneEvent) => vo
 
     return () => {
       stopped = true
+      videoRef.current = null
       // The next walk starts from "starting".
       setState("starting")
       setFps(0)
@@ -182,7 +218,7 @@ export function usePhoneCamera(enabled: boolean, onEvent?: (e: PhoneEvent) => vo
     }
   }, [enabled, key])
 
-  if (!enabled) return { state: "off", fps: 0 }
-  if (!supported) return { state: "unsupported", fps: 0 }
-  return { state, fps }
+  if (!enabled) return { state: "off", fps: 0, takePhoto }
+  if (!supported) return { state: "unsupported", fps: 0, takePhoto }
+  return { state, fps, takePhoto }
 }

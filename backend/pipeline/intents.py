@@ -38,6 +38,14 @@ _WHERE_AM_I = frozenset({"where am i", "where am i now", "what room is this",
 
 _GUIDE_STOP = frozenset({"stop guiding", "stop guiding me", "stop the guide", "stop directions"})
 
+_READ_ALL = frozenset({"read everything", "read it all", "read all of it", "read the whole thing",
+                       "read the rest", "read it again", "read that again"})
+_READ = re.compile(
+    r"^(?:read (?:this|it|that)(?: to me)?"
+    r"|read (?:me )?(?:this|the|my) (?:\w+ )?(?:letter|mail|page|paper|label|box|bottle|packet|sign|menu|text|bill|book)"
+    r"|what (?:does (?:this|it|that) say|is written(?: here| on (?:this|it))?))$")
+_SPELL = re.compile(r"^spell (?:that|it|the name|this)$")
+
 _OBJ = r"(?:my |the |a |an |our )?(?P<x>.+)"
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("remember", re.compile(r"^remember (?:this|that|it) as " + _OBJ + "$")),
@@ -92,6 +100,12 @@ def classify(text: str) -> Intent:
         return Intent("guide_stop")
     if bare in _WHERE_AM_I:
         return Intent("where_am_i")
+    if bare in _READ_ALL:
+        return Intent("read_all")
+    if _READ.match(bare):
+        return Intent("read")
+    if _SPELL.match(bare):
+        return Intent("spell")
     if any(bare.startswith(p) for p in _QUIETER):
         return Intent("quieter")
     if any(bare.startswith(p) for p in _LOUDER):

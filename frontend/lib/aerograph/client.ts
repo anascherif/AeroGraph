@@ -313,6 +313,14 @@ export const phoneCommand = (audio: Blob) => {
 export const phoneCommandText = (text: string) =>
   request<CommandResult>("/v1/phone/command_text", { method: "POST", body: JSON.stringify({ text }) })
 
+/** One sharp photo of something to read; `final` asks for whatever can be read. */
+export const readPhoto = (photo: Blob, final: boolean) => {
+  const form = new FormData()
+  form.append("image", photo, "page.jpg")
+  form.append("final", String(final))
+  return request<{ done: boolean; speech: string }>("/v1/phone/read", { method: "POST", body: form })
+}
+
 export const getMemoryPlaces = () => request<{ places: MemoryPlace[] }>("/v1/memory/places")
 
 export const getMemoryObjects = (place: string) =>

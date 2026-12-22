@@ -73,3 +73,15 @@ def test_classify(text: str, kind: str, arg: str) -> None:
 
 def test_there_are_at_least_forty_cases() -> None:
     assert len(CASES) >= 40
+
+
+@pytest.mark.parametrize("text,kind", [
+    ("Read this to me", "read"), ("read this", "read"), ("Can you read it for me?", "read"),
+    ("What does this say?", "read"), ("read the letter", "read"), ("read my mail please", "read"),
+    ("read the medicine box", "read"), ("what's written here", "read"),
+    ("Read everything", "read_all"), ("read all of it", "read_all"), ("read it again", "read_all"),
+    ("spell that", "spell"), ("spell the name", "spell"),
+    ("where is my reading lamp", "where"), ("already", "question"),
+])
+def test_reading_commands(text, kind) -> None:
+    assert classify(text).kind == kind

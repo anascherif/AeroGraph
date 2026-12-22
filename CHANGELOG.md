@@ -15,6 +15,9 @@ All notable changes are listed here. The format follows
 - "Take me to my cup": spoken directions in steps, a beacon on the target's
   side, and a warning when something is in the way, from the single camera
   with Depth Anything V2 (`AEROGRAPH_DEPTH`, `AEROGRAPH_DEPTH_SCALE`).
+- "Read this to me": letters, medicine boxes and signs read aloud offline
+  (RapidOCR), with spoken help to frame the photo; it says when a dose or an
+  expiry date can't be read, and never guesses one.
 - `THIRD_PARTY_NOTICES.md`: what the AGPL detector asks of people who share
   or host AeroGraph, and the licence of every model.
 - CI runs on feature branches and starts both Docker images.
