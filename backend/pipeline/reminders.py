@@ -119,7 +119,7 @@ def yours(task: str) -> str:
     return " ".join(_YOURS.get(w, w) for w in task.split())
 
 
-def _clock(ts: float) -> str:
+def clock_text(ts: float) -> str:
     t = time.localtime(ts)
     minutes = f":{t.tm_min:02d}" if t.tm_min else ""
     return f"{t.tm_hour % 12 or 12}{minutes} {'PM' if t.tm_hour >= 12 else 'AM'}"
@@ -131,8 +131,8 @@ def when_text(r: Reminder, now: float, thing: str = "") -> str:
     if r.kind == "place":
         return f"When you go into the {r.value}"
     if r.daily:
-        return f"Every day at {_clock(r.due)}"
-    return f"{'At' if r.due < _day_at(now, 1, 0, 0) else 'Tomorrow at'} {_clock(r.due)}"
+        return f"Every day at {clock_text(r.due)}"
+    return f"{'At' if r.due < _day_at(now, 1, 0, 0) else 'Tomorrow at'} {clock_text(r.due)}"
 
 
 class Reminders:
@@ -172,7 +172,7 @@ class Reminders:
                     if now < r.due or not connected:
                         continue
                     late = now - r.due > LATE_S
-                    out.append(f"At {_clock(r.due)}, while I was off, I should have reminded you to {yours(r.task)}."
+                    out.append(f"At {clock_text(r.due)}, while I was off, I should have reminded you to {yours(r.task)}."
                                if late else asked)
                     self._after(r, now)
                 elif r.kind == "place":

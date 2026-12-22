@@ -382,6 +382,11 @@ def _speech(intent: Intent, text: str, now: float, spoken: bool = False) -> tupl
         return _forget_confirmed(arg, asked, now), None
     if kind == "day":
         return _day(int(arg), now), None
+    if kind == "time":
+        return f"It's {reminders.clock_text(now)}.", None
+    if kind == "date":
+        t = time.localtime(now)
+        return f"It's {time.strftime('%A, %B', t)} {t.tm_mday}.", None
     if kind == "remind":
         return _remind(arg, now), None
     if kind == "reminders":

@@ -1,6 +1,7 @@
 """POST /v1/phone/command(_text): what each spoken command does."""
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -475,3 +476,10 @@ def test_practice_help_is_its_own_action(env) -> None:
 def test_answer_length_is_kept_by_the_phone(env) -> None:
     assert _say(env, "shorter answers")["client_action"] == "shorter"
     assert _say(env, "longer answers")["client_action"] == "longer"
+
+
+def test_the_time_and_the_day(monkeypatch) -> None:
+    noon = time.mktime((2026, 12, 22, 14, 5, 0, 0, 0, -1))
+    monkeypatch.setattr(phone_commands, "clock", lambda: noon)
+    assert phone_commands.run_command("What time is it?")["speech"] == "It's 2:05 PM."
+    assert phone_commands.run_command("What day is it?")["speech"] == "It's Tuesday, December 22."

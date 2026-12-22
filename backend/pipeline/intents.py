@@ -13,22 +13,26 @@ from dataclasses import dataclass
 
 _CONTRACTIONS = {
     "what's": "what is", "where's": "where is", "i'm": "i am", "it's": "it is",
-    "that's": "that is", "who's": "who is", "there's": "there is",
+    "i've": "i have", "that's": "that is", "who's": "who is", "there's": "there is",
 }
 _HELP = frozenset({
     "help", "help me", "call for help", "i need help", "get help", "emergency",
     "please help", "help please", "help me please", "please help me",
 })
+# Being hurt, as the whole utterance: "I fell asleep" must not start an alert.
+_HURT = re.compile(r"^(?:(?:please )?help(?: me)? )?(?:i (?:have )?(?:fallen|fell)(?: (?:down|over))?(?: and i (?:cant|can not|cannot) get up)?"
+                   r"|i (?:have )?had a fall|i (?:cant|can not|cannot) get up|i am (?:hurt|injured|in (?:pain|danger|trouble))"
+                   r"|(?:please )?call (?:an ambulance|for an ambulance)|(?:somebody|someone|anybody) help(?: me)?)(?: please)?$")
 _OKAY = frozenset({
     "i am okay", "i am ok", "i am fine", "i am alright", "i am all right",
-    "stop", "cancel", "okay", "ok",
+    "stop", "cancel", "okay", "ok", "never mind", "nevermind",
 })
 _SONAR_ON = frozenset({"sonar on", "start sonar", "turn on sonar", "turn on the sonar",
                        "turn sonar on", "turn the sonar on", "sonar"})
 _SONAR_OFF = frozenset({"sonar off", "stop sonar", "stop the sonar", "turn off sonar",
                         "turn off the sonar", "turn sonar off", "turn the sonar off", "no sonar"})
 _QUIETER = ("be quiet", "quieter", "less talking", "talk less", "stop talking")
-_LOUDER = ("talk more",)
+_LOUDER = ("talk more", "you can talk", "talk again", "start talking")
 _CHANGED = ("what changed", "what has changed", "what is different", "anything new",
             "anything changed", "what is new", "has anything changed")
 _AROUND = ("what is around me", "what is around", "what do you see", "what can you see",
@@ -48,11 +52,16 @@ _VOICE = {
     "repeat": frozenset({"repeat", "repeat that", "say that again", "say it again", "again", "what did you say", "pardon"}),
     "slower": frozenset({"slower", "speak slower", "speak more slowly", "speak slowly", "slow down", "talk slower"}),
     "faster": frozenset({"faster", "speak faster", "talk faster", "speed up", "speak more quickly"}),
-    "shorter": frozenset({"shorter", "shorter answers", "short answers", "give me short answers", "less detail"}),
+    "shorter": frozenset({"shorter", "shorter answers", "short answers", "give me short answers", "less detail",
+                          "speak shorter", "be brief"}),
     "longer": frozenset({"longer", "longer answers", "full answers", "give me full answers"}),
-    "more": frozenset({"more", "more detail", "say more", "tell me more", "tell me the rest"}),
+    "more": frozenset({"more", "more detail", "say more", "tell me more", "tell me the rest",
+                       "give me more detail", "more details"}),
     "practice_help": frozenset({"practice help", "practise help", "practice calling for help",
                                 "practise calling for help"}),
+    "time": frozenset({"what time is it", "what is the time", "tell me the time"}),
+    "date": frozenset({"what day is it", "what day is it today", "what is the date", "what is the date today",
+                       "what is today", "what is todays date"}),
     "tutorial": frozenset({"teach me", "teach me how to use this", "tutorial", "start the tutorial", "how do i use this",
                            "how do i use you", "how does this work", "how do you work", "what can i say",
                            "what can i ask", "what can you do"}),
@@ -60,8 +69,9 @@ _VOICE = {
 
 _DAY = re.compile(r"^(?:what did i do|where (?:have i been|was i|did i go)|how was my day)(?: (?P<day>today|yesterday))?$")
 _THINGS = re.compile(r"^where (?:are|is) (?:all )?my (?:things|stuff|belongings)$")
-_LEFT_BEHIND = re.compile(r"^(?:did|have) i (?:leave|left|forget|forgotten) (?:anything|something)(?: behind)?$")
-_FORGET_ALL = re.compile(r"^(?P<yes>yes )?forget (?:about )?(?P<x>today|everything)(?: you know)?$")
+_LEFT_BEHIND = re.compile(r"^(?:did|have|am) i (?:leave|left|leaving|forget|forgotten|forgetting) (?:anything|something)"
+                          r"(?: behind)?$")
+_FORGET_ALL = re.compile(r"^(?P<yes>yes )?(?:forget|delete|erase) (?:about )?(?P<x>today|everything)(?: you know)?$")
 
 _REMIND = re.compile(r"^remind me (?:to |about )?(?P<x>.+)$")
 _WHEN_FIRST = re.compile(r"^(?P<when>(?:at|in|when|tomorrow|tonight|every|next time|the next time) .+?),? remind me "
@@ -83,8 +93,10 @@ _OBJ = r"(?:my |the |a |an |our )?(?P<x>.+)"
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("remember", re.compile(r"^remember (?:this|that|it) as " + _OBJ + "$")),
     ("remember", re.compile(r"^(?:this|that) is my (?P<x>.+)$")),
+    ("remember", re.compile(r"^these are my (?P<x>.+)$")),
     ("forget", re.compile(r"^forget (?:about )?" + _OBJ + "$")),
     ("guide", re.compile(r"^(?:take|guide|lead|bring|walk) me (?:over )?to " + _OBJ + "$")),
+    ("guide", re.compile(r"^i (?:want|need) to (?:go|get) to (?:my|the) (?P<x>.+)$")),
     ("guide", re.compile(r"^how do i get to " + _OBJ + "$")),
     ("guide", re.compile(r"^(?:take|guide|lead|bring|walk) me (?P<x>there)$")),
     ("story", re.compile(r"^when did i (?:last )?see " + _OBJ + "$")),
@@ -120,7 +132,7 @@ def _strip_fillers(t: str) -> str:
 
 def classify(text: str) -> Intent:
     t = normalise(text)
-    if t in _HELP:
+    if t in _HELP or _HURT.match(t):
         return Intent("help")
     if t in _OKAY:
         return Intent("okay")

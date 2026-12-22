@@ -101,6 +101,7 @@ and "my" are fine.
 | "Where are my things?" | Where each taught thing was last seen. |
 | "Did I leave anything behind?" | Your taught things last seen today in another room. |
 | "What did I do today?" / "Where was I yesterday?" | The rooms you were in, with times, while the camera was on. |
+| "What time is it?" / "What day is it?" | The time or the date. |
 | "Remind me to take my pills at 8 PM" / "...every day at 8 AM" / "...in 20 minutes" / "...when you see the kettle" / "...when I'm in the kitchen" | Reminds you then (below). "What are my reminders?" and "cancel my reminders" manage them. |
 | "Forget today" / "Forget everything" | Deletes it from the laptop, after you say "yes, forget today" or "yes, forget everything" (below). |
 | "Where am I?" | The room's name. |
@@ -111,7 +112,7 @@ and "my" are fine.
 | "Repeat" / "Say that again" | The last answer again. |
 | "Slower" / "Faster" | Changes the voice's speed, and remembers it. Warnings never go faster than 1.25 times. |
 | "Teach me" / "What can I say?" | A two-minute spoken lesson, with every sound. "Stop" ends it. |
-| "Help" / "I need help" | 5 seconds to cancel (tap anywhere or say "cancel"), then your emergency contacts are alerted. |
+| "Help" / "I need help" / "I've fallen" / "I'm in pain" | 5 seconds to cancel (tap anywhere or say "cancel"), then your emergency contacts are alerted. |
 | "Practice help" | The same countdown, but nobody is told. |
 | "I'm okay" | Answers "Are you okay?" after a fall. |
 | Anything else | Answered from memory, or by the language model when one is set. |

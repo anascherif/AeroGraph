@@ -23,6 +23,8 @@ All notable changes are listed here. The format follows
 - "Forget today" and "forget everything", confirmed by voice.
 - Voice controls on the phone: repeat, slower, faster, and "teach me", a
   spoken lesson with every sound.
+- "I've fallen", "I can't get up" and "I'm in pain" call for help, "what time is
+  it?" is answered, and more everyday wordings of the other commands work.
 - Safer pairing: the QR code works once, for ten minutes, each phone gets its own
   key, and `scripts/pair_phone.py` lists phones and cuts off a lost one.
 - Reminders by voice, for a time, a room or a thing ("remind me to take my

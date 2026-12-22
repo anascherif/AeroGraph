@@ -129,3 +129,29 @@ def test_finding_a_seat(text, kind, arg) -> None:
 ])
 def test_lengths_practice_and_left_behind(text, kind) -> None:
     assert classify(text).kind == kind
+
+
+@pytest.mark.parametrize("text", [
+    "I've fallen", "I have fallen down", "I fell", "I've fallen and I can't get up", "Help, I've fallen", "I can't get up",
+    "I'm hurt", "I'm in pain", "I'm in danger", "I'm in trouble", "Call an ambulance", "I had a fall", "Somebody help me",
+])
+def test_trouble_in_other_words_calls_for_help(text) -> None:
+    assert classify(text) == Intent("help")
+
+
+@pytest.mark.parametrize("text", ["Did I fall?", "What if I fall", "I fell asleep", "My keys have fallen", "I'm in the kitchen",
+                                  "Where is the ambulance", "I haven't fallen"])
+def test_talk_about_falling_is_not_a_call_for_help(text) -> None:
+    assert classify(text).kind != "help"
+
+
+@pytest.mark.parametrize("text,kind,arg", [
+    ("What time is it?", "time", ""), ("what's the time", "time", ""), ("tell me the time please", "time", ""),
+    ("What day is it today?", "date", ""), ("what's the date", "date", ""),
+    ("never mind", "okay", ""), ("you can talk again", "louder", ""), ("give me more detail", "more", ""),
+    ("speak shorter", "shorter", ""), ("am I forgetting anything", "left_behind", ""),
+    ("delete everything", "forget_all", "everything"), ("these are my keys", "remember", "keys"),
+    ("I want to go to the door", "guide", "door"), ("I need to get to my bed", "guide", "bed"),
+])
+def test_other_ways_of_saying_it(text, kind, arg) -> None:
+    assert classify(text) == Intent(kind, arg)
