@@ -47,11 +47,19 @@ class PersonalObjects:
         self._seen: set[str] = set()
         self._boxes: dict[str, tuple[list[float], float]] = {}
 
-    def teach(self, name: str, frames_rgb: list[np.ndarray]) -> int:
+    def teach(self, name: str, frames_rgb: list[np.ndarray],
+              boxes: Optional[list[list[float]]] = None) -> int:
+        """Learn it from ``boxes``, one for each picture, or from the middle of each."""
         name = normalise_name(name)
         if not name or not frames_rgb:
             return 0
-        vecs = self._encode([_centre_crop(f) for f in frames_rgb])
+        if boxes is None:
+            crops = [_centre_crop(f) for f in frames_rgb]
+        else:
+            crops = [f[max(0, int(y1)):int(y2), max(0, int(x1)):int(x2)]
+                     for f, (x1, y1, x2, y2) in zip(frames_rgb, boxes, strict=True)]
+            crops = [c for c in crops if min(c.shape[:2]) >= 8]
+        vecs = self._encode(crops) if crops else []
         if not vecs:
             return 0
         pid = self._store.personal_id(name, create=True)

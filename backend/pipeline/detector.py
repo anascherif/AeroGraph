@@ -10,6 +10,7 @@ graph and temporal diff stages.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -48,6 +49,7 @@ class Detector:
 
         self.model_path = model_path
         self.confidence = confidence
+        self._lock = threading.Lock()
         self._allowed_names = set(allowed_classes)
 
         t0 = time.perf_counter()
@@ -67,7 +69,7 @@ class Detector:
             len(self._allowed_ids),
         )
 
-    def detect(self, frame: np.ndarray) -> list[dict[str, Any]]:
+    def detect(self, frame: np.ndarray, confidence: float | None = None) -> list[dict[str, Any]]:
         """Run detection on a single BGR frame.
 
         Parameters
@@ -82,14 +84,16 @@ class Detector:
             ``class`` (str), ``bbox`` (``[x1, y1, x2, y2]`` as ints),
             ``centroid`` (``[cx, cy]`` as ints), ``confidence`` (float).
         """
-        results = self.model.predict(
-            source=frame,
-            conf=self.confidence,
-            iou=0.45,
-            device="cpu",
-            verbose=False,
-            imgsz=YOLO_IMGSZ,
-        )
+        # One predictor: the camera loop and a teaching request may both ask.
+        with self._lock:
+            results = self.model.predict(
+                source=frame,
+                conf=self.confidence if confidence is None else confidence,
+                iou=0.45,
+                device="cpu",
+                verbose=False,
+                imgsz=YOLO_IMGSZ,
+            )
         if not results:
             return []
 

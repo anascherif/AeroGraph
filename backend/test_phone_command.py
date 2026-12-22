@@ -229,7 +229,7 @@ def test_spoken_remember_asks_to_hold_it_up_before_teaching(env, monkeypatch) ->
     r = env.client.post("/v1/phone/command", files={"audio": ("a.webm", b"abc", "audio/webm")})
     body = r.json()
     assert (body["intent"], body["arg"], body["client_action"]) == ("remember", "keys", "teach")
-    assert body["speech"] == "Hold it in front of the camera."
+    assert body["speech"] == "Point the camera at your keys, about an arm's length away."
     assert env.personal.taught == []
 
 

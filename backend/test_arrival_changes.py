@@ -119,7 +119,7 @@ def _walk(tmp_path: Path, answers):
     return walk, link, calls
 
 
-def test_arrival_changes_are_said_once_eight_seconds_after_the_place_is_known(tmp_path: Path) -> None:
+def test_arrival_changes_are_said_once_in_each_room_eight_seconds_after_it_is_known(tmp_path: Path) -> None:
     walk, link, calls = _walk(tmp_path, ("Since yesterday: Your cup moved.", True))
     walk.set_place("bedroom")
     walk._place_known_at = 1.0
@@ -132,8 +132,8 @@ def test_arrival_changes_are_said_once_eight_seconds_after_the_place_is_known(tm
     walk.on_frame(30.0)
     walk.tick(30.0)
     changes = [e for e in link.drain() if e["type"] == "changes"]
-    assert changes == [{"type": "changes", "text": "Since yesterday: Your cup moved."}]
-    assert calls == [("bedroom", 3)]
+    assert changes == [{"type": "changes", "text": "Since yesterday: Your cup moved."}] * 2
+    assert calls == [("bedroom", 3), ("kitchen", 3)]
 
 
 def test_nothing_changed_on_arrival_says_nothing(tmp_path: Path) -> None:

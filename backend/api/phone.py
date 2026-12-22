@@ -35,7 +35,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from backend.api.query import MAX_AUDIO_BYTES, _transcribe
-from backend.pipeline import phone_camera, phone_commands, phone_link, registry
+from backend.pipeline import phone_camera, phone_commands, phone_link, registry, stt_engine, understand
 from backend.security import RateLimiter, client_key, read_upload_limited, websocket_subprotocol
 
 router = APIRouter(prefix="/v1", tags=["phone"])
@@ -123,8 +123,16 @@ async def phone_command(audio: UploadFile = File(...), brief: bool = Form(False)
     data = await read_upload_limited(audio, MAX_AUDIO_BYTES)
     if not data:
         raise HTTPException(status_code=400, detail="Empty audio file.")
-    text = await run_in_threadpool(_transcribe, data, audio.content_type or "audio/webm")
-    return await run_in_threadpool(lambda: phone_commands.run_command(text, spoken=True, brief=brief))
+    text = await run_in_threadpool(_hear, data, audio.content_type or "audio/webm")
+    return await run_in_threadpool(lambda: phone_commands.run_command(
+        text, spoken=True, brief=brief, audio=data, mime=audio.content_type or ""))
+
+
+def _hear(data: bytes, mime: str) -> str:
+    text = _transcribe(data, mime)
+    if understand.by_rules(text):
+        return text
+    return understand.better_heard(text, stt_engine.second_opinion(data, mime))
 
 
 class ReadResponse(BaseModel):

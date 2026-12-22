@@ -41,6 +41,8 @@ GROQ_LLM_MODEL: str = os.getenv("GROQ_LLM_MODEL", "openai/gpt-oss-120b")
 # Speech-to-text order. "auto": Handy's offline Parakeet V3 model, then Groq,
 # then faster-whisper ("Are you okay?" answers, which can be Arabic, try Groq
 # first). "groq": Groq first. "local": never send audio to the cloud.
+# Keeps recordings of the voice in data/speech/, to find out what went wrong.
+LOG_SPEECH: bool = os.getenv("AEROGRAPH_LOG_SPEECH", "0").strip().lower() in ("1", "true", "yes", "on")
 STT_ENGINE: str = os.getenv("AEROGRAPH_STT_ENGINE", "auto").strip().lower() or "auto"
 PARAKEET_MODEL: str = os.getenv("AEROGRAPH_PARAKEET_MODEL", "nemo-parakeet-tdt-0.6b-v3")
 
@@ -84,6 +86,12 @@ MEMORY_DB_PATH: Path = DATA_DIR / "memory.sqlite3"
 # must reach PLACE_MIN_SIM and beat the second by PLACE_MARGIN, else it asks.
 PLACE_MIN_SIM: float = float(os.getenv("AEROGRAPH_PLACE_MIN_SIM", "0.80"))
 PLACE_MARGIN: float = float(os.getenv("AEROGRAPH_PLACE_MARGIN", "0.03"))
+
+# With the phone as the camera: how long the same obstacle stays unannounced
+# unless it comes closer, and whether pictures alone may report a fall (the
+# phone's motion sensor does either way).
+PHONE_HAZARD_COOLDOWN_S: float = float(os.getenv("AEROGRAPH_PHONE_HAZARD_COOLDOWN_S", "30"))
+PHONE_CAMERA_FALLS: bool = os.getenv("AEROGRAPH_PHONE_CAMERA_FALLS", "0").strip().lower() in ("1", "true", "yes", "on")
 # CLIP similarity for spotting a taught object ("my keys") in a tile or box.
 PERSONAL_MATCH_SIM: float = float(os.getenv("AEROGRAPH_PERSONAL_MATCH_SIM", "0.80"))
 # CLIP text-to-image similarity for "I may have seen something like that";

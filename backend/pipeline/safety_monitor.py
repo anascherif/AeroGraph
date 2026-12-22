@@ -250,7 +250,10 @@ class SafetyMonitor:
         confirmation_s: float = SAFETY_CONFIRMATION_S,
         cooldown_s: float = SAFETY_COOLDOWN_S,
         server_speech: bool = True,
+        camera_falls: bool = True,
     ) -> None:
+        # camera_falls=False: falls come only from report_fall and request_help.
+        self._camera_falls = camera_falls
         self._store = store
         self._notifier_bus = notifier_bus
         self._tts_speak = tts_speak
@@ -390,6 +393,8 @@ class SafetyMonitor:
                 return
             self._compare_and_set({SafetyState.COOLDOWN}, SafetyState.MONITORING, "cooldown elapsed")
 
+        if not self._camera_falls:
+            return
         self._compute_signals(frame, ts)
         if self._state is SafetyState.MONITORING:
             self._tick_monitoring(ts)

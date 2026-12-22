@@ -45,6 +45,8 @@ from backend.config import (
     MEMORY_DB_PATH,
     MODELS_DIR,
     PERSONAL_MATCH_SIM,
+    PHONE_CAMERA_FALLS,
+    PHONE_HAZARD_COOLDOWN_S,
     PLACE_MARGIN,
     PLACE_MIN_SIM,
     RECORD_WALK,
@@ -113,6 +115,8 @@ def _init_detector() -> None:
             allowed_classes=DETECTION_CLASSES,
             confidence=DETECTION_CONFIDENCE,
         )
+        if phone_camera.phone_source_configured():
+            _add_tall_detector()
         runtime.yolo_loaded = True
         logger.info(
             "Detector ready in %.2fs (%d allowed classes)",
@@ -122,6 +126,16 @@ def _init_detector() -> None:
     except Exception:
         logger.exception("Failed to load YOLO detector; pipeline will be degraded.")
         runtime.yolo_loaded = False
+
+
+def _add_tall_detector() -> None:
+    try:
+        from backend.pipeline import tall_detector as tall
+
+        registry.detector = tall.ByShape(tall.TallDetector(tall.ensure_model(), DETECTION_CLASSES), registry.detector)
+        logger.info("Tall pictures get their own detector")
+    except Exception:
+        logger.warning("No detector for tall pictures; the usual one sees less in them.", exc_info=True)
 
 
 def _init_second_look() -> None:
@@ -284,6 +298,9 @@ def _init_safety() -> None:
             active_location=_active_location,
             active_session_id=_active_session_id,
             server_speech=_safety_server_speech(),
+            # A phone held still looks like a fall to a camera; it reports
+            # falls from its own motion sensor.
+            camera_falls=not phone_camera.phone_source_configured() or PHONE_CAMERA_FALLS,
         )
         runtime.safety_monitor_ready = True
         logger.info("Safety monitor ready (state=monitoring)")
@@ -302,7 +319,8 @@ def _attach_hazard_announcer(cam) -> Callable[[], None]:
     """
     from backend.pipeline.hazard_announcer import HazardAnnouncer
 
-    announcer = HazardAnnouncer()
+    announcer = HazardAnnouncer(
+        cooldown_s=PHONE_HAZARD_COOLDOWN_S if phone_camera.phone_source_configured() else 8.0)
 
     def observe(
         detections: list[dict], frame_shape: tuple[int, int], ts: float
@@ -456,7 +474,7 @@ def _guide_first(*, personal: bool) -> bool:
 
 def _start_personal_scanner(cam, interval_s: float = 1.0) -> Callable[[], None]:
     """Look for the person's taught things ("my keys") once a second while a
-    walk at a known place records; CLIP comes from visual search."""
+    walk records; CLIP comes from visual search."""
     from backend.pipeline.auto_walk import UNKNOWN_PLACE
 
     stop = threading.Event()
@@ -471,8 +489,10 @@ def _start_personal_scanner(cam, interval_s: float = 1.0) -> Callable[[], None]:
             registry.personal_objects = PersonalObjects(store, index.encode_crops, PERSONAL_MATCH_SIM)
         sid = cam.session_id
         place = sg.get_location_name(sid) if sid else ""
-        if not place or place == UNKNOWN_PLACE:
+        if not sid:
             return
+        if place == UNKNOWN_PLACE:
+            place = ""
         frame = cam.latest_frame()
         if frame is None:
             return

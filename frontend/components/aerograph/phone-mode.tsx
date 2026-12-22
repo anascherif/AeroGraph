@@ -34,8 +34,9 @@ const RATE_KEY = "aerograph:phone-speech-rate"
 const BRIEF_KEY = "aerograph:phone-brief"
 const GREETED_KEY = "aerograph:phone-greeted"
 const LOST_AFTER_MS = 3000
-// Time to hear "Hold it in front of the camera" and lift the thing up.
-const TEACH_DELAY_MS = 2500
+// Time to hear "Point the camera at your cup" and do it.
+const TEACH_DELAY_MS = 4000
+const READ_DELAY_MS = 2500
 const UNREACHABLE = "I couldn't reach the laptop. Check that it is on the same Wi-Fi."
 
 const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
@@ -255,7 +256,7 @@ function PhoneScreen() {
     const id = ++readId.current
     setReading(true)
     try {
-      await pause(TEACH_DELAY_MS)
+      await pause(READ_DELAY_MS)
       await readPage({
         takePhoto: () => {
           playEarcon("listening")
@@ -567,7 +568,7 @@ function PhoneScreen() {
       </button>
       <p id="ask-hint" className="-mt-2 text-base text-muted-foreground">
         {voice.voiceSupported
-          ? "Tap, speak, tap again. Try: where are my keys? Take me to my cup. Read this to me. Remember this as my wallet. Teach me. Help."
+          ? "Tap, speak, tap again. Speak normally. Try: this is my kitchen. This is my cup. Take me to my cup. Where are my keys? Read this to me. Teach me. Help."
           : "The microphone needs the secure https address. Open the pairing link from the laptop."}
       </p>
 

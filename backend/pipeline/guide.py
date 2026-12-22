@@ -402,7 +402,8 @@ class GuideWorker:
         if target.personal:
             found = self._personal_box(target.personal)
             fresh = found is not None and now - found[1] <= PERSONAL_MAX_AGE_S
-            return (list(found[0]) if fresh else None), shape, frame
+            if fresh or not target.classes:
+                return (list(found[0]) if fresh else None), shape, frame
         seen = free_seats(snap["detections"]) if target.must_be_free else snap["detections"]
         hits = [d for d in seen if d["class"] in target.classes]
         if not hits:

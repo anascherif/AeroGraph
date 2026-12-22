@@ -62,6 +62,8 @@ class AutoWalk:
         self._lock = threading.RLock()
         self._session_id = ""
         self._place = ""
+        self._place_how = ""
+        self._heading = ""
         self._pending_place = ""
         self._last_frame = 0.0
         self._started_at = 0.0
@@ -105,6 +107,7 @@ class AutoWalk:
         manifest = self._sg.start_session(place or UNKNOWN_PLACE)
         self._session_id = manifest["session_id"]
         self._place = place
+        self._place_how = "told" if place else ""
         self._started_at = ts
         self._place_frames = []
         self._last_place_frame = float("-inf")
@@ -113,8 +116,7 @@ class AutoWalk:
         self._arrival_done = False
         self._camera.start_recording(self._session_id)
         self._link.publish({"type": "walk", "state": "started", "session_id": self._session_id})
-        if place:
-            self._begin_memory()
+        self._begin_memory()
         logger.info("Walk started: %s", self._session_id)
 
     def tick(self, now: Optional[float] = None) -> None:
@@ -189,8 +191,8 @@ class AutoWalk:
 
     def _begin_memory(self) -> None:
         memory = self._memory()
-        if memory is not None and self._place and not memory.is_walking(self._session_id):
-            memory.begin_walk(self._session_id, self._place)
+        if memory is not None and not memory.is_walking(self._session_id):
+            memory.begin_walk(self._session_id, self._place or UNKNOWN_PLACE)
 
     def _end(self) -> None:
         sid = self._session_id
@@ -216,8 +218,11 @@ class AutoWalk:
             if not self._session_id:
                 self._pending_place = name
                 return
+            self._heading = ""
             if name == self._place:
                 return
+            if self._place and self._place_how == "told":
+                self._next_walk()
             self._place_settled = True
             self._place_frames = []
             self._sg.rename_session(self._session_id, name)
@@ -230,10 +235,34 @@ class AutoWalk:
             if memory is not None and memory.is_walking(self._session_id):
                 memory.end_walk(self._session_id)
             self._place = name
+            self._place_how = how
             if self._place_known_at is None:
                 self._place_known_at = self._last_frame
             self._begin_memory()
         self._link.publish({"type": "place", "name": name, "how": how})
+
+    def _next_walk(self) -> None:
+        """Another room: what was seen in the last one stays there."""
+        self._end()
+        self._start(self._last_frame)
+
+    def leave_for(self, room: str) -> None:
+        """On the way to ``room``: nowhere known until arrive() or set_place()."""
+        with self._lock:
+            if self._session_id and self._place:
+                self._next_walk()
+            # The pictures now are still of the old room.
+            self._place_settled = True
+            self._place_frames = []
+            self._heading = room
+
+    def arrive(self) -> str:
+        """The room that was being walked to, now the place; "" when none was."""
+        with self._lock:
+            room = self._heading
+        if room:
+            self.set_place(room)
+        return room
 
     def stop(self) -> None:
         with self._lock:

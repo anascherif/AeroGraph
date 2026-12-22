@@ -87,11 +87,16 @@ def _get_local_model():
     return _local_model
 
 
-def _transcribe_groq(audio_bytes: bytes, mime_type: str, language: Optional[str]) -> str:
+def _transcribe_groq(audio_bytes: bytes, mime_type: str, language: Optional[str], *,
+                     prompt: str = "", timeout: Optional[float] = None) -> str:
     client = _get_groq_client()
+    if timeout is not None:
+        client = client.with_options(timeout=timeout, max_retries=0)
     buf = io.BytesIO(audio_bytes)
     buf.name = audio_filename(mime_type)
     options = {"language": language} if language else {}  # omitted = auto-detect
+    if prompt:
+        options["prompt"] = prompt
     resp = client.audio.transcriptions.create(model=GROQ_STT_MODEL, file=buf, **options)
     return (resp.text or "").strip()
 
@@ -183,6 +188,29 @@ def _engines(language: Optional[str], mime_type: str) -> list[tuple[str, Callabl
     return order + [("faster-whisper", whisper)]
 
 
+def _other_alphabet(text: str) -> bool:
+    letters = [c for c in text if c.isalpha()]
+    return bool(letters) and all(ord(c) > 0x24F for c in letters)
+
+
+# What Whisper expects to hear. No call for help and no "forget": a hint can
+# turn up in the answer when the recording is only noise.
+_HINT = ("Someone tells their phone: This is my mouse. I'm in the kitchen. This is my bedroom. Take me to my cup. "
+         "Guide me to my keys. Where is my phone? What is around me? Read this to me. Remember this as my wallet.")
+
+
+def second_opinion(audio_bytes: bytes, mime_type: str) -> str:
+    """What Groq's Whisper hears in words that made no command; "" when it
+    can't be asked (offline, no key, or AEROGRAPH_STT_ENGINE=local)."""
+    if not GROQ_API_KEY or STT_ENGINE == "local":
+        return ""
+    try:
+        return _transcribe_groq(audio_bytes, mime_type, "en", prompt=_HINT, timeout=5.0)
+    except Exception as exc:
+        logger.info("No second opinion on the words: %s", redact_secrets(str(exc)))
+        return ""
+
+
 def transcribe_audio_bytes(
     audio_bytes: bytes,
     *,
@@ -201,6 +229,7 @@ def transcribe_audio_bytes(
         If no speech-to-text engine could run at all.
     """
     errors: list[str] = []
+    foreign = ""
     for name, make in _engines(language, mime_type):
         try:
             text = make(audio_bytes)()
@@ -210,7 +239,13 @@ def transcribe_audio_bytes(
                            name, redact_secrets(str(exc)))
             continue
         logger.debug("%s STT: %r", name, text)
+        # Parakeet guesses the language itself: an accented "stop" came out in Cyrillic.
+        if language == "en" and _other_alphabet(text):
+            foreign = foreign or text
+            continue
         return text
+    if foreign:
+        return foreign
     if not GROQ_API_KEY:
         errors.append("GROQ_API_KEY is not set")
     raise RuntimeError(f"Speech-to-text is unavailable ({'; '.join(errors)}).")

@@ -13,7 +13,7 @@ import time
 from typing import Optional
 
 from backend import config
-from backend.pipeline import registry
+from backend.pipeline import registry, speech_log
 from backend.pipeline.diary import day_start
 
 logger = logging.getLogger(__name__)
@@ -103,6 +103,11 @@ def forget_since(since: Optional[float]) -> int:
             except Exception:
                 logger.exception("Could not clear %s", type(what).__name__)
                 failed.append(type(what).__name__)
+        try:
+            speech_log.wipe()
+        except OSError:
+            logger.exception("Could not delete the kept recordings")
+            failed.append("speech")
         # The scanner makes a new one; this one still remembers names.
         registry.personal_objects = None
     if failed:

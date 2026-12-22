@@ -12,16 +12,26 @@ import time
 from typing import Any, Callable, Optional
 
 from backend.config import VISUAL_SEARCH_MIN_SIM
-from backend.pipeline import diary, phone_camera, reader, registry, reminders, retention
+from backend.pipeline import (
+    diary,
+    phone_camera,
+    reader,
+    registry,
+    reminders,
+    retention,
+    speech_log,
+    vocabulary,
+)
 from backend.pipeline import spatial_phrasing as sp
 from backend.pipeline.auto_walk import UNKNOWN_PLACE
 from backend.pipeline.guide import SEAT, Target
-from backend.pipeline.intents import Intent, classify, normalise
+from backend.pipeline.intents import Intent, normalise
 from backend.pipeline.object_memory import place_phrase
 from backend.pipeline.personal_objects import normalise_name
 from backend.pipeline.query_engine import QueryEngine, resolve_classes
 from backend.pipeline.safety_answers import CANCELLED_SPEECH
 from backend.pipeline.safety_monitor import SafetyState
+from backend.pipeline.understand import is_room, understand
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +63,14 @@ _CLIENT_ONLY = {
 
 # What "it" means in "where is my cup?", "take me to it".
 _last_asked = ""
+
+# The last words heard, for "what did you hear?".
+_heard = ""
+
+# A thing of a known kind it could not see when it was shown, until when asking
+# again means: learn it anyway.
+_not_seen: tuple[str, float] = ("", 0.0)
+TEACH_CONFIDENCE = 0.25
 
 # The last page read, for "read everything" and "spell that". Never stored.
 _reading: Optional[reader.Reading] = None
@@ -155,6 +173,11 @@ def _show_me(name: str) -> str:
             f"hold {_them(name)} up and say, remember this as my {name}.")
 
 
+def _room_not_thing(place: str) -> str:
+    here = f" You're {place_phrase(place)} now." if place else ""
+    return f"I can't lead you to another room yet, only to things in the room you're in.{here}"
+
+
 def _guide(arg: str, sid: str, place: str, now: float) -> str:
     guide = registry.guide
     if guide is None:
@@ -163,11 +186,13 @@ def _guide(arg: str, sid: str, place: str, now: float) -> str:
         arg = _last_asked
         if not arg:
             return "Take you to what? Say, for example, take me to my cup."
+    if is_room(arg):
+        return _room_not_thing(place)
     name = normalise_name(arg)
     personal = registry.personal_objects
     classes = resolve_classes(arg)
     if personal is not None and name in personal.names():
-        target = Target(name=f"your {name}", personal=name)
+        target = Target(name=f"your {name}", personal=name, classes=tuple(classes))
     elif classes:
         target = Target(name=sp.object_reference(classes[0]), classes=tuple(classes))
     else:
@@ -178,7 +203,7 @@ def _guide(arg: str, sid: str, place: str, now: float) -> str:
         return f"Okay, let's go to {target.name}. Walk slowly and keep using your cane."
     known = _personal_sentence(name, "I last saw", now) if target.personal else None
     memory = registry.object_memory
-    if not known and not target.personal:
+    if not known and target.classes:
         known = memory.last_seen_text(arg, now) if memory is not None else None
         known = known or _engine().find(arg, session_id=sid, location_name=place, include_past=True)
     known = known or f"I can't see {target.name} yet."
@@ -221,7 +246,21 @@ def _capture_frames() -> list:
     return [] if frame is None else [frame]
 
 
+def _boxes_of(name: str, frames: list) -> Optional[list]:
+    """Where the thing is in each picture; None when no detector knows its kind."""
+    classes = set(resolve_classes(name))
+    finder = registry.second_look if classes & vocabulary.active() else registry.detector
+    if not classes or finder is None:
+        return None
+    boxes: list = []
+    for frame in frames:
+        hits = [d for d in finder.detect(frame, confidence=TEACH_CONFIDENCE) if d["class"] in classes]
+        boxes.append(max(hits, key=lambda d: d["confidence"])["bbox"] if hits else None)
+    return boxes
+
+
 def _remember(arg: str) -> str:
+    global _not_seen
     personal = registry.personal_objects
     if personal is None:
         return NOT_READY
@@ -229,7 +268,21 @@ def _remember(arg: str) -> str:
     frames = _capture_frames()
     if not frames:
         return "I can't see anything. Is the camera on?"
-    if personal.teach(name, [f[:, :, ::-1].copy() for f in frames]) == 0:
+    rgb = [f[:, :, ::-1].copy() for f in frames]
+    boxes = _boxes_of(name, frames)
+    if boxes is None:
+        learned = personal.teach(name, rgb)
+    elif any(boxes):
+        seen = [(f, b) for f, b in zip(rgb, boxes, strict=True) if b]
+        learned = personal.teach(name, [f for f, _ in seen], boxes=[b for _, b in seen])
+    elif _not_seen[0] == name and clock() < _not_seen[1]:
+        learned = personal.teach(name, rgb)
+    else:
+        _not_seen = (name, clock() + CONFIRM_S)
+        return (f"I can't see your {name} in the picture. Hold the camera about an arm's length away, "
+                f"pointing at {_them(name)}, and say again: this is my {name}.")
+    _not_seen = ("", 0.0)
+    if learned == 0:
         return "I couldn't get a good look. Try again, holding it a little closer."
     return f"Got it. I'll remember your {name}."
 
@@ -340,6 +393,14 @@ def _set_place(arg: str, sid: str) -> str:
     return f"Okay, you're {place_phrase(arg)}."
 
 
+def _going(room: str) -> str:
+    walk = registry.auto_walk
+    if walk is None:
+        return NO_VIEW
+    walk.leave_for(room)
+    return f"When you get there, say: I'm {place_phrase(room)}."
+
+
 def _okay() -> str:
     monitor = registry.safety_monitor
     if monitor is not None and monitor.state is SafetyState.CONFIRMING and monitor.cancel_external():
@@ -369,7 +430,6 @@ def _spell(text: str) -> str:
     return ", ".join("space" if c.isspace() else c.upper() for c in text) + "."
 
 
-HOLD_IT_UP = "Hold it in front of the camera."
 
 
 def _speech(intent: Intent, text: str, now: float, spoken: bool = False) -> tuple[str, Optional[str]]:
@@ -410,10 +470,19 @@ def _speech(intent: Intent, text: str, now: float, spoken: bool = False) -> tupl
         return (_reading.full if kind == "read_all" else _spell(_reading.spell)), None
     if kind == "guide_stop":
         return _stop_guide() or "I'm not guiding you anywhere right now.", None
+    if kind == "heard":
+        return (f"I heard: {_heard}." if _heard else "I haven't heard anything yet."), None
+    if kind == "unclear":
+        return (f"I heard: {arg}. I didn't understand that. "
+                "Try, for example: this is my cup. Or: take me to my cup."), None
+    if kind == "remember" and not arg:
+        return "What is it? Say, for example: this is my cup.", None
     if kind == "remember":
-        # Said aloud, the object may not be in view yet: the phone asks for it
-        # to be held up, then sends the typed command that takes the pictures.
-        return (HOLD_IT_UP, "teach") if spoken else (_remember(arg), None)
+        # Said aloud, the object may not be in view yet: the phone gives time
+        # to show it, then sends the typed command that takes the pictures.
+        name = normalise_name(arg)
+        show = f"Point the camera at your {name}, about an arm's length away."
+        return (show, "teach") if spoken else (_remember(arg), None)
     if kind == "forget":
         return _forget(arg), None
     sid, place = _context()
@@ -425,6 +494,16 @@ def _speech(intent: Intent, text: str, now: float, spoken: bool = False) -> tupl
         return "I'm not sure yet. Where are you? Say, for example, I'm in the kitchen.", "ask_place"
     if kind == "set_place":
         return _set_place(arg, sid), None
+    if kind == "going":
+        return _going(arg), None
+    if kind == "arrived":
+        walk = registry.auto_walk
+        room = walk.arrive() if walk is not None else ""
+        if room:
+            return f"Okay, you're {place_phrase(room)}.", None
+        return "Where are you? Say, for example, I'm in the kitchen.", "ask_place"
+    if kind == "where" and is_room(arg):
+        return _room_not_thing(place), None
     if kind in ("where", "story"):
         _last_asked = arg
     if kind == "where":
@@ -461,16 +540,42 @@ def _in_brief(kind: str, speech: str) -> str:
     return short
 
 
-def run_command(text: str, *, spoken: bool = False, brief: bool = False) -> dict[str, Any]:
-    global _more
-    intent = classify(text)
-    if intent.kind == "more":
+def run_command(text: str, *, spoken: bool = False, brief: bool = False,
+                audio: bytes = b"", mime: str = "") -> dict[str, Any]:
+    global _more, _heard
+    steps = understand(text)
+    first = steps[0]
+    if first.kind != "heard":
+        _heard = text.strip().rstrip(".")
+    if first.kind == "more":
         speech, action = _more or "That was all of it.", None
         _more = ""
     else:
-        speech, action = _speech(intent, text, clock(), spoken)
+        speech, action, first = _run(steps, text, spoken)
         _more = ""
-        if brief:
-            speech = _in_brief(intent.kind, speech)
-    return {"transcription": text, "intent": intent.kind, "arg": intent.arg,
+        if brief and len(steps) == 1:
+            speech = _in_brief(first.kind, speech)
+    if spoken:
+        speech_log.keep(text, [f"{s.kind} {s.arg}".strip() for s in steps], speech, audio, mime)
+    return {"transcription": text, "intent": first.kind, "arg": first.arg,
             "speech": speech, "client_action": action}
+
+
+def _run(steps: list[Intent], text: str, spoken: bool) -> tuple[str, Optional[str], Intent]:
+    """Every step in order. The phone does one thing at a time, so whatever
+    comes after the first step it must act on is asked for again."""
+    said: list[str] = []
+    action, main, later = None, steps[0], []
+    for step in steps:
+        if action is not None:
+            later.append(step)
+            continue
+        speech, action = _speech(step, text if len(steps) == 1 else f"{step.kind} {step.arg}", clock(), spoken)
+        if speech:
+            said.append(speech)
+        if action is not None:
+            main = step
+    if later:
+        what = f"about your {later[0].arg}" if later[0].kind == "remember" else "the rest"
+        said.append(f"After that, tell me {what} again.")
+    return " ".join(said), action, main

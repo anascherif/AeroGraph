@@ -65,6 +65,7 @@ class _Track:
     announced: bool = False
     announced_rank: int = len(sp.DISTANCE_BANDS)  # band rank last spoken
     last_announced_at: float = float("-inf")
+    last_rank: int = len(sp.DISTANCE_BANDS)  # kept when it leaves the view
 
 
 class HazardAnnouncer:
@@ -127,7 +128,7 @@ class HazardAnnouncer:
                 # Still in view: speak again only if it came closer.
                 if rank >= track.announced_rank:
                     continue
-            elif now - track.last_announced_at < self.cooldown_s:
+            elif now - track.last_announced_at < self.cooldown_s and rank >= track.last_rank:
                 continue
 
             priority = self._priority(cls, pos)
@@ -149,7 +150,7 @@ class HazardAnnouncer:
         _, rank, cls, event = candidates[0]
         track = self._tracks[cls]
         track.announced = True
-        track.announced_rank = rank
+        track.announced_rank = track.last_rank = rank
         track.last_announced_at = now
         self._last_spoken_at = now
         return [event]

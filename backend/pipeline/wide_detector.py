@@ -117,6 +117,10 @@ class SecondLook:
         self._history: collections.deque[frozenset[str]] = collections.deque(maxlen=HISTORY)
         self._latest: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 
+    def detect(self, frame: np.ndarray, confidence: float | None = None) -> list[dict[str, Any]]:
+        """This one picture, now. Each kind keeps its own measured threshold."""
+        return self._detect(frame)
+
     def look(self, frame: np.ndarray, ts: float, core: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """What it is sure of now, without the things ``core`` already names."""
         self._maybe_start(frame, ts)

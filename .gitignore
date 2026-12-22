@@ -83,4 +83,5 @@ node_modules/
 data/tls/
 data/phone-token.txt
 data/devices.json
+data/speech/
 frontend/out/

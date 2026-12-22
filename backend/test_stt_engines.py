@@ -131,3 +131,30 @@ def test_a_tap_too_short_to_hold_sound_is_silence(monkeypatch, kept) -> None:
     monkeypatch.setattr(stt_engine, "parakeet_installed", lambda: True)
     monkeypatch.setattr(stt_engine, "_transcribe_local", must_not_run)
     assert stt_engine.transcribe_audio_bytes(_webm_bytes()[:kept]) == ""
+
+
+def test_another_alphabet_is_a_mishearing_when_english_is_spoken(engines) -> None:
+    calls, outcomes = engines
+    outcomes["parakeet"] = "Стоп."
+    assert stt_engine.transcribe_audio_bytes(b"audio", language="en") == "groq text"
+    assert calls == ["parakeet", "groq"]
+
+
+def test_another_alphabet_is_kept_when_nothing_else_answers(engines) -> None:
+    _, outcomes = engines
+    outcomes.update(parakeet="Стоп.", groq=RuntimeError("offline"), whisper=RuntimeError("missing"))
+    assert stt_engine.transcribe_audio_bytes(b"audio", language="en") == "Стоп."
+
+
+def test_the_second_opinion_is_groq_with_a_hint_and_never_fails(engines, monkeypatch) -> None:
+    seen = []
+    monkeypatch.setattr(stt_engine, "_transcribe_groq", lambda *a, **k: seen.append(k) or "take me to my cup")
+    assert stt_engine.second_opinion(b"audio", "audio/webm") == "take me to my cup" and seen[0]["prompt"]
+    monkeypatch.setattr(stt_engine, "STT_ENGINE", "local")
+    assert stt_engine.second_opinion(b"audio", "audio/webm") == "" and len(seen) == 1
+    monkeypatch.setattr(stt_engine, "STT_ENGINE", "auto")
+
+    def broken(*_a, **_k):
+        raise RuntimeError("no internet")
+    monkeypatch.setattr(stt_engine, "_transcribe_groq", broken)
+    assert stt_engine.second_opinion(b"audio", "audio/webm") == ""

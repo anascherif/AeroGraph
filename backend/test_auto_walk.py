@@ -72,7 +72,8 @@ def test_idle_two_minutes_ends_walk(tmp_path: Path) -> None:
     assert sg.active_session_ids() == [sid]
     walk.tick(121.0)
     assert sg.active_session_ids() == [] and cam.stopped == [sid]
-    assert memory.ended == [sid] and walk.session_id == ""
+    # Once when the room became known, once when the walk ended.
+    assert memory.ended == [sid, sid] and walk.session_id == ""
     assert _types(link.drain()) == [("walk", "ended")]
 
 
@@ -99,9 +100,10 @@ def test_set_place_renames_and_seeds_memory(tmp_path: Path) -> None:
     assert memory.walks == {walk.session_id: "kitchen"} and walk.place == "kitchen"
     assert link.drain() == [{"type": "place", "name": "kitchen", "how": "told"}]
 
+    in_the_kitchen = walk.session_id
     walk.set_place("bedroom")
-    assert memory.ended == [walk.session_id]
-    assert memory.walks == {walk.session_id: "bedroom"}
+    assert memory.ended[:2] == [in_the_kitchen, in_the_kitchen]
+    assert memory.walks == {walk.session_id: "bedroom"} and walk.session_id != in_the_kitchen
 
 
 def test_memory_loaded_later_starts_the_walk_on_the_next_tick(tmp_path: Path) -> None:

@@ -99,7 +99,9 @@ def _client_for(provider: _Provider) -> OpenAI:
         return client
 
 
-def _messages(user_message: str, context: str) -> list[dict[str, str]]:
+def _messages(user_message: str, context: str, system: str) -> list[dict[str, str]]:
+    if system:
+        return [{"role": "system", "content": system}, {"role": "user", "content": user_message}]
     parts: list[str] = []
     if context:
         parts.append(f"--- Spatial Memory Context ---\n{context}")
@@ -111,10 +113,13 @@ def _messages(user_message: str, context: str) -> list[dict[str, str]]:
 
 
 def _ask_one(provider: _Provider, user_message: str, context: str, model: str,
-             max_tokens: int, temperature: float) -> str:
-    resp = _client_for(provider).chat.completions.create(
+             max_tokens: int, temperature: float, system: str, timeout: float | None) -> str:
+    client = _client_for(provider)
+    if timeout is not None:
+        client = client.with_options(timeout=timeout, max_retries=0)
+    resp = client.chat.completions.create(
         model=model or provider.model,
-        messages=_messages(user_message, context),
+        messages=_messages(user_message, context, system),
         # Reasoning models spend part of the budget thinking.
         max_tokens=max(max_tokens, 1024) if provider.extra else max_tokens,
         temperature=temperature,
@@ -139,10 +144,13 @@ def ask(
     model: str = "",
     max_tokens: int = 256,
     temperature: float = 0.3,
+    system: str = "",
+    timeout: float | None = None,
 ) -> str:
     """Send a single-turn query and return the full response text.
 
-    ``model`` overrides the provider's configured model.
+    ``model`` overrides the provider's configured model. ``system`` replaces the
+    assistant's instructions; ``timeout`` also turns retries off.
 
     Raises
     ------
@@ -158,7 +166,7 @@ def ask(
     last_error: Exception | None = None
     for provider in providers:
         try:
-            return _ask_one(provider, user_message, context, model, max_tokens, temperature)
+            return _ask_one(provider, user_message, context, model, max_tokens, temperature, system, timeout)
         except Exception as exc:
             last_error = exc
             status = getattr(exc, "status_code", None)
