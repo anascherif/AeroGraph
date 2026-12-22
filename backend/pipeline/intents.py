@@ -38,6 +38,11 @@ _WHERE_AM_I = frozenset({"where am i", "where am i now", "what room is this",
 
 _GUIDE_STOP = frozenset({"stop guiding", "stop guiding me", "stop the guide", "stop directions"})
 
+_DAY = re.compile(r"^(?:what did i do|where (?:have i been|was i|did i go)|how was my day)(?: (?P<day>today|yesterday))?$")
+_THINGS = re.compile(r"^(?:where (?:are|is) (?:all )?my (?:things|stuff|belongings)"
+                     r"|(?:did|have) i (?:leave|left|forget|forgotten) (?:anything|something)(?: behind)?)$")
+_FORGET_ALL = re.compile(r"^(?P<yes>yes )?forget (?:about )?(?P<x>today|everything)(?: you know)?$")
+
 _READ_ALL = frozenset({"read everything", "read it all", "read all of it", "read the whole thing",
                        "read the rest", "read it again", "read that again"})
 _READ = re.compile(
@@ -100,6 +105,14 @@ def classify(text: str) -> Intent:
         return Intent("guide_stop")
     if bare in _WHERE_AM_I:
         return Intent("where_am_i")
+    m = _FORGET_ALL.match(t) or _FORGET_ALL.match(bare)
+    if m:
+        return Intent("forget_yes" if m.group("yes") else "forget_all", m.group("x"))
+    m = _DAY.match(bare)
+    if m:
+        return Intent("day", "1" if m.group("day") == "yesterday" else "0")
+    if _THINGS.match(bare):
+        return Intent("things")
     if bare in _READ_ALL:
         return Intent("read_all")
     if _READ.match(bare):

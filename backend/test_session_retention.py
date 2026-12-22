@@ -3,9 +3,11 @@ keyframe embeddings, the HTTP route and the retention job."""
 
 from __future__ import annotations
 
+import threading
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -168,6 +170,7 @@ def test_keyframe_index_deletes_only_that_sessions_embeddings() -> None:
         collection.add(ids=[f"kf_{i}"], embeddings=[[1.0, 0.0, float(i)]],
                        metadatas=[{"session_id": sid}])
     index = KeyframeIndex.__new__(KeyframeIndex)
+    index._deleted_sessions, index._delete_lock = set(), threading.Lock()
     index._collection = collection
 
     assert index.delete_session("session_a") == 2
@@ -249,3 +252,122 @@ def test_a_session_file_being_read_is_deleted_a_moment_later(tmp_path, monkeypat
     monkeypatch.setattr(Path, "unlink", unlink)
     assert graph.delete_session(sid) is True
     assert not (tmp_path / f"{sid}.json").exists()
+
+
+@pytest.fixture()
+def home(tmp_path, monkeypatch):
+    """A graph, a memory and a walk going on, as on the phone."""
+    import types
+
+    from backend import config
+    from backend.pipeline.auto_walk import AutoWalk
+    from backend.pipeline.memory_store import MemoryStore
+
+    class Index:
+        def __init__(self):
+            self.deleted = []
+
+        def delete_session(self, sid):
+            self.deleted.append(sid)
+            return 1
+
+        def clear(self):
+            pass
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    sg = SpatialGraph(sessions_dir=tmp_path / "sessions")
+    store, index = MemoryStore(tmp_path / "memory.sqlite3"), Index()
+    cam = types.SimpleNamespace(start_recording=lambda _s: True, stop_recording=lambda *_a, **_k: None)
+    link = types.SimpleNamespace(publish=lambda _e: None)
+    walk = AutoWalk(sg, cam, lambda: None, link)
+    for name, value in (("spatial_graph", sg), ("memory_store", store), ("keyframe_index", index),
+                        ("auto_walk", walk), ("camera_stream", cam), ("personal_objects", object())):
+        monkeypatch.setattr(registry, name, value)
+
+    def see(sid, ts):
+        oid = store.add_object("kitchen", "cup", "cup", "m", ts)
+        store.add_sighting(oid, sid, ts, "left", "near", [])
+        store.add_personal_sighting(store.personal_id("keys", create=True), sid, "kitchen", ts, "left", "near")
+
+    return types.SimpleNamespace(sg=sg, store=store, index=index, walk=walk, see=see, dir=tmp_path)
+
+
+def test_forget_today_includes_the_walk_going_on_and_keeps_older_ones(home) -> None:
+    old = _stopped(home.sg)
+    _age(home.sg, old, 3)
+    home.see(old, time.time() - 3 * DAY)
+    home.walk.on_frame(time.time())
+    now_sid = home.walk.session_id
+    home.see(now_sid, time.time())
+
+    assert retention.forget_since(retention.day_start(time.time())) == 1
+
+    assert [s["session_id"] for s in home.sg.list_sessions()] == [old]
+    assert home.index.deleted == [now_sid]
+    assert home.walk.session_id == ""
+    assert home.store.personal_names() == ["keys"]
+    assert home.store.last_personal_sighting("keys").session_id == old
+
+
+def test_forget_everything_leaves_no_trace(home) -> None:
+    old = _stopped(home.sg)
+    _age(home.sg, old, 3)
+    home.see(old, 1.0)
+    home.store.personal_id("wallet", create=True)
+    assert retention.forget_since(None) == 1
+    assert home.sg.list_sessions() == [] and home.store.places() == [] and home.store.personal_names() == []
+    assert registry.personal_objects is None
+
+
+def test_what_a_model_was_still_working_on_does_not_come_back(home) -> None:
+    sid = _stopped(home.sg)
+    home.see(sid, 1.0)
+    retention.delete_session_data(sid)
+    late = home.store.add_object("kitchen", "cup", "cup", "m", 2.0)
+    home.store.add_sighting(late, sid, 2.0, "left", "near", [])
+    home.store.add_personal_sighting(home.store.personal_id("keys"), sid, "kitchen", 2.0, "left", "near")
+    assert home.store.sightings(late) == [] and home.store.last_personal_sighting("keys") is None
+
+
+def test_deleting_a_walk_deletes_its_video(home) -> None:
+    sid = _stopped(home.sg)
+    video = home.dir / "recordings" / f"{sid}.mp4"
+    video.parent.mkdir()
+    video.write_bytes(b"home")
+    retention.delete_session_data(sid)
+    assert not video.exists()
+
+
+def test_forgetting_says_so_when_part_of_it_failed(home, monkeypatch) -> None:
+    _stopped(home.sg)
+
+    def broken(_sid):
+        raise RuntimeError("index is locked")
+
+    monkeypatch.setattr(home.index, "delete_session", broken)
+    with pytest.raises(retention.NotAllForgotten):
+        retention.forget_since(None)
+
+
+def test_deleted_rows_are_overwritten_on_disk(home) -> None:
+    home.store.personal_id("my-secret-diary", create=True)
+    retention.forget_since(None)
+    raw = b"".join(p.read_bytes() for p in home.dir.glob("memory.sqlite3*"))
+    assert b"my-secret-diary" not in raw
+
+
+def test_a_picture_still_encoding_does_not_come_back(tmp_path) -> None:
+    chromadb = pytest.importorskip("chromadb")
+    from backend.pipeline.keyframe_index import KeyframeIndex
+
+    index = KeyframeIndex.__new__(KeyframeIndex)
+    index._deleted_sessions, index._delete_lock = set(), threading.Lock()
+    index._collection = chromadb.EphemeralClient().get_or_create_collection(f"late_{time.time_ns()}")
+    index.encode_image = lambda _frame: np.ones(4, dtype=np.float32)
+    index.add_keyframe(None, session_id="s1", timestamp=1.0)
+    index.delete_session("s1")
+    index.add_keyframe(None, session_id="s1", timestamp=2.0)
+    assert index._collection.count() == 0
+    index.add_keyframe(None, session_id="s2", timestamp=3.0)
+    index.clear()
+    assert index._collection.count() == 0

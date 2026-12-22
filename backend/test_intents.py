@@ -85,3 +85,16 @@ def test_there_are_at_least_forty_cases() -> None:
 ])
 def test_reading_commands(text, kind) -> None:
     assert classify(text).kind == kind
+
+
+@pytest.mark.parametrize("text,kind,arg", [
+    ("What did I do today?", "day", "0"), ("where have I been today", "day", "0"),
+    ("what did I do yesterday", "day", "1"), ("where was I yesterday", "day", "1"),
+    ("Where are my things?", "things", ""), ("did I leave anything behind", "things", ""),
+    ("forget today", "forget_all", "today"), ("Forget everything.", "forget_all", "everything"),
+    ("forget everything you know", "forget_all", "everything"),
+    ("Yes, forget everything", "forget_yes", "everything"), ("yes forget today", "forget_yes", "today"),
+    ("forget my keys", "forget", "keys"), ("where are my keys", "where", "keys"),
+])
+def test_diary_and_forgetting_commands(text, kind, arg) -> None:
+    assert classify(text) == Intent(kind, arg)

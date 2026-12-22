@@ -122,9 +122,13 @@ class MemoryStore:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
+        # A model may still be working on a walk while it is deleted.
+        self._deleted_sessions: set[str] = set()
         self._db = sqlite3.connect(str(path), check_same_thread=False)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA foreign_keys=ON")
+        # Forgotten means overwritten, not only unlinked.
+        self._db.execute("PRAGMA secure_delete=ON")
         self._db.executescript(_SCHEMA)
         self._db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         self._db.commit()
@@ -189,6 +193,8 @@ class MemoryStore:
     def add_sighting(self, object_id: int, session_id: str, ts: float, side: str,
                      distance: str, anchors: list[str]) -> None:
         with self._lock:
+            if session_id in self._deleted_sessions:
+                return
             self._db.execute(
                 "INSERT INTO sightings (object_id, session_id, ts, side, distance, anchors)"
                 " VALUES (?,?,?,?,?,?)",
@@ -260,11 +266,24 @@ class MemoryStore:
 
     def add_personal_sighting(self, personal_id: int, session_id: str, place: str, ts: float,
                               side: str, distance: str) -> None:
-        self._write(
-            "INSERT INTO personal_sightings (personal_id, session_id, place, ts, side, distance)"
-            " VALUES (?,?,?,?,?,?)",
-            (personal_id, session_id, place, ts, side, distance),
+        with self._lock:
+            if session_id in self._deleted_sessions:
+                return
+            self._db.execute(
+                "INSERT INTO personal_sightings (personal_id, session_id, place, ts, side, distance)"
+                " VALUES (?,?,?,?,?,?)",
+                (personal_id, session_id, place, ts, side, distance),
+            )
+            self._db.commit()
+
+    def personal_sightings_between(self, start: float, end: float) -> list[PersonalSighting]:
+        rows = self._read(
+            "SELECT p.name, s.session_id, s.place, s.ts, s.side, s.distance"
+            " FROM personal_sightings s JOIN personal p ON p.id = s.personal_id"
+            " WHERE s.ts>=? AND s.ts<? ORDER BY s.ts",
+            (start, end),
         )
+        return [PersonalSighting(*r) for r in rows]
 
     def last_personal_sighting(self, name: str) -> Optional[PersonalSighting]:
         rows = self._read(
@@ -278,8 +297,17 @@ class MemoryStore:
     def delete_personal(self, name: str) -> bool:
         return self._write("DELETE FROM personal WHERE name=?", (name,)).rowcount > 0
 
+    def wipe(self) -> None:
+        with self._lock:
+            # The tables below these go with them (ON DELETE CASCADE).
+            self._db.execute("DELETE FROM personal")
+            self._db.execute("DELETE FROM objects")
+            self._db.commit()
+            self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
     def delete_session(self, session_id: str) -> int:
         with self._lock:
+            self._deleted_sessions.add(session_id)
             self._db.execute("DELETE FROM personal_sightings WHERE session_id=?", (session_id,))
             removed = self._db.execute(
                 "DELETE FROM sightings WHERE session_id=?", (session_id,)

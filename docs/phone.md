@@ -83,6 +83,9 @@ and "my" are fine.
 | "When did I last see my mug?" / "Where do I usually keep my keys?" | Its story: last seen, and its usual place. |
 | "Remember this as my keys" | "Hold it in front of the camera." Hold it up, filling the middle of the view, until you hear it is remembered (about 5 seconds). From then on it is spotted on every walk. |
 | "Forget my keys" | Forgets a taught thing. |
+| "Where are my things?" / "Did I leave anything behind?" | Where each taught thing was last seen. |
+| "What did I do today?" / "Where was I yesterday?" | The rooms you were in, with times, while the camera was on. |
+| "Forget today" / "Forget everything" | Deletes it from the laptop, after you say "yes, forget today" or "yes, forget everything" (below). |
 | "Where am I?" | The room's name. |
 | "I am in the bedroom" / "This is the bedroom" | Names the room for this walk and the next ones. |
 | "Sonar on" / "Sonar off" | The distance tick. |
@@ -175,6 +178,16 @@ Without that, AeroGraph uses DINOv2 (no licence step), which is a little
 weaker. A sighted helper can see, name ("blue mug") and delete what is
 remembered in the dashboard's **Memory** tab. Deleting a walk in the
 Sessions tab removes its sightings too.
+
+### Forgetting
+
+"Forget today" deletes today's walks: rooms, sightings, pictures' search
+data and any recorded video. "Forget everything" also deletes all older walks and
+the things you taught it. Nothing happens until you repeat it with "yes"
+within a minute, and it tells you if anything could not be deleted. Your
+emergency contacts and the list of past alerts stay. The
+camera stays on, so a new walk begins at once: pause it first if you don't
+want that.
 
 ## Settings
 

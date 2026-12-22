@@ -91,6 +91,9 @@ class KeyframeIndex:
         self._pending: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1)
         self._worker: threading.Thread | None = None
         self._worker_lock = threading.Lock()
+        # A picture can still be encoding while its walk is deleted.
+        self._deleted_sessions: set[str] = set()
+        self._delete_lock = threading.Lock()
 
     # ------------------------------------------------------------------
     # Encoding
@@ -154,11 +157,14 @@ class KeyframeIndex:
             "timestamp": ts,
             "objects": ",".join(objects or []),
         }
-        self._collection.add(
-            ids=[kf_id],
-            embeddings=[emb.tolist()],
-            metadatas=[meta],
-        )
+        with self._delete_lock:
+            if session_id in self._deleted_sessions:
+                return ""
+            self._collection.add(
+                ids=[kf_id],
+                embeddings=[emb.tolist()],
+                metadatas=[meta],
+            )
         logger.debug("Keyframe stored: %s (objects=%s)", kf_id, objects)
         return kf_id
 
@@ -255,10 +261,18 @@ class KeyframeIndex:
 
     def delete_session(self, session_id: str) -> int:
         """Remove every keyframe of a session. Returns how many were removed."""
-        ids = self._collection.get(where={"session_id": session_id}, include=[])["ids"]
-        if ids:
-            self._collection.delete(ids=ids)
+        with self._delete_lock:
+            self._deleted_sessions.add(session_id)
+            ids = self._collection.get(where={"session_id": session_id}, include=[])["ids"]
+            if ids:
+                self._collection.delete(ids=ids)
         return len(ids)
+
+    def clear(self) -> None:
+        with self._delete_lock:
+            ids = self._collection.get(include=[])["ids"]
+            if ids:
+                self._collection.delete(ids=ids)
 
     def relabel_session(self, session_id: str, location_name: str) -> int:
         """Give a session's keyframes a new place name (the walk was renamed)."""

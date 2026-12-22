@@ -11,7 +11,7 @@ import time
 from typing import Any, Callable, Optional
 
 from backend.config import VISUAL_SEARCH_MIN_SIM
-from backend.pipeline import phone_camera, reader, registry
+from backend.pipeline import diary, phone_camera, reader, registry, retention
 from backend.pipeline import spatial_phrasing as sp
 from backend.pipeline.auto_walk import UNKNOWN_PLACE
 from backend.pipeline.guide import Target
@@ -45,6 +45,10 @@ _last_asked = ""
 
 # The last page read, for "read everything" and "spell that". Never stored.
 _reading: Optional[reader.Reading] = None
+
+CONFIRM_S = 60.0
+# What was asked to be forgotten, until when a "yes" counts.
+_to_forget: Optional[tuple[str, float]] = None
 
 _query_engine: Optional[QueryEngine] = None
 
@@ -213,6 +217,51 @@ def _forget(arg: str) -> str:
     return f"I don't know anything called your {name}."
 
 
+_FORGET_PROMPT = {
+    "today": ("That deletes today's walks: where you were and what I saw. The things you taught me stay. "
+              "To go ahead, say: yes, forget today."),
+    "everything": ("That deletes everything I remember: every walk, every room, and the things you taught me. "
+                   "Your emergency contacts stay. To go ahead, say: yes, forget everything."),
+}
+
+
+def _forget_all(what: str, now: float) -> str:
+    global _to_forget
+    _to_forget = (what, now + CONFIRM_S)
+    return _FORGET_PROMPT[what]
+
+
+def _forget_confirmed(what: str, asked: Optional[tuple[str, float]], now: float) -> str:
+    global _reading, _last_asked
+    if asked is None or asked[0] != what or now > asked[1]:
+        return f"I haven't deleted anything. To delete, first say: forget {what}."
+    if registry.spatial_graph is None:
+        return NOT_READY
+    _stop_guide()
+    _reading, _last_asked = None, ""
+    try:
+        retention.forget_since(diary.day_start(now) if what == "today" else None)
+    except retention.NotAllForgotten:
+        return f"I couldn't delete all of it. Say forget {what} to try again."
+    return "Done. I've forgotten today." if what == "today" else "Done. I've forgotten everything."
+
+
+def _day(days_ago: int, now: float) -> str:
+    graph, store = registry.spatial_graph, registry.memory_store
+    if graph is None:
+        return NOT_READY
+    start, end = diary.day_start(now, days_ago), diary.day_start(now, days_ago - 1)
+    seen = store.personal_sightings_between(start, end) if store is not None else []
+    return diary.day_text(graph.list_sessions(), seen, now, days_ago)
+
+
+def _things(now: float) -> str:
+    personal = registry.personal_objects
+    if personal is None:
+        return NOT_READY
+    return diary.things_text({n: personal.last_seen(n) for n in personal.names()}, now)
+
+
 def _set_place(arg: str, sid: str) -> str:
     walk = registry.auto_walk
     sg = registry.spatial_graph
@@ -258,8 +307,17 @@ HOLD_IT_UP = "Hold it in front of the camera."
 
 
 def _speech(intent: Intent, text: str, now: float, spoken: bool = False) -> tuple[str, Optional[str]]:
-    global _last_asked
+    global _last_asked, _to_forget
     kind, arg = intent.kind, intent.arg
+    asked, _to_forget = _to_forget, None
+    if kind == "forget_all":
+        return _forget_all(arg, now), None
+    if kind == "forget_yes":
+        return _forget_confirmed(arg, asked, now), None
+    if kind == "day":
+        return _day(int(arg), now), None
+    if kind == "things":
+        return _things(now), None
     if kind == "help":
         return HELP_SPEECH, "help_countdown"
     if kind in _CLIENT_ONLY:

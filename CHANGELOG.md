@@ -18,6 +18,9 @@ All notable changes are listed here. The format follows
 - "Read this to me": letters, medicine boxes and signs read aloud offline
   (RapidOCR), with spoken help to frame the photo; it says when a dose or an
   expiry date can't be read, and never guesses one.
+- "What did I do today?" and "where are my things?", answered from the
+  recorded walks.
+- "Forget today" and "forget everything", confirmed by voice.
 - `THIRD_PARTY_NOTICES.md`: what the AGPL detector asks of people who share
   or host AeroGraph, and the licence of every model.
 - CI runs on feature branches and starts both Docker images.
@@ -56,6 +59,8 @@ All notable changes are listed here. The format follows
 ### Fixed
 - Models loading at the same moment could break each other: CLIP failed to
   load, or the weaker DINOv2 was used instead of DINOv3. They now load in turn.
+- Deleting a walk left its recorded video behind, and a model still working
+  on it could write part of it back. Deleted memories are now overwritten.
 - On Windows, deleting a walk (or expiring an old one) failed while the
   dashboard was reading its file; it now waits a moment and deletes it.
 - The Docker backend crashed at start because OpenCV needed libGL, and then

@@ -365,3 +365,58 @@ def test_read_everything_and_spell_use_the_last_page(env, pages) -> None:
 def test_something_that_is_not_a_picture_is_refused(env, pages) -> None:
     res = env.client.post("/v1/phone/read", files={"image": ("p.jpg", b"not a jpeg", "image/jpeg")})
     assert res.status_code == 400
+
+
+@pytest.fixture()
+def forgetting(monkeypatch):
+    from backend.pipeline import retention
+
+    calls = []
+    monkeypatch.setattr(retention, "forget_since", lambda since: calls.append(since) or 2)
+    monkeypatch.setattr(phone_commands, "_to_forget", None)
+    monkeypatch.setattr(registry, "spatial_graph", object())
+    return calls
+
+
+def test_forget_everything_needs_a_spoken_yes(env, forgetting) -> None:
+    res = _say(env, "forget everything")
+    assert "say: yes, forget everything" in res["speech"] and "emergency contacts stay" in res["speech"]
+    assert forgetting == []
+    assert _say(env, "yes, forget everything")["speech"].startswith("Done.")
+    assert forgetting == [None]
+    _say(env, "yes, forget everything")
+    assert forgetting == [None]
+
+
+def test_a_yes_to_something_else_or_too_late_deletes_nothing(env, forgetting, monkeypatch) -> None:
+    _say(env, "forget today")
+    _say(env, "yes, forget everything")
+    assert forgetting == []
+    _say(env, "forget everything")
+    _say(env, "where am I")
+    _say(env, "yes, forget everything")
+    assert forgetting == []
+    monkeypatch.setattr(phone_commands, "clock", lambda: NOW)
+    _say(env, "forget everything")
+    monkeypatch.setattr(phone_commands, "clock", lambda: NOW + 61)
+    _say(env, "yes, forget everything")
+    assert forgetting == []
+
+
+def test_a_failed_forget_is_admitted(env, forgetting, monkeypatch) -> None:
+    from backend.pipeline import retention
+
+    def broken(_since):
+        raise retention.NotAllForgotten(["s1"])
+
+    monkeypatch.setattr(retention, "forget_since", broken)
+    _say(env, "forget today")
+    assert "couldn't delete all of it" in _say(env, "yes, forget today")["speech"]
+
+
+def test_diary_and_things(env, monkeypatch) -> None:
+    graph = SimpleNamespace(list_sessions=lambda: [], default_session_id=lambda: "", get_location_name=lambda _s: "")
+    monkeypatch.setattr(registry, "spatial_graph", graph)
+    assert "nothing from today" in _say(env, "what did I do today")["speech"]
+    env.personal.sightings["keys"] = PersonalSighting("keys", "s", "kitchen", NOW - 3600, "left", "near")
+    assert _say(env, "where are my things")["speech"] == "I last saw your keys in the kitchen, about an hour ago."
