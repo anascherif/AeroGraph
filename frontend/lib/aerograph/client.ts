@@ -303,6 +303,10 @@ export const getSafetyIncidents = (limit = 50) =>
     `/v1/safety/incidents?limit=${limit}`,
   )
 
+/** Swap a one-time pairing code for this phone's own key. */
+export const pairPhone = (code: string, name: string) =>
+  request<{ token: string }>("/v1/pair", { method: "POST", body: JSON.stringify({ code, name }) })
+
 /** A spoken command from the phone; the server transcribes it and does it. */
 export const phoneCommand = (audio: Blob, brief = false) => {
   const form = new FormData()

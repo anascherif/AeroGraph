@@ -13,6 +13,7 @@ import { inSentences, readPage } from "@/lib/aerograph/read-page"
 import { SafetyProvider, useSafety } from "@/lib/aerograph/safety-provider"
 import { SessionProvider } from "@/lib/aerograph/session-context"
 import { beaconTarget, pickSonarTarget, Sonar } from "@/lib/aerograph/sonar"
+import { pairingStore } from "@/lib/aerograph/pairing"
 import { isSpeechBusy, setSpeechRate, type SpeechLevel, speak, stopSpeaking, ttsAvailable } from "@/lib/aerograph/tts"
 import { type Cue, runTutorial } from "@/lib/aerograph/tutorial"
 import type { CommandResult, PhoneEvent } from "@/lib/aerograph/types"
@@ -141,10 +142,6 @@ function useStoredFlag(key: string): [boolean, (on: boolean) => void] {
 
 const wantsMotionRecording = () => new URLSearchParams(window.location.search).has("record-motion")
 
-// Runs when the page's code loads, before any provider connects, so a
-// pairing link's token is used from the first request.
-if (typeof window !== "undefined") adoptLinkToken()
-
 export function PhoneApp() {
   // Next's router, a parent, writes back the address it loaded with (token
   // included) in its own effect, which runs after this one: go a tick later.
@@ -152,6 +149,18 @@ export function PhoneApp() {
     const timer = setTimeout(adoptLinkToken, 0)
     return () => clearTimeout(timer)
   }, [])
+  const pairing = useSyncExternalStore(pairingStore.subscribe, pairingStore.get, pairingStore.prerendered)
+  if (pairing.state !== "ready") {
+    const failed = pairing.state === "failed"
+    return (
+      <main className="mx-auto flex min-h-dvh w-full max-w-xl flex-col justify-center px-4">
+        <h1 className="sr-only">AeroGraph</h1>
+        <p role={failed ? "alert" : "status"} className="text-2xl font-semibold leading-snug">
+          {failed ? pairing.why : "Starting AeroGraph."}
+        </p>
+      </main>
+    )
+  }
   return (
     <SessionProvider>
       <AnnouncerProvider>

@@ -69,6 +69,21 @@ def tokens_match(supplied: Optional[str], expected: str) -> bool:
     return hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
 
 
+def token_accepted(supplied: Optional[str]) -> bool:
+    """The laptop's own token, or the key of a paired phone."""
+    from backend.devices import devices
+
+    return tokens_match(supplied, configured_token()) or devices.accepts(supplied or "")
+
+
+async def require_owner(conn: HTTPConnection) -> None:
+    """Only the laptop's own token, not a paired phone's."""
+    await require_auth(conn)
+    expected = configured_token()
+    if expected and not tokens_match(bearer_token(conn.headers.get("Authorization", "")), expected):
+        raise HTTPException(status_code=403, detail="Only the laptop's own token may do this.")
+
+
 def bearer_token(authorization: str) -> Optional[str]:
     """Extract the token from an ``Authorization: Bearer <token>`` header."""
     scheme, _, value = (authorization or "").partition(" ")
@@ -141,7 +156,7 @@ async def require_auth(conn: HTTPConnection) -> None:
             detail="Missing or invalid Authorization header. Expected: Bearer <token>",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    if not tokens_match(supplied, expected):
+    if not token_accepted(supplied):
         failed_tokens.note(client_key(conn))
         raise HTTPException(
             status_code=401,
@@ -170,12 +185,15 @@ def websocket_authorized(ws: HTTPConnection) -> bool:
     The token only travels as an ``auth.<token>`` subprotocol, never in the
     URL, where it would end up in access logs and browser history.
     """
-    expected = configured_token()
-    if not expected:
+    if not configured_token():
         return True
+    from backend.devices import devices
+
     for proto in _offered_subprotocols(ws):
         if proto.startswith(WS_AUTH_PREFIX):
-            if tokens_match(proto[len(WS_AUTH_PREFIX):], expected):
+            token = proto[len(WS_AUTH_PREFIX):]
+            if token_accepted(token):
+                devices.track(token, ws)
                 return True
     return False
 

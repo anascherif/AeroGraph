@@ -1,7 +1,7 @@
 "use client"
 
 import { useSyncExternalStore } from "react"
-import { hashWithoutToken, tokenFromHash } from "./link-token"
+import { hashWithoutToken, pairCodeFromHash, tokenFromHash } from "./link-token"
 
 // Where the dashboard finds the AeroGraph backend. Defaults to the build-time
 // env var or localhost, and can be overridden at runtime (persisted in
@@ -81,8 +81,9 @@ export function setAuthToken(token: string) {
 export function adoptLinkToken() {
   if (typeof window === "undefined") return
   const token = tokenFromHash(window.location.hash)
-  if (!token) return
-  if (isValidAccessToken(token)) setAuthToken(token)
+  const code = pairCodeFromHash(window.location.hash)
+  if (!token && !code) return
+  if (token && isValidAccessToken(token)) setAuthToken(token)
   const { pathname, search } = window.location
   // Keep the router's history state: without it Next treats this as a
   // navigation it did not make.

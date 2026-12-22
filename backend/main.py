@@ -26,6 +26,7 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.api.diff import router as diff_router
 from backend.api.memory import router as memory_router
+from backend.api.pairing import router as pairing_router
 from backend.api.phone import router as phone_router
 from backend.api.query import router as query_router
 from backend.api.safety import router as safety_router
@@ -734,6 +735,7 @@ install_request_guards(app)
 # Every /v1 route requires the shared token when AEROGRAPH_AUTH_TOKEN is set;
 # WebSockets present it as an "auth.<token>" subprotocol.
 _protected = [Depends(require_auth)]
+app.include_router(pairing_router)  # open for one-time codes, else the laptop only
 app.include_router(session_router, dependencies=_protected)
 app.include_router(diff_router, dependencies=_protected)
 app.include_router(query_router, dependencies=_protected)

@@ -11,9 +11,10 @@ is not private" -> Advanced -> Proceed), or install data/tls/aerograph-ca.pem
 on the phone to remove the warning (docs/phone.md).
 
 The phone becomes the camera (CAMERA_SOURCE=phone) and says everything
-itself, so the laptop stays silent. An access token is required on the
-network; it travels in the pairing link's #fragment, which the browser never
-sends to a server.
+itself, so the laptop stays silent. The pairing link carries a code that works
+once, for ten minutes, in its #fragment, which the browser never sends to a
+server; the phone swaps it for a key of its own. scripts/pair_phone.py pairs
+more phones and removes lost ones.
 """
 
 from __future__ import annotations
@@ -142,6 +143,7 @@ def print_pairing(url: str) -> None:
         segno.make(url, error="m").terminal(compact=True)
     except ImportError:
         pass
+    print("  The link works once, for 10 minutes. A phone paired before can just reopen the page.")
     print("  First time: Chrome warns the connection is not private. Tap Advanced,")
     print("  then Proceed. Allow the camera and the microphone when asked.\n")
 
@@ -157,14 +159,16 @@ def main() -> None:
         sys.exit("No Wi-Fi or LAN address found: connect the laptop to the phone's Wi-Fi.")
     cert, key = ensure_certificate(addresses)
     token = access_token()
+    code = secrets.token_urlsafe(24)
     build_dashboard(args.rebuild)
 
     for address in addresses:
-        print_pairing(f"https://{address}:{args.port}/phone/#token={token}")
+        print_pairing(f"https://{address}:{args.port}/phone/#pair={code}")
 
     env = {
         **os.environ,
         "AEROGRAPH_AUTH_TOKEN": token,
+        "AEROGRAPH_PAIR_CODE": code,
         "CAMERA_SOURCE": "phone",
         "AEROGRAPH_DASHBOARD_DIR": str(DASHBOARD_OUT.relative_to(ROOT)),
         # The wearer has the phone, not the laptop: the phone says everything.

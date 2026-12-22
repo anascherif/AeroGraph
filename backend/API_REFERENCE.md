@@ -1241,3 +1241,14 @@ The things the person taught ("remember this as my keys"):
 `last_seen` is null until one is spotted. Deleting forgets it (404 if unknown).
 
 People are never stored in the memory, so they never appear here.
+
+## Pairing phones
+
+| Endpoint | Who | What |
+|---|---|---|
+| `POST /v1/pair` `{code, name}` | anyone with a code | `{token}`: the phone's own key. 403 if the code is wrong, used or older than ten minutes; 429 after 10 tries a minute. |
+| `POST /v1/devices/code` | the laptop's token | `{code, lasts_s}` |
+| `GET /v1/devices` | the laptop's token | `{devices: [{id, name, paired_at, last_seen}]}` |
+| `DELETE /v1/devices/{id}` | the laptop's token | Removes the phone and closes its WebSockets (code 4401). 404 if unknown. |
+
+A phone's key gets 403 on the last three.

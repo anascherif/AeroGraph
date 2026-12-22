@@ -30,6 +30,20 @@ Chrome). The first time, Chrome says the connection is not private: tap
 bought, so Chrome cannot vouch for it; the connection is still encrypted.
 Allow the camera and the microphone when asked.
 
+The link works once, for ten minutes: the phone swaps it for a key of its own,
+so a photo of the QR code is no use to anyone afterwards. Next time just
+reopen the page. While AeroGraph runs, in a second terminal:
+
+```bash
+python scripts/pair_phone.py               # a link for another phone
+python scripts/pair_phone.py --list
+python scripts/pair_phone.py --remove ID   # a lost phone is out at once
+```
+
+A phone paired before this version still holds the laptop's own token. Open a
+new link on it, then delete `data/phone-token.txt` (or change
+`AEROGRAPH_AUTH_TOKEN`) and restart, so the old token stops working.
+
 To remove the warning for good, install the laptop's certificate on the
 phone: copy `data/tls/aerograph-ca.crt` to it, then **Settings → Security
 → Encryption & credentials → Install a certificate → CA certificate**.
