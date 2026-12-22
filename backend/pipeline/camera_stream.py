@@ -862,6 +862,8 @@ class CameraStream:
         except Exception:
             logger.exception("Detection smoothing failed; using raw detections")
             detections = raw_detections
+        if registry.second_look is not None:
+            detections = detections + registry.second_look.look(frame, ts, detections)
 
         sid = self.session_id
         sg = registry.spatial_graph

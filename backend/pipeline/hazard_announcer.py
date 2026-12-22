@@ -42,7 +42,8 @@ from backend.pipeline import spatial_phrasing as sp
 # Things you can walk into that are not in the config's "hazard" category.
 OBSTACLE_CLASSES: frozenset[str] = frozenset({
     "chair", "bench", "person", "bicycle", "motorcycle", "car", "bus", "truck",
-    "potted plant", "suitcase",
+    "potted plant", "suitcase", "stool", "trash can", "bucket", "laundry basket", "dog",
+    "wheelchair", "stroller", "traffic cone", "fire hydrant",
 })
 
 # Moving vehicles are always urgent.

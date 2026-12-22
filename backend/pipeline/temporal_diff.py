@@ -37,6 +37,7 @@ from typing import Any, Optional
 
 from backend.config import CENTROID_SHIFT_THRESHOLD, object_category
 from backend.pipeline import spatial_phrasing as sp
+from backend.pipeline import vocabulary
 from backend.pipeline.spatial_graph import SpatialGraph
 
 logger = logging.getLogger("aerograph.temporal_diff")
@@ -113,6 +114,12 @@ def _box_area(bbox: list[float]) -> float:
     if len(bbox) != 4:
         return 0.0
     return max(0.0, bbox[2] - bbox[0]) * max(0.0, bbox[3] - bbox[1])
+
+
+def without_wide(objects: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Without the second detector's things: it looks too rarely for "gone" or
+    "new" to mean anything."""
+    return {c: o for c, o in objects.items() if c not in vocabulary.WIDE}
 
 
 class TemporalDiff:
@@ -234,6 +241,7 @@ class TemporalDiff:
         ``anchors`` (live diff only) maps each reference class to the
         sightings of its own last scene, see :meth:`_last_scene_anchors`.
         """
+        ref_objs, cur_objs = without_wide(ref_objs), without_wide(cur_objs)
         ref_classes = set(ref_objs)
         cur_classes = set(cur_objs)
 

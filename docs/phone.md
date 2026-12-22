@@ -124,6 +124,26 @@ comes about once a second, so walk slowly. The camera can miss glass,
 mirrors, stairs, holes and low things. AeroGraph never says that a way is
 clear, and silence does not mean that it is.
 
+### More kinds of things
+
+The standard detector knows 49 kinds of things. For about 60 more (glasses,
+watch, doors, lamps, taps, sockets, kettle, stove, bins, desks, pillows,
+cats and dogs...), run this once and restart the server:
+
+```bash
+python scripts/get_wide_detector.py
+```
+
+It is a second, slower model that looks once a second, so obstacle warnings
+stay as quick as before. Then "where are my glasses?" and "take me to the
+door" work without teaching. It says nothing unless it saw the thing twice,
+and it misses a lot, above all small or far things.
+
+It does **not** know keys, wallets, stairs, poles, brooms or ladders: when
+tested it missed them or mixed them up. Teach it your keys and wallet
+instead ("remember this as my keys"). These things are also left out of "what
+changed", because a slow look can't tell "gone" from "missed".
+
 ### Read this to me
 
 Hold the page or box flat in front of the camera. The phone takes a sharp

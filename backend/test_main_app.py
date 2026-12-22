@@ -43,6 +43,7 @@ def app_env(tmp_path, monkeypatch):
     # Where ultralytics and the model are installed, startup would otherwise
     # replace the test's detector with the real YOLO model.
     monkeypatch.setattr(main, "_init_detector", lambda: None)
+    monkeypatch.setattr(main, "_init_second_look", lambda: None)
     monkeypatch.setattr(main, "_start_speech_model_loader", lambda: None)
     monkeypatch.setattr(main, "_load_identity_model", lambda: None)
     monkeypatch.setattr(main, "MEMORY_DB_PATH", tmp_path / "memory.sqlite3")

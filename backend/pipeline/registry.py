@@ -21,6 +21,8 @@ if TYPE_CHECKING:
 
 
 detector: Optional["Detector"] = None
+# More kinds of things, more slowly (pipeline.wide_detector.SecondLook).
+second_look: Any = None
 spatial_graph: Optional["SpatialGraph"] = None
 keyframe_index: Optional["KeyframeIndex"] = None
 # Why the keyframe index is not available (missing deps, load error, still

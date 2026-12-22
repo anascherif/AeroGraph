@@ -29,12 +29,18 @@ Downloaded on first use; none is stored in this repository.
 | Model | Used for | Licence |
 |---|---|---|
 | YOLO11n (Ultralytics) | Detecting objects | AGPL-3.0 |
+| YOLOE-11S (Ultralytics), only after `scripts/get_wide_detector.py` | About 60 more kinds of things | AGPL-3.0 |
 | CLIP RN50 (OpenAI) | Scene search, rooms, taught things | MIT |
 | DINOv3 ViT-S/16 (Meta) | Telling objects apart | [DINOv3 License](https://ai.meta.com/resources/models-and-libraries/dinov3-license/), accepted by each user |
 | DINOv2-small (Meta) | The same, when DINOv3 is not available | Apache-2.0 |
 | Depth Anything V2 Small, indoor metric | Distance from one camera | Apache-2.0 (the Small models only; Base and Large are non-commercial) |
 | PP-OCRv6 small (PaddlePaddle), inside the `rapidocr` package | Reading print | Apache-2.0 |
 | Parakeet TDT 0.6B v3 (NVIDIA) | Offline speech-to-text | CC-BY-4.0 |
+
+`scripts/wide_vocabulary.npz` holds the names YOLOE looks for as numbers. They
+were computed with Apple's MobileCLIP text model, which has
+[its own licence](https://github.com/apple/ml-mobileclip); the model itself is
+not included.
 
 ## Main libraries
 

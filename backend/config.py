@@ -171,6 +171,10 @@ DETECTION_CLASSES: list[str] = [
 # recall loss for clearly-visible objects in demo conditions.
 DETECTION_CONFIDENCE: float = float(os.getenv("AEROGRAPH_DET_CONF", "0.55"))
 
+# The second detector (scripts/get_wide_detector.py) is used when its file is there.
+WIDE_DETECTOR: bool = os.getenv("AEROGRAPH_WIDE_DETECTOR", "1").strip().lower() not in ("0", "false", "no", "off")
+WIDE_DETECTOR_PATH: Path = MODELS_DIR / "wide_416.onnx"
+
 # YOLO input image size (square). Smaller = faster inference, slightly worse
 # small-object recall. 416 is the sweet spot for CPU-only real-time; override
 # to 640 with the env var if you need maximum small-object sensitivity.

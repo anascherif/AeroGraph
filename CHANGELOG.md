@@ -23,6 +23,10 @@ All notable changes are listed here. The format follows
 - "Forget today" and "forget everything", confirmed by voice.
 - Voice controls on the phone: repeat, slower, faster, and "teach me", a
   spoken lesson with every sound.
+- About 60 more kinds of things (glasses, doors, taps, kettle, bins...) from an
+  optional second detector: `python scripts/get_wide_detector.py`
+  (`AEROGRAPH_WIDE_DETECTOR`). Each name was tested on labelled photos first
+  (`scripts/check_wide_detector.py`).
 - "Shorter answers" and "tell me more", "practice help" (alerts nobody), and
   "did I leave anything behind?".
 - "Find me a seat": directions to one that looks empty.

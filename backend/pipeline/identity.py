@@ -25,6 +25,7 @@ from typing import Any, Callable, Optional
 import numpy as np
 
 from backend.pipeline import spatial_phrasing as sp
+from backend.pipeline import vocabulary
 
 EXCLUDED_CLASSES = frozenset({"person"})
 
@@ -340,7 +341,7 @@ class IdentityWorker:
         memory = self._memory
         if memory is not None and not memory.is_walking(sid):
             return []
-        wanted = [d for d in detections if d["class"] not in EXCLUDED_CLASSES]
+        wanted = [d for d in detections if d["class"] not in EXCLUDED_CLASSES and d["class"] not in vocabulary.WIDE]
         if not wanted:
             return []
         crops = []

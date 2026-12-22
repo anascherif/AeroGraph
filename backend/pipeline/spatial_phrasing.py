@@ -45,7 +45,10 @@ _IRREGULAR_PLURALS: dict[str, str] = {
 }
 
 # Nouns that are grammatically plural even when there is one of them.
-_PLURAL_ONLY: frozenset[str] = frozenset({"scissors", "glasses", "keys"})
+_PLURAL_ONLY: frozenset[str] = frozenset({"scissors", "glasses", "keys", "headphones"})
+
+# "Some bread", never "a bread".
+_MASS: frozenset[str] = frozenset({"bread", "toilet paper"})
 
 # Words starting with a vowel letter but a consonant sound, and vice versa.
 _AN_EXCEPTIONS: frozenset[str] = frozenset({"hour", "honest", "heir"})
@@ -57,6 +60,7 @@ _PERSONAL_ITEMS: frozenset[str] = frozenset({
     "backpack", "umbrella", "handbag", "tie", "suitcase", "bottle", "cup",
     "laptop", "mouse", "remote", "keyboard", "cell phone", "book", "clock",
     "scissors", "teddy bear", "fork", "knife", "spoon", "bowl", "vase",
+    "glasses", "watch", "hat", "shoe", "slipper", "headphones", "pen",
 })
 
 
@@ -111,6 +115,8 @@ def with_article(noun: str) -> str:
     """'a chair', 'an apple', 'a pair of scissors'."""
     if is_plural_noun(noun):
         return f"a pair of {noun}" if noun == "scissors" else f"some {noun}"
+    if noun in _MASS:
+        return f"some {noun}"
     return f"{indefinite_article(noun)} {noun}"
 
 
@@ -243,14 +249,19 @@ _SIZE_SCALE: dict[str, float] = {
         "cup", "cell phone", "remote", "mouse", "fork", "knife", "spoon",
         "scissors", "apple", "orange", "banana", "donut", "clock", "book",
         "bottle", "carrot", "hot dog", "sandwich", "tie",
+        "glasses", "watch", "shoe", "slipper", "pen", "ball", "egg", "tomato", "lemon", "faucet",
+        "toilet paper", "door handle", "power outlet", "soap dispenser", "headphones",
     )},
     **{c: 2.0 for c in (
         "bowl", "vase", "laptop", "keyboard", "handbag", "teddy bear",
         "cake", "pizza", "broccoli", "umbrella", "backpack",
+        "hat", "kettle", "toaster", "coffee machine", "blender", "frying pan", "cooking pot", "plate",
+        "cutting board", "box", "bucket", "lamp", "pillow", "towel", "bread", "tissue box", "speaker",
+        "fire extinguisher",
     )},
     **{c: 0.7 for c in (
         "couch", "bed", "dining table", "refrigerator", "car", "bus",
-        "truck",
+        "truck", "door", "desk", "cabinet", "bathtub", "curtain", "window",
     )},
 }
 

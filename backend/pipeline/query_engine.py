@@ -31,6 +31,7 @@ from typing import Any, Callable, Optional
 # (AEROGRAPH_LLM_TIMEOUT_S, shared with the LLM client's own timeout).
 from backend.config import DETECTION_CLASSES, LLM_TIMEOUT_S, object_category
 from backend.pipeline import spatial_phrasing as sp
+from backend.pipeline import vocabulary
 from backend.pipeline.llm_client import ask as llm_ask
 from backend.pipeline.temporal_diff import TemporalDiff
 from backend.security import redact_secrets
@@ -240,6 +241,8 @@ def _tail_candidates(words: list[str]) -> list[str]:
 
 def is_unsupported(phrase: str) -> bool:
     """True when ``phrase`` names an everyday thing the detector can't see."""
+    if _wide_classes(phrase):
+        return False
     words = _normalise(phrase).split()
     return any(
         " ".join(words[-n:]) in UNSUPPORTED_ITEMS
@@ -248,12 +251,23 @@ def is_unsupported(phrase: str) -> bool:
     )
 
 
+def _wide_classes(phrase: str) -> list[str]:
+    for cand in _tail_candidates(_normalise(phrase).split()):
+        classes = vocabulary.WIDE_SYNONYMS.get(cand, (cand,))
+        if classes[0] in vocabulary.active():
+            return [c for c in classes if c in vocabulary.active() or c in _KNOWN_CLASSES]
+    return []
+
+
 def resolve_classes(phrase: str) -> list[str]:
     """Map a user's words for an object to detector class names.
 
     The last word is the head noun, so "my red coffee mugs" resolves to
     ``["cup"]`` while "car coming" and "phone charger" resolve to nothing.
     """
+    wide = _wide_classes(phrase)
+    if wide:
+        return wide
     if is_unsupported(phrase):
         return []
     for cand in _tail_candidates(_normalise(phrase).split()):

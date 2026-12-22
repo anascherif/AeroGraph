@@ -253,6 +253,11 @@ class GuideWorker:
         with self._lock:
             return self._guide is not None
 
+    @property
+    def classes(self) -> tuple[str, ...]:
+        with self._lock:
+            return self._guide.target.classes if self._guide is not None else ()
+
     def wants_quiet(self, *, personal: bool) -> bool:
         """True while other models should wait, so that directions come in
         time. The search for taught things goes on when one is the target."""

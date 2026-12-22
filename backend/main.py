@@ -54,6 +54,8 @@ from backend.config import (
     SERVER_SPEECH,
     SESSIONS_DIR,
     VISUAL_SEARCH_ENABLED,
+    WIDE_DETECTOR,
+    WIDE_DETECTOR_PATH,
     ensure_dirs,
     reid_new_threshold,
     runtime,
@@ -118,6 +120,32 @@ def _init_detector() -> None:
     except Exception:
         logger.exception("Failed to load YOLO detector; pipeline will be degraded.")
         runtime.yolo_loaded = False
+
+
+def _init_second_look() -> None:
+    if not WIDE_DETECTOR or not WIDE_DETECTOR_PATH.exists():
+        logger.info("Second detector off; scripts/get_wide_detector.py adds about 60 more kinds of things.")
+        return
+    from backend.pipeline import vocabulary
+    from backend.pipeline.wide_detector import SecondLook, WideDetector
+
+    def leading_to() -> tuple[str, ...]:
+        return registry.guide.classes if registry.guide is not None else ()
+
+    def guiding_elsewhere() -> bool:
+        guide = registry.guide
+        return guide is not None and guide.active and not vocabulary.active().intersection(leading_to())
+
+    try:
+        detector = WideDetector(WIDE_DETECTOR_PATH, vocabulary.WIDE)
+    except Exception:
+        logger.exception("The second detector did not load; going on without it.")
+        return
+    vocabulary.enable(detector.names)
+    registry.second_look = SecondLook(
+        detector.detect, paused=guiding_elsewhere,
+        hurry=lambda: bool(vocabulary.active().intersection(leading_to())))
+    logger.info("Second detector ready (%d kinds of things)", len(detector.names))
 
 
 def _start_keyframe_index_loader() -> None:
@@ -583,6 +611,7 @@ async def lifespan(_app: FastAPI):
 
     _init_spatial_graph()
     await run_in_threadpool(_init_detector)
+    await run_in_threadpool(_init_second_look)
     _start_keyframe_index_loader()
     _start_speech_model_loader()
     _init_safety()
